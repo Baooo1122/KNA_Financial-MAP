@@ -1,0 +1,1542 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  documentId,
+  getCountFromServer,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  runTransaction,
+  setDoc,
+  startAfter,
+  updateDoc,
+  where,
+  type DocumentData,
+  type Query,
+  type QueryDocumentSnapshot,
+  type QuerySnapshot,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import {
+  isBootstrapAdminEmail,
+  resolveEffectiveSessionAccess,
+  type AccessRevocationCode,
+} from '../domain/accessControl.ts';
+import {
+  buildBusinessKeyDocId,
+  buildEmailDocId,
+  normalizeCodeValue,
+  normalizeEmail,
+} from '../domain/engine.ts';
+import {
+  BOOTSTRAP_ADMIN_EMAIL,
+  DEMO_WORKSPACE,
+} from '../domain/demoData.ts';
+import { computeSheetSyncPlan, type SheetSyncPlan } from '../domain/syncPlan.ts';
+import {
+  computeNextSyncBackoff,
+  evaluateLeaseAcquisition,
+  evaluatePublishCommit,
+  SYNC_LEASE_TTL_MS,
+} from '../domain/syncReliability.ts';
+import type {
+  AllowedEmailRecord,
+  BankAccountRecord,
+  BankStatementCheckpoint,
+  CollectionCompletenessEntry,
+  ContractRecord,
+  ExpenseRecord,
+  FeedbackItem,
+  InvestmentRecord,
+  LedgerCategory,
+  PaginatedLedgerCollection,
+  ReceiptAllocationRecord,
+  ReportAggregateSnapshot,
+  SyncBatchRecord,
+  SyncCompletenessStatus,
+  SyncExecutionMode,
+  SyncFailureStage,
+  SyncStateRecord,
+  SyncTriggerSource,
+  TransactionRecord,
+  UserDashboardLayout,
+  UserProfile,
+  WorkspaceConfig,
+} from '../domain/types.ts';
+import type { SheetTabSnapshots } from './googleSheetsSync.ts';
+import { db, handleFirestoreError, OperationType } from './firebase.ts';
+
+export { computeSheetSyncPlan, type SheetSyncPlan };
+
+/**
+ * Loại bỏ đệ quy tất cả thuộc tính mang giá trị `undefined` trước khi ghi vào Firestore
+ * để tránh lỗi runtime "Unsupported field value: undefined".
+ */
+export function stripUndefined<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefined(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const cleaned: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      if (val !== undefined) {
+        cleaned[key] = stripUndefined(val);
+      }
+    }
+    return cleaned as T;
+  }
+  return value;
+}
+
+export interface LiveAuthInitResult {
+  allowed: boolean;
+  reason?: string;
+  profile?: UserProfile;
+  workspace?: WorkspaceConfig;
+}
+
+export async function ensureLiveUserAndWorkspace(params: {
+  uid: string;
+  email: string;
+  displayName: string;
+  emailVerified?: boolean;
+}): Promise<LiveAuthInitResult> {
+  const email = normalizeEmail(params.email);
+  const emailDocId = buildEmailDocId(email);
+  const isBootstrapAdmin = isBootstrapAdminEmail(email);
+
+  let allowRecord: AllowedEmailRecord | null = null;
+
+  if (isBootstrapAdmin) {
+    try {
+      const allowRef = doc(db, 'allowed_emails', emailDocId);
+      const allowSnap = await getDoc(allowRef);
+      if (!allowSnap.exists()) {
+        const seed: AllowedEmailRecord = {
+          id: emailDocId,
+          email,
+          displayName: params.displayName || 'Quản trị viên KNA',
+          role: 'admin',
+          active: true,
+          addedBy: email,
+          updatedAt: new Date().toISOString(),
+        };
+        await setDoc(allowRef, stripUndefined(seed));
+        allowRecord = seed;
+      } else {
+        allowRecord = allowSnap.data() as AllowedEmailRecord;
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `allowed_emails/${emailDocId}`);
+    }
+  } else {
+    try {
+      const allowSnap = await getDoc(doc(db, 'allowed_emails', emailDocId));
+      allowRecord = allowSnap.exists() ? (allowSnap.data() as AllowedEmailRecord) : null;
+    } catch {
+      return {
+        allowed: false,
+        reason: `Email ${email} chưa có quyền truy cập (Lớp 2: Ứng dụng & Firestore). Vui lòng liên hệ quản trị viên (${BOOTSTRAP_ADMIN_EMAIL}) để thêm email vào danh sách cho phép.`,
+      };
+    }
+  }
+
+  const userRef = doc(db, 'users', params.uid);
+  let existingProfile: UserProfile | null = null;
+  try {
+    const snap = await getDoc(userRef);
+    existingProfile = snap.exists() ? (snap.data() as UserProfile) : null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `users/${params.uid}`);
+  }
+
+  const decision = resolveEffectiveSessionAccess({
+    authUid: params.uid,
+    authEmail: email,
+    authDisplayName: params.displayName,
+    emailVerified: params.emailVerified ?? true,
+    allowRecord,
+    userProfile: existingProfile,
+  });
+
+  if (!decision.allowed) {
+    return {
+      allowed: false,
+      reason: decision.reason,
+    };
+  }
+
+  const profile = decision.syncedProfile;
+  try {
+    if (!existingProfile) {
+      // Tạo hồ sơ lần đầu — Firestore Rules đối chiếu trực tiếp với allowed_emails (nguồn duy nhất).
+      await setDoc(userRef, stripUndefined(profile));
+    } else if (decision.isBootstrapAdmin || decision.effectiveRole === 'admin') {
+      const needsAdminSync =
+        existingProfile.allowedEmailDocId !== profile.allowedEmailDocId ||
+        existingProfile.role !== profile.role ||
+        existingProfile.canExportMaster !== profile.canExportMaster ||
+        existingProfile.active !== true ||
+        existingProfile.displayName !== profile.displayName;
+      if (needsAdminSync) {
+        await setDoc(userRef, stripUndefined(profile));
+      }
+    } else if (existingProfile.displayName !== profile.displayName) {
+      // Người dùng thường CHỈ được phép cập nhật displayName & updatedAt — tuyệt đối không tự sửa role/active/scopes.
+      await updateDoc(userRef, {
+        displayName: profile.displayName,
+        updatedAt: profile.updatedAt,
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${params.uid}`);
+  }
+
+  const wsRef = doc(db, 'workspaces', 'kna-main');
+  let workspace: WorkspaceConfig;
+  try {
+    const wsSnap = await getDoc(wsRef);
+    if (wsSnap.exists()) {
+      workspace = wsSnap.data() as WorkspaceConfig;
+    } else if (decision.effectiveRole === 'admin') {
+      workspace = {
+        ...DEMO_WORKSPACE,
+        openingBalanceAmount: 0,
+        closedThroughDate: '',
+        lastSheetsSyncAt: '',
+        sheetSyncVersion: 0,
+        updatedAt: new Date().toISOString(),
+      };
+      await setDoc(wsRef, stripUndefined(workspace));
+    } else {
+      workspace = {
+        ...DEMO_WORKSPACE,
+        openingBalanceAmount: 0,
+        closedThroughDate: '',
+        lastSheetsSyncAt: '',
+        sheetSyncVersion: 0,
+      };
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, 'workspaces/kna-main');
+  }
+
+  return { allowed: true, profile, workspace };
+}
+
+export type TruncatableCollectionName = PaginatedLedgerCollection;
+
+export const FIRESTORE_PAGE_SIZE = 1000;
+export const FIRESTORE_MAX_PAGES_GUARD = 200; // Tối đa 200.000 bản ghi / bảng
+
+export const LIVE_METADATA_LIMITS = {
+  bank_accounts: 500,
+  bank_statement_checkpoints: 1000,
+  feedback_items: 300,
+  sync_batches: 50,
+  allowed_emails: 50,
+} as const;
+
+export const LEDGER_COLLECTION_LABELS: Record<PaginatedLedgerCollection, string> = {
+  contracts: 'Danh mục hợp đồng',
+  receipt_allocations: 'Tiền thực nhận (phân bổ)',
+  expenses: 'Chi phí',
+  transactions: 'Giao dịch thu chi',
+  investments: 'Đầu tư tài chính',
+};
+
+/**
+ * Tải ĐẦY ĐỦ một collection Firestore theo cơ chế phân trang con trỏ (orderBy(documentId()) + startAfter)
+ * kết hợp đối chiếu tổng số bản ghi thực tế từ máy chủ (getCountFromServer) để không bao giờ cắt ngầm dữ liệu.
+ */
+export async function fetchCollectionPaginated<T>(
+  colName: PaginatedLedgerCollection,
+  pageSize = FIRESTORE_PAGE_SIZE,
+): Promise<{
+  items: T[];
+  completeness: CollectionCompletenessEntry;
+}> {
+  const label = LEDGER_COLLECTION_LABELS[colName];
+  const colRef = collection(db, colName);
+  let serverCount: number | null = null;
+  try {
+    const countSnap = await getCountFromServer(colRef);
+    serverCount = countSnap.data().count;
+  } catch (err) {
+    console.warn(`Không thể đếm tổng bản ghi máy chủ cho ${colName}:`, err);
+  }
+
+  const items: T[] = [];
+  let lastDoc: QueryDocumentSnapshot | null = null;
+  let pagesFetched = 0;
+
+  try {
+    while (pagesFetched < FIRESTORE_MAX_PAGES_GUARD) {
+      const q: Query<DocumentData> = lastDoc
+        ? query(colRef, orderBy(documentId()), startAfter(lastDoc), limit(pageSize))
+        : query(colRef, orderBy(documentId()), limit(pageSize));
+      const snap: QuerySnapshot<DocumentData> = await getDocs(q);
+      pagesFetched += 1;
+      for (const d of snap.docs) {
+        items.push(d.data() as T);
+      }
+      if (snap.docs.length < pageSize) {
+        const isComplete = serverCount === null || items.length >= serverCount;
+        return {
+          items,
+          completeness: {
+            collection: colName,
+            label,
+            serverCount: serverCount ?? items.length,
+            loadedCount: items.length,
+            pagesFetched,
+            isLoading: false,
+            isComplete,
+            ...(!isComplete
+              ? {
+                  error: `Chỉ nạp được ${items.length}/${serverCount} bản ghi của ${label}.`,
+                }
+              : {}),
+          },
+        };
+      }
+      lastDoc = snap.docs[snap.docs.length - 1];
+    }
+
+    return {
+      items,
+      completeness: {
+        collection: colName,
+        label,
+        serverCount,
+        loadedCount: items.length,
+        pagesFetched,
+        isLoading: false,
+        isComplete: false,
+        error: `Bảng ${label} vượt quá giới hạn ${FIRESTORE_MAX_PAGES_GUARD * pageSize} bản ghi tải trên trình duyệt.`,
+      },
+    };
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : `Lỗi tải phân trang bảng ${label}.`;
+    return {
+      items,
+      completeness: {
+        collection: colName,
+        label,
+        serverCount,
+        loadedCount: items.length,
+        pagesFetched,
+        isLoading: false,
+        isComplete: false,
+        error: `Lỗi tải bảng ${label}: ${message}`,
+      },
+    };
+  }
+}
+
+export interface PaginatedLedgersLoadResult {
+  contracts: ContractRecord[];
+  expenses: ExpenseRecord[];
+  transactions: TransactionRecord[];
+  receiptAllocations: ReceiptAllocationRecord[];
+  investments: InvestmentRecord[];
+  completeness: Record<PaginatedLedgerCollection, CollectionCompletenessEntry>;
+}
+
+/**
+ * Tải đồng thời và ĐẦY ĐỦ 100% toàn bộ 5 bảng sổ cái tài chính qua phân trang con trỏ + kiểm đếm máy chủ.
+ */
+export async function fetchAllLiveLedgersPaginated(): Promise<PaginatedLedgersLoadResult> {
+  const [contractsRes, expensesRes, transactionsRes, allocationsRes, investmentsRes] =
+    await Promise.all([
+      fetchCollectionPaginated<ContractRecord>('contracts'),
+      fetchCollectionPaginated<ExpenseRecord>('expenses'),
+      fetchCollectionPaginated<TransactionRecord>('transactions'),
+      fetchCollectionPaginated<ReceiptAllocationRecord>('receipt_allocations'),
+      fetchCollectionPaginated<InvestmentRecord>('investments'),
+    ]);
+
+  return {
+    contracts: contractsRes.items,
+    expenses: expensesRes.items,
+    transactions: transactionsRes.items,
+    receiptAllocations: allocationsRes.items,
+    investments: investmentsRes.items,
+    completeness: {
+      contracts: contractsRes.completeness,
+      receipt_allocations: allocationsRes.completeness,
+      expenses: expensesRes.completeness,
+      transactions: transactionsRes.completeness,
+      investments: investmentsRes.completeness,
+    },
+  };
+}
+
+export interface LiveSessionAccessCallbacks {
+  onAccessGranted: (profile: UserProfile, effectiveRole: 'admin' | 'member') => void;
+  onAccessRevoked: (reason: string, code: AccessRevocationCode) => void;
+}
+
+/**
+ * Lắng nghe thời gian thực đồng thời trên `allowed_emails/{emailDocId}` (nguồn phân quyền duy nhất)
+ * và `users/{uid}` để phiên đang mở nhận biết tức thời việc thu hồi quyền, tạm khóa hoặc đổi vai trò.
+ */
+export function subscribeLiveSessionAccess(
+  params: {
+    uid: string;
+    email: string;
+    displayName?: string;
+    emailVerified?: boolean;
+  },
+  callbacks: LiveSessionAccessCallbacks,
+): () => void {
+  const cleanEmail = normalizeEmail(params.email);
+  const emailDocId = buildEmailDocId(cleanEmail);
+  const isRoot = isBootstrapAdminEmail(cleanEmail);
+
+  let allowLoaded = isRoot;
+  let profileLoaded = false;
+  let latestAllow: AllowedEmailRecord | null = null;
+  let latestProfile: UserProfile | null = null;
+  let stopped = false;
+
+  const evaluate = () => {
+    if (stopped || !allowLoaded) return;
+    const decision = resolveEffectiveSessionAccess({
+      authUid: params.uid,
+      authEmail: cleanEmail,
+      authDisplayName: params.displayName,
+      emailVerified: params.emailVerified ?? true,
+      allowRecord: latestAllow,
+      userProfile: profileLoaded ? latestProfile : undefined,
+    });
+    if (!decision.allowed) {
+      callbacks.onAccessRevoked(decision.reason, decision.revocationCode);
+      return;
+    }
+    callbacks.onAccessGranted(decision.syncedProfile, decision.effectiveRole);
+  };
+
+  const unsubs: Unsubscribe[] = [];
+
+  if (!isRoot) {
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'allowed_emails', emailDocId),
+        (snap) => {
+          allowLoaded = true;
+          latestAllow = snap.exists() ? (snap.data() as AllowedEmailRecord) : null;
+          evaluate();
+        },
+        (err) => {
+          if (stopped) return;
+          const code = (err as { code?: string })?.code || '';
+          if (code === 'permission-denied') {
+            callbacks.onAccessRevoked(
+              `Quyền truy cập của ${cleanEmail} đã bị quản trị viên thu hồi hoặc tạm khóa.`,
+              'not_in_allowlist',
+            );
+          }
+        },
+      ),
+    );
+  }
+
+  unsubs.push(
+    onSnapshot(
+      doc(db, 'users', params.uid),
+      (snap) => {
+        profileLoaded = true;
+        latestProfile = snap.exists() ? (snap.data() as UserProfile) : null;
+        evaluate();
+      },
+      (err) => {
+        if (stopped || isRoot) return;
+        const code = (err as { code?: string })?.code || '';
+        if (code === 'permission-denied') {
+          callbacks.onAccessRevoked(
+            `Phiên truy cập của ${cleanEmail} không còn hiệu lực trên Firestore.`,
+            'profile_deactivated',
+          );
+        }
+      },
+    ),
+  );
+
+  return () => {
+    stopped = true;
+    for (const u of unsubs) u();
+  };
+}
+
+export interface LiveRealtimeCallbacks {
+  onWorkspace: (ws: WorkspaceConfig) => void;
+  onReportAggregate: (aggregate: ReportAggregateSnapshot | null) => void;
+  onSyncState?: (state: SyncStateRecord | null) => void;
+  onBankAccounts: (items: BankAccountRecord[]) => void;
+  onBankStatementCheckpoints?: (items: BankStatementCheckpoint[]) => void;
+  onFeedback: (items: FeedbackItem[]) => void;
+  onSyncBatches: (items: SyncBatchRecord[]) => void;
+  onAllowedEmails: (items: AllowedEmailRecord[]) => void;
+  onDashboardLayout: (layout: UserDashboardLayout | null) => void;
+  onPermissionDenied?: (path: string, message: string) => void;
+  onError: (message: string) => void;
+}
+
+/**
+ * Chỉ mở onSnapshot nhẹ cho cấu hình workspace, bản chụp tổng hợp KPI (`report_aggregates/kna-main`),
+ * trạng thái điều phối đồng bộ (`sync_state/live_sheet`) và các bảng siêu dữ liệu nhỏ.
+ * 5 sổ cái tài chính lớn được tải đủ 100% qua phân trang con trỏ khi phiên bản công bố thay đổi.
+ */
+export function subscribeLiveWorkspaceStreams(
+  user: UserProfile,
+  callbacks: LiveRealtimeCallbacks,
+): () => void {
+  const unsubs: Unsubscribe[] = [];
+
+  const handleErr = (path: string) => (err: Error) => {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'permission-denied') {
+      callbacks.onPermissionDenied?.(
+        path,
+        `Truy cập bị từ chối bởi Firestore Rules tại ${path}. Quyền tài khoản có thể vừa bị thu hồi hoặc hạ vai trò.`,
+      );
+      return;
+    }
+    console.error(`Firestore stream error on ${path}:`, err);
+    callbacks.onError(`Lỗi đồng bộ thời gian thực (${path}): ${err.message}`);
+  };
+
+  unsubs.push(
+    onSnapshot(
+      doc(db, 'workspaces', 'kna-main'),
+      (snap) => {
+        if (snap.exists()) callbacks.onWorkspace(snap.data() as WorkspaceConfig);
+      },
+      handleErr('workspaces/kna-main'),
+    ),
+  );
+
+  unsubs.push(
+    onSnapshot(
+      doc(db, 'report_aggregates', 'kna-main'),
+      (snap) => {
+        callbacks.onReportAggregate(snap.exists() ? (snap.data() as ReportAggregateSnapshot) : null);
+      },
+      handleErr('report_aggregates/kna-main'),
+    ),
+  );
+
+  unsubs.push(
+    onSnapshot(
+      doc(db, 'sync_state', 'live_sheet'),
+      (snap) => {
+        callbacks.onSyncState?.(snap.exists() ? (snap.data() as SyncStateRecord) : null);
+      },
+      handleErr('sync_state/live_sheet'),
+    ),
+  );
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'bank_accounts'), limit(LIVE_METADATA_LIMITS.bank_accounts)),
+      (snap) => callbacks.onBankAccounts(snap.docs.map((d) => d.data() as BankAccountRecord)),
+      handleErr('bank_accounts'),
+    ),
+  );
+
+  unsubs.push(
+    onSnapshot(
+      query(
+        collection(db, 'bank_statement_checkpoints'),
+        limit(LIVE_METADATA_LIMITS.bank_statement_checkpoints),
+      ),
+      (snap) =>
+        callbacks.onBankStatementCheckpoints?.(
+          snap.docs.map((d) => d.data() as BankStatementCheckpoint),
+        ),
+      handleErr('bank_statement_checkpoints'),
+    ),
+  );
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'feedback_items'), limit(LIVE_METADATA_LIMITS.feedback_items)),
+      (snap) => {
+        const items = snap.docs
+          .map((d) => d.data() as FeedbackItem)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        callbacks.onFeedback(items);
+      },
+      handleErr('feedback_items'),
+    ),
+  );
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'sync_batches'), limit(LIVE_METADATA_LIMITS.sync_batches)),
+      (snap) => {
+        const items = snap.docs
+          .map((d) => d.data() as SyncBatchRecord)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        callbacks.onSyncBatches(items);
+      },
+      handleErr('sync_batches'),
+    ),
+  );
+
+  unsubs.push(
+    onSnapshot(
+      doc(db, 'user_dashboards', user.uid),
+      (snap) => {
+        callbacks.onDashboardLayout(snap.exists() ? (snap.data() as UserDashboardLayout) : null);
+      },
+      handleErr(`user_dashboards/${user.uid}`),
+    ),
+  );
+
+  if (user.role === 'admin') {
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'allowed_emails'), limit(LIVE_METADATA_LIMITS.allowed_emails)),
+        (snap) => callbacks.onAllowedEmails(snap.docs.map((d) => d.data() as AllowedEmailRecord)),
+        handleErr('allowed_emails'),
+      ),
+    );
+  }
+
+  return () => {
+    for (const u of unsubs) u();
+  };
+}
+
+export async function saveLiveReportAggregate(snapshot: ReportAggregateSnapshot): Promise<void> {
+  try {
+    await setDoc(doc(db, 'report_aggregates', snapshot.id || 'kna-main'), stripUndefined(snapshot));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `report_aggregates/${snapshot.id || 'kna-main'}`);
+  }
+}
+
+export async function saveLiveWorkspaceConfig(config: WorkspaceConfig): Promise<void> {
+  try {
+    await setDoc(
+      doc(db, 'workspaces', 'kna-main'),
+      stripUndefined({
+        ...config,
+        updatedAt: new Date().toISOString(),
+      }),
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'workspaces/kna-main');
+  }
+}
+
+/**
+ * Cập nhật riêng siêu dữ liệu đồng bộ (`lastSheetsSyncAt`, `sheetSyncVersion`, `updatedAt`)
+ * bằng `updateDoc` để mọi thành viên được cấp quyền đều cập nhật được phiên bản đồng bộ theo đúng Firestore rules.
+ */
+export async function updateLiveWorkspaceSyncMetadata(params: {
+  lastSheetsSyncAt: string;
+  sheetSyncVersion: number;
+}): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'workspaces', 'kna-main'), {
+      lastSheetsSyncAt: params.lastSheetsSyncAt,
+      sheetSyncVersion: params.sheetSyncVersion,
+      updatedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'workspaces/kna-main');
+  }
+}
+
+/**
+ * Đồng bộ nhất quán trạng thái vai trò & hiệu lực từ `allowed_emails` sang các hồ sơ `users/{uid}` đã tồn tại
+ * để không còn tình trạng lệch quyền giữa hai collection.
+ */
+async function syncUserProfilesFromAllowlist(params: {
+  emailDocId: string;
+  email?: string;
+  displayName?: string;
+  role: 'admin' | 'member';
+  active: boolean;
+}): Promise<number> {
+  const matchedDocs = new Map<string, UserProfile>();
+  try {
+    const byDocIdSnap = await getDocs(
+      query(collection(db, 'users'), where('allowedEmailDocId', '==', params.emailDocId)),
+    );
+    for (const d of byDocIdSnap.docs) {
+      matchedDocs.set(d.id, d.data() as UserProfile);
+    }
+    if (params.email) {
+      const cleanEmail = normalizeEmail(params.email);
+      const byEmailSnap = await getDocs(
+        query(collection(db, 'users'), where('email', '==', cleanEmail)),
+      );
+      for (const d of byEmailSnap.docs) {
+        matchedDocs.set(d.id, d.data() as UserProfile);
+      }
+    }
+  } catch (err) {
+    console.warn('Không thể quét hồ sơ users/{uid} để đồng bộ vai trò:', err);
+    return 0;
+  }
+
+  const now = new Date().toISOString();
+  const mappedRole: UserProfile['role'] = params.role === 'admin' ? 'admin' : 'finance';
+  const mappedExport = params.role === 'admin' && params.active;
+  let updatedCount = 0;
+
+  for (const [uid, existing] of matchedDocs.entries()) {
+    if (isBootstrapAdminEmail(existing.email)) continue;
+    const nextProfile: UserProfile = {
+      ...existing,
+      role: mappedRole,
+      canExportMaster: mappedExport,
+      active: params.active,
+      allowedEmailDocId: params.emailDocId,
+      displayName: existing.displayName || params.displayName || existing.email.split('@')[0],
+      entityScopes: Array.isArray(existing.entityScopes) ? existing.entityScopes : [],
+      departmentScopes: Array.isArray(existing.departmentScopes) ? existing.departmentScopes : [],
+      updatedAt: now,
+    };
+    await setDoc(doc(db, 'users', uid), stripUndefined(nextProfile));
+    updatedCount += 1;
+  }
+  return updatedCount;
+}
+
+export async function saveLiveAllowedEmail(record: AllowedEmailRecord): Promise<{ syncedProfiles: number }> {
+  try {
+    await setDoc(doc(db, 'allowed_emails', record.id), stripUndefined(record));
+    const syncedProfiles = await syncUserProfilesFromAllowlist({
+      emailDocId: record.id,
+      email: record.email,
+      displayName: record.displayName,
+      role: record.role,
+      active: record.active,
+    });
+    return { syncedProfiles };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `allowed_emails/${record.id}`);
+  }
+}
+
+export async function deleteLiveAllowedEmail(
+  docId: string,
+  targetEmail?: string,
+): Promise<{ syncedProfiles: number }> {
+  try {
+    await deleteDoc(doc(db, 'allowed_emails', docId));
+    const syncedProfiles = await syncUserProfilesFromAllowlist({
+      emailDocId: docId,
+      email: targetEmail,
+      role: 'member',
+      active: false,
+    });
+    return { syncedProfiles };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `allowed_emails/${docId}`);
+  }
+}
+
+export async function saveLiveInvestment(record: InvestmentRecord): Promise<void> {
+  try {
+    await setDoc(doc(db, 'investments', record.id), stripUndefined(record));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `investments/${record.id}`);
+  }
+}
+
+export async function deleteLiveInvestment(id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'investments', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `investments/${id}`);
+  }
+}
+
+export async function saveLiveBankAccount(account: BankAccountRecord): Promise<void> {
+  try {
+    await setDoc(doc(db, 'bank_accounts', account.id), stripUndefined(account));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `bank_accounts/${account.id}`);
+  }
+}
+
+export async function saveLiveBankStatementCheckpoint(
+  checkpoint: BankStatementCheckpoint,
+): Promise<void> {
+  try {
+    await setDoc(
+      doc(db, 'bank_statement_checkpoints', checkpoint.id),
+      stripUndefined(checkpoint),
+    );
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.WRITE,
+      `bank_statement_checkpoints/${checkpoint.id}`,
+    );
+  }
+}
+
+export async function deleteLiveBankStatementCheckpoint(id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'bank_statement_checkpoints', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `bank_statement_checkpoints/${id}`);
+  }
+}
+
+export async function saveLiveFeedback(item: FeedbackItem): Promise<void> {
+  try {
+    await setDoc(doc(db, 'feedback_items', item.id), stripUndefined(item));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `feedback_items/${item.id}`);
+  }
+}
+
+export async function saveLiveDashboardLayout(layout: UserDashboardLayout): Promise<void> {
+  try {
+    await setDoc(doc(db, 'user_dashboards', layout.uid), stripUndefined(layout));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `user_dashboards/${layout.uid}`);
+  }
+}
+
+export async function saveLiveLedgerWithBusinessKey(params: {
+  category: LedgerCategory;
+  record: ContractRecord | ExpenseRecord;
+  previousCode?: string;
+  previousEntityId?: string;
+}): Promise<void> {
+  const { category, record, previousCode, previousEntityId } = params;
+  const colName = category === 'contract' ? 'contracts' : 'expenses';
+  const newKeyId = buildBusinessKeyDocId(category, record.entityId, record.code);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const recordRef = doc(db, colName, record.id);
+      const keyRef = doc(db, 'business_keys', newKeyId);
+
+      // Đọc toàn bộ tài liệu trước khi ghi (yêu cầu transaction Firestore + đối chiếu Rules nguyên tử)
+      const [existingRecSnap, keySnap] = await Promise.all([tx.get(recordRef), tx.get(keyRef)]);
+
+      if (keySnap.exists() && keySnap.data().recordId !== record.id) {
+        throw new Error(
+          `Mã "${record.code}" đã tồn tại trong pháp nhân ${record.entityId} (khóa chống trùng được thực thi tại Firestore Rules).`,
+        );
+      }
+
+      const existingData = existingRecSnap.exists()
+        ? (existingRecSnap.data() as ContractRecord | ExpenseRecord)
+        : null;
+      const actualPrevCode = existingData?.code ?? previousCode;
+      const actualPrevEntity = existingData?.entityId ?? previousEntityId;
+      const oldKeyId =
+        actualPrevCode && actualPrevEntity
+          ? buildBusinessKeyDocId(category, actualPrevEntity, actualPrevCode)
+          : null;
+
+      let oldKeyOwned = false;
+      if (oldKeyId && oldKeyId !== newKeyId) {
+        const oldKeySnap = await tx.get(doc(db, 'business_keys', oldKeyId));
+        oldKeyOwned = oldKeySnap.exists() && oldKeySnap.data().recordId === record.id;
+      }
+
+      const nextVersion = existingData
+        ? Math.max(record.version, (existingData.version ?? 1) + 1)
+        : Math.max(1, record.version);
+      const finalRecord = { ...record, version: nextVersion };
+
+      if (oldKeyId && oldKeyOwned) {
+        tx.delete(doc(db, 'business_keys', oldKeyId));
+      }
+      tx.set(
+        keyRef,
+        stripUndefined({
+          id: newKeyId,
+          ledgerType: category,
+          entityId: finalRecord.entityId,
+          normalizedCode: normalizeCodeValue(finalRecord.code),
+          recordId: finalRecord.id,
+          updatedAt: new Date().toISOString(),
+        }),
+      );
+      tx.set(recordRef, stripUndefined(finalRecord));
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('khóa chống trùng')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, `${colName}/${record.id}`);
+  }
+}
+
+/**
+ * Chuyển hợp đồng/khoản chi sang trạng thái vô hiệu có lịch sử (`source_removed`) thay vì xóa cứng,
+ * đồng thời giải phóng khóa chống trùng `business_keys` nguyên tử trong cùng transaction.
+ */
+export async function deactivateLiveLedgerWithBusinessKey(params: {
+  category: LedgerCategory;
+  record: ContractRecord | ExpenseRecord;
+}): Promise<void> {
+  const { category, record } = params;
+  const colName = category === 'contract' ? 'contracts' : 'expenses';
+  const keyId = buildBusinessKeyDocId(category, record.entityId, record.code);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const recordRef = doc(db, colName, record.id);
+      const keyRef = doc(db, 'business_keys', keyId);
+      const [existingRecSnap, keySnap] = await Promise.all([tx.get(recordRef), tx.get(keyRef)]);
+      const existingVersion = existingRecSnap.exists()
+        ? Number((existingRecSnap.data() as { version?: number }).version ?? 1)
+        : 0;
+      const finalRecord = {
+        ...record,
+        syncStatus: 'source_removed' as const,
+        version: existingVersion > 0 ? Math.max(record.version, existingVersion + 1) : Math.max(1, record.version),
+      };
+      if (keySnap.exists() && keySnap.data().recordId === record.id) {
+        tx.delete(keyRef);
+      }
+      tx.set(recordRef, stripUndefined(finalRecord));
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `${colName}/${record.id}`);
+  }
+}
+
+export async function saveLiveTransaction(txRecord: TransactionRecord): Promise<void> {
+  try {
+    await setDoc(doc(db, 'transactions', txRecord.id), stripUndefined(txRecord));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `transactions/${txRecord.id}`);
+  }
+}
+
+export async function updateLiveTransactionConfirmation(params: {
+  transaction: TransactionRecord;
+  confirmedByAccounting: boolean;
+  statementCode?: string;
+}): Promise<TransactionRecord> {
+  const nextStatement =
+    params.statementCode !== undefined
+      ? params.statementCode.trim().slice(0, 100)
+      : params.transaction.statementCode;
+  const updated: TransactionRecord = {
+    ...params.transaction,
+    confirmedByAccounting: params.confirmedByAccounting,
+    updatedAt: new Date().toISOString(),
+    ...(nextStatement ? { statementCode: nextStatement } : {}),
+  };
+  if (!nextStatement) {
+    delete updated.statementCode;
+  }
+  await saveLiveTransaction(updated);
+  return updated;
+}
+
+export async function saveLiveReceiptAllocation(record: ReceiptAllocationRecord): Promise<void> {
+  try {
+    await setDoc(doc(db, 'receipt_allocations', record.id), stripUndefined(record));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `receipt_allocations/${record.id}`);
+  }
+}
+
+export async function saveLiveSyncBatch(batch: SyncBatchRecord): Promise<void> {
+  try {
+    await setDoc(doc(db, 'sync_batches', batch.id), stripUndefined(batch));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `sync_batches/${batch.id}`);
+  }
+}
+
+export type AcquireLeaseTransactionResult =
+  | {
+      ok: true;
+      leaseId: string;
+      syncBatchId: string;
+      basePublishedVersion: number;
+      targetVersion: number;
+      startedAt: string;
+    }
+  | {
+      ok: false;
+      reason: 'already_running' | 'stale_version';
+      message: string;
+      serverPublishedVersion: number;
+    };
+
+/**
+ * Chiếm khóa phân tán `sync_state/live_sheet` trong giao dịch Firestore nguyên tử:
+ * - Chống hai phiên trình duyệt chạy đồng bộ song song.
+ * - Kiểm tra lạc quan `expectedPublishedVersion` để chặn ghi đè từ snapshot cũ.
+ * - Ghi ngay bản ghi nhật ký `sync_batches/{batchId}` ở trạng thái `in_progress` để mọi thất bại giữa lô đều có dấu vết.
+ */
+export async function acquireLiveSyncLease(params: {
+  leaseId: string;
+  syncBatchId: string;
+  actorUid: string;
+  actorEmail: string;
+  trigger: SyncTriggerSource;
+  expectedPublishedVersion: number;
+  executionMode: SyncExecutionMode;
+}): Promise<AcquireLeaseTransactionResult> {
+  const stateRef = doc(db, 'sync_state', 'live_sheet');
+  const workspaceRef = doc(db, 'workspaces', 'kna-main');
+  const batchRef = doc(db, 'sync_batches', params.syncBatchId);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const [stateSnap, wsSnap] = await Promise.all([tx.get(stateRef), tx.get(workspaceRef)]);
+      const wsVersion = wsSnap.exists()
+        ? Math.max(0, Number((wsSnap.data() as WorkspaceConfig).sheetSyncVersion ?? 0))
+        : 0;
+
+      const existingState: SyncStateRecord | null = stateSnap.exists()
+        ? (stateSnap.data() as SyncStateRecord)
+        : wsVersion > 0
+          ? {
+              id: 'live_sheet',
+              status: 'idle',
+              publishedSyncVersion: wsVersion,
+              completenessStatus: 'complete',
+              consecutiveFailures: 0,
+              pausedDueToAuthError: false,
+              updatedAt: new Date().toISOString(),
+            }
+          : null;
+
+      const nowMs = Date.now();
+      const decision = evaluateLeaseAcquisition({
+        current: existingState,
+        requesterLeaseId: params.leaseId,
+        expectedPublishedVersion: params.expectedPublishedVersion,
+        nowMs,
+        leaseTtlMs: SYNC_LEASE_TTL_MS,
+      });
+
+      if (!decision.ok) {
+        return {
+          ok: false as const,
+          reason: decision.reason,
+          message: decision.message,
+          serverPublishedVersion: decision.serverPublishedVersion,
+        };
+      }
+
+      const nextState: SyncStateRecord = {
+        id: 'live_sheet',
+        status: 'running',
+        publishedSyncVersion: decision.basePublishedVersion,
+        leaseId: params.leaseId,
+        leaseOwnerUid: params.actorUid,
+        leaseOwnerEmail: params.actorEmail,
+        leaseAcquiredAt: decision.leaseAcquiredAt,
+        leaseExpiresAt: decision.leaseExpiresAt,
+        inProgressBatchId: params.syncBatchId,
+        inProgressTargetVersion: decision.targetVersion,
+        lastAttemptAt: decision.leaseAcquiredAt,
+        lastAttemptBatchId: params.syncBatchId,
+        lastAttemptTrigger: params.trigger,
+        lastAttemptByEmail: params.actorEmail,
+        lastAttemptSummary: `Đang thực thi lô v${decision.targetVersion} (${params.trigger})...`,
+        lastSuccessAt: existingState?.lastSuccessAt,
+        lastSuccessBatchId: existingState?.lastSuccessBatchId,
+        lastSuccessVersion: existingState?.lastSuccessVersion,
+        completenessStatus: existingState?.completenessStatus ?? 'never_synced',
+        consecutiveFailures: existingState?.consecutiveFailures ?? 0,
+        nextRetryAfterAt: existingState?.nextRetryAfterAt,
+        pausedDueToAuthError: false,
+        updatedAt: decision.leaseAcquiredAt,
+      };
+
+      const initialBatch: SyncBatchRecord = {
+        id: params.syncBatchId,
+        source: 'live_sheet',
+        status: 'in_progress',
+        totalRows: 0,
+        processedRows: 0,
+        errorCount: 0,
+        trigger: params.trigger,
+        basePublishedVersion: decision.basePublishedVersion,
+        targetVersion: decision.targetVersion,
+        startedAt: decision.leaseAcquiredAt,
+        actorEmail: params.actorEmail,
+        executionMode: params.executionMode,
+        summary: `Đang khởi chạy đồng bộ v${decision.targetVersion} từ bản v${decision.basePublishedVersion}...`,
+        createdByUid: params.actorUid,
+        createdAt: decision.leaseAcquiredAt,
+      };
+
+      tx.set(stateRef, stripUndefined(nextState));
+      tx.set(batchRef, stripUndefined(initialBatch));
+
+      return {
+        ok: true as const,
+        leaseId: params.leaseId,
+        syncBatchId: params.syncBatchId,
+        basePublishedVersion: decision.basePublishedVersion,
+        targetVersion: decision.targetVersion,
+        startedAt: decision.leaseAcquiredAt,
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'sync_state/live_sheet');
+  }
+}
+
+/**
+ * Giao dịch chốt công bố snapshot nguyên tử:
+ * Chỉ nâng `publishedSyncVersion`, cập nhật `report_aggregates/kna-main` và `workspaces/kna-main`
+ * khi khóa lease vẫn thuộc về đúng lô này, đủ 5/5 tab bắt buộc và không có lỗi ghi giữa lô.
+ */
+export async function commitLiveSyncPublish(params: {
+  leaseId: string;
+  syncBatchId: string;
+  targetVersion: number;
+  actorUid: string;
+  actorEmail: string;
+  trigger: SyncTriggerSource;
+  executionMode: SyncExecutionMode;
+  startedAt: string;
+  aggregate: ReportAggregateSnapshot;
+  totalSourceRows: number;
+  totalValidRows: number;
+  totalErrorRows: number;
+  warningsCount: number;
+  allRequiredTabsValid: boolean;
+  summary: string;
+  shouldAdvanceVersion: boolean;
+}): Promise<{ ok: true; publishedVersion: number } | { ok: false; message: string }> {
+  const stateRef = doc(db, 'sync_state', 'live_sheet');
+  const workspaceRef = doc(db, 'workspaces', 'kna-main');
+  const aggregateRef = doc(db, 'report_aggregates', 'kna-main');
+  const batchRef = doc(db, 'sync_batches', params.syncBatchId);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const [stateSnap, wsSnap] = await Promise.all([tx.get(stateRef), tx.get(workspaceRef)]);
+      const currentState = stateSnap.exists() ? (stateSnap.data() as SyncStateRecord) : null;
+      const now = new Date().toISOString();
+
+      if (params.shouldAdvanceVersion) {
+        const check = evaluatePublishCommit({
+          current: currentState,
+          leaseId: params.leaseId,
+          targetVersion: params.targetVersion,
+          writeErrorsCount: 0,
+          allRequiredTabsValid: params.allRequiredTabsValid,
+        });
+        if (!check.ok) {
+          return { ok: false as const, message: check.message };
+        }
+      } else if (!currentState || currentState.leaseId !== params.leaseId) {
+        return {
+          ok: false as const,
+          message: 'Khóa đồng bộ (lease) đã hết hạn hoặc bị thay thế trước khi chốt trạng thái.',
+        };
+      }
+
+      const nextPublishedVersion = params.shouldAdvanceVersion
+        ? params.targetVersion
+        : Math.max(0, Number(currentState?.publishedSyncVersion ?? 0));
+
+      const hasDataIssues = params.totalErrorRows > 0 || params.warningsCount > 0;
+      const batchStatus: SyncBatchRecord['status'] = hasDataIssues ? 'partial_error' : 'completed';
+      const completenessStatus: SyncCompletenessStatus =
+        params.allRequiredTabsValid && !hasDataIssues ? 'complete' : 'incomplete';
+
+      const nextState: SyncStateRecord = {
+        id: 'live_sheet',
+        status: batchStatus === 'completed' ? 'completed' : 'partial_error',
+        publishedSyncVersion: nextPublishedVersion,
+        lastAttemptAt: now,
+        lastAttemptBatchId: params.syncBatchId,
+        lastAttemptStatus: batchStatus,
+        lastAttemptTrigger: params.trigger,
+        lastAttemptByEmail: params.actorEmail,
+        lastAttemptSummary: params.summary.slice(0, 500),
+        lastSuccessAt: now,
+        lastSuccessBatchId: params.syncBatchId,
+        lastSuccessVersion: nextPublishedVersion,
+        completenessStatus,
+        consecutiveFailures: 0,
+        pausedDueToAuthError: false,
+        updatedAt: now,
+      };
+
+      const finalBatch: SyncBatchRecord = {
+        id: params.syncBatchId,
+        source: 'live_sheet',
+        status: batchStatus,
+        totalRows: params.totalSourceRows,
+        processedRows: params.totalValidRows,
+        sourceRows: params.totalSourceRows,
+        validRows: params.totalValidRows,
+        allRequiredTabsValid: params.allRequiredTabsValid,
+        errorCount: params.totalErrorRows + params.warningsCount,
+        trigger: params.trigger,
+        basePublishedVersion: Math.max(0, Number(currentState?.publishedSyncVersion ?? 0)),
+        targetVersion: nextPublishedVersion,
+        startedAt: params.startedAt,
+        finishedAt: now,
+        actorEmail: params.actorEmail,
+        executionMode: params.executionMode,
+        summary: params.summary.slice(0, 500),
+        createdByUid: params.actorUid,
+        createdAt: params.startedAt,
+      };
+
+      tx.set(stateRef, stripUndefined(nextState));
+      tx.set(batchRef, stripUndefined(finalBatch));
+
+      if (params.shouldAdvanceVersion) {
+        tx.set(aggregateRef, stripUndefined({ ...params.aggregate, syncVersion: nextPublishedVersion }));
+        if (wsSnap.exists()) {
+          tx.update(workspaceRef, {
+            lastSheetsSyncAt: now,
+            sheetSyncVersion: nextPublishedVersion,
+            updatedAt: now,
+          });
+        }
+      }
+
+      return { ok: true as const, publishedVersion: nextPublishedVersion };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'sync_state/live_sheet');
+  }
+}
+
+/**
+ * Ghi nhật ký đầy đủ cho mọi lô thất bại hoặc lỗi giữa chừng (`failed` / `partial_error`),
+ * giải phóng khóa lease, tính chu kỳ giãn backoff (hoặc tạm dừng khi lỗi quyền),
+ * và TUYỆT ĐỐI GIỮ NGUYÊN `publishedSyncVersion` đã công bố trước đó.
+ */
+export async function recordLiveSyncFailureOrPartial(params: {
+  leaseId?: string;
+  syncBatchId: string;
+  actorUid: string;
+  actorEmail: string;
+  trigger: SyncTriggerSource;
+  executionMode: SyncExecutionMode;
+  basePublishedVersion: number;
+  targetVersion: number;
+  startedAt: string;
+  status: 'failed' | 'partial_error';
+  failedStage: SyncFailureStage;
+  totalRows: number;
+  processedRows: number;
+  validRows?: number;
+  errorCount: number;
+  allRequiredTabsValid: boolean;
+  summary: string;
+  errorDetails?: string;
+  pauseDueToAuthError: boolean;
+  baseIntervalSec: number;
+  preservedAggregate?: ReportAggregateSnapshot;
+}): Promise<{ consecutiveFailures: number; nextRetryAfterAt?: string }> {
+  const stateRef = doc(db, 'sync_state', 'live_sheet');
+  const batchRef = doc(db, 'sync_batches', params.syncBatchId);
+  const aggregateRef = doc(db, 'report_aggregates', 'kna-main');
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const stateSnap = await tx.get(stateRef);
+      const existing = stateSnap.exists() ? (stateSnap.data() as SyncStateRecord) : null;
+      const nowMs = Date.now();
+      const now = new Date(nowMs).toISOString();
+
+      const preservedPublishedVersion = Math.max(
+        params.basePublishedVersion,
+        Number(existing?.publishedSyncVersion ?? 0),
+      );
+      const nextFailures = Math.max(1, Number(existing?.consecutiveFailures ?? 0) + 1);
+      const backoff = computeNextSyncBackoff({
+        baseIntervalSec: params.baseIntervalSec,
+        consecutiveFailures: nextFailures,
+        pausedDueToAuthError: params.pauseDueToAuthError,
+        nowMs,
+      });
+
+      // Chỉ giải phóng khóa nếu khóa đang thuộc lô này hoặc chưa có ai giữ
+      const ownsLease = !existing?.leaseId || !params.leaseId || existing.leaseId === params.leaseId;
+
+      if (ownsLease) {
+        const nextState: SyncStateRecord = {
+          id: 'live_sheet',
+          status: params.status,
+          publishedSyncVersion: preservedPublishedVersion,
+          lastAttemptAt: now,
+          lastAttemptBatchId: params.syncBatchId,
+          lastAttemptStatus: params.status,
+          lastAttemptTrigger: params.trigger,
+          lastAttemptByEmail: params.actorEmail,
+          lastAttemptSummary: params.summary.slice(0, 500),
+          lastAttemptFailedStage: params.failedStage,
+          lastSuccessAt: existing?.lastSuccessAt,
+          lastSuccessBatchId: existing?.lastSuccessBatchId,
+          lastSuccessVersion: existing?.lastSuccessVersion,
+          completenessStatus: params.failedStage === 'validate_structure' ? 'incomplete' : 'error',
+          consecutiveFailures: nextFailures,
+          nextRetryAfterAt: backoff.nextRetryAfterAt,
+          pausedDueToAuthError: params.pauseDueToAuthError,
+          updatedAt: now,
+        };
+        tx.set(stateRef, stripUndefined(nextState));
+      }
+
+      const failedBatch: SyncBatchRecord = {
+        id: params.syncBatchId,
+        source: 'live_sheet',
+        status: params.status,
+        totalRows: Math.max(0, params.totalRows),
+        processedRows: Math.max(0, params.processedRows),
+        sourceRows: Math.max(0, params.totalRows),
+        validRows: Math.max(0, params.validRows ?? params.processedRows),
+        allRequiredTabsValid: params.allRequiredTabsValid,
+        errorCount: Math.max(1, params.errorCount),
+        trigger: params.trigger,
+        basePublishedVersion: preservedPublishedVersion,
+        targetVersion: params.targetVersion,
+        failedStage: params.failedStage,
+        errorDetails: (params.errorDetails || params.summary).slice(0, 1000),
+        startedAt: params.startedAt,
+        finishedAt: now,
+        actorEmail: params.actorEmail,
+        executionMode: params.executionMode,
+        summary: params.summary.slice(0, 500),
+        createdByUid: params.actorUid,
+        createdAt: params.startedAt,
+      };
+      tx.set(batchRef, stripUndefined(failedBatch));
+
+      if (params.preservedAggregate) {
+        tx.set(
+          aggregateRef,
+          stripUndefined({
+            ...params.preservedAggregate,
+            syncVersion: Math.max(preservedPublishedVersion, params.preservedAggregate.syncVersion),
+          }),
+        );
+      }
+
+      return {
+        consecutiveFailures: nextFailures,
+        nextRetryAfterAt: backoff.nextRetryAfterAt,
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `sync_batches/${params.syncBatchId}`);
+  }
+}
+
+/**
+ * Thực thi một kế hoạch diff đã được đầu mối máy chủ tính sẵn lên Firestore
+ * (tôn trọng khóa chống trùng mã nguyên tử cho hợp đồng/khoản chi và báo cáo chính xác mọi lỗi ghi giữa lô).
+ */
+export async function applyPreparedSyncPlanToFirestore(plan: SheetSyncPlan): Promise<{
+  addedCount: number;
+  updatedCount: number;
+  restoredCount: number;
+  removedCount: number;
+  skippedCount: number;
+  lockedSkippedCount: number;
+  syncErrors: string[];
+}> {
+  const syncErrors: string[] = [];
+  let addedSucceeded = 0;
+  let updatedSucceeded = 0;
+  let restoredSucceeded = 0;
+  let removedSucceeded = 0;
+
+  const trackUpsertSuccess = (changeType: 'added' | 'updated' | 'restored') => {
+    if (changeType === 'added') addedSucceeded += 1;
+    else if (changeType === 'restored') restoredSucceeded += 1;
+    else updatedSucceeded += 1;
+  };
+
+  const formatErr = (label: string, err: unknown): string => {
+    const raw = err instanceof Error ? err.message : String(err);
+    try {
+      const parsed = JSON.parse(raw) as { error?: string };
+      if (parsed?.error) return `${label}: ${parsed.error}`;
+    } catch {
+      // keep raw message
+    }
+    return `${label}: ${raw}`;
+  };
+
+  for (const acc of plan.bankAccountsToCreate) {
+    try {
+      await saveLiveBankAccount(acc);
+    } catch (err) {
+      syncErrors.push(formatErr(`Tài khoản ${acc.accountCode}`, err));
+    }
+  }
+
+  for (const { record, prev, changeType } of plan.contractsToUpsert) {
+    try {
+      await saveLiveLedgerWithBusinessKey({
+        category: 'contract',
+        record,
+        previousCode: prev?.code,
+        previousEntityId: prev?.entityId,
+      });
+      trackUpsertSuccess(changeType);
+    } catch (err) {
+      syncErrors.push(formatErr(`Hợp đồng ${record.code}`, err));
+    }
+  }
+  for (const removedContract of plan.contractsToDeactivate) {
+    try {
+      await deactivateLiveLedgerWithBusinessKey({
+        category: 'contract',
+        record: removedContract,
+      });
+      removedSucceeded += 1;
+    } catch (err) {
+      syncErrors.push(formatErr(`Vô hiệu HĐ ${removedContract.code}`, err));
+    }
+  }
+
+  for (const { record, prev, changeType } of plan.expensesToUpsert) {
+    try {
+      await saveLiveLedgerWithBusinessKey({
+        category: 'expense',
+        record,
+        previousCode: prev?.code,
+        previousEntityId: prev?.entityId,
+      });
+      trackUpsertSuccess(changeType);
+    } catch (err) {
+      syncErrors.push(formatErr(`Khoản chi ${record.code}`, err));
+    }
+  }
+  for (const removedExpense of plan.expensesToDeactivate) {
+    try {
+      await deactivateLiveLedgerWithBusinessKey({
+        category: 'expense',
+        record: removedExpense,
+      });
+      removedSucceeded += 1;
+    } catch (err) {
+      syncErrors.push(formatErr(`Vô hiệu chi phí ${removedExpense.code}`, err));
+    }
+  }
+
+  for (const { record, changeType } of plan.transactionsToUpsert) {
+    try {
+      await saveLiveTransaction(record);
+      trackUpsertSuccess(changeType);
+    } catch (err) {
+      syncErrors.push(formatErr(`Giao dịch ${record.knaRowId || record.id}`, err));
+    }
+  }
+  for (const removedTx of plan.transactionsToDeactivate) {
+    try {
+      await saveLiveTransaction(removedTx);
+      removedSucceeded += 1;
+    } catch (err) {
+      syncErrors.push(formatErr(`Vô hiệu giao dịch ${removedTx.knaRowId || removedTx.id}`, err));
+    }
+  }
+
+  for (const { record, changeType } of plan.receiptAllocationsToUpsert) {
+    try {
+      await saveLiveReceiptAllocation(record);
+      trackUpsertSuccess(changeType);
+    } catch (err) {
+      syncErrors.push(formatErr(`Phân bổ thu ${record.knaRowId || record.id}`, err));
+    }
+  }
+  for (const removedAlloc of plan.receiptAllocationsToDeactivate) {
+    try {
+      await saveLiveReceiptAllocation(removedAlloc);
+      removedSucceeded += 1;
+    } catch (err) {
+      syncErrors.push(formatErr(`Vô hiệu phân bổ ${removedAlloc.knaRowId || removedAlloc.id}`, err));
+    }
+  }
+
+  for (const { record, changeType } of plan.investmentsToUpsert) {
+    try {
+      await saveLiveInvestment(record);
+      trackUpsertSuccess(changeType);
+    } catch (err) {
+      syncErrors.push(formatErr(`Đầu tư ${record.code}`, err));
+    }
+  }
+  for (const removedInv of plan.investmentsToDeactivate) {
+    try {
+      await saveLiveInvestment(removedInv);
+      removedSucceeded += 1;
+    } catch (err) {
+      syncErrors.push(formatErr(`Vô hiệu đầu tư ${removedInv.code}`, err));
+    }
+  }
+
+  return {
+    addedCount: addedSucceeded,
+    updatedCount: updatedSucceeded,
+    restoredCount: restoredSucceeded,
+    removedCount: removedSucceeded,
+    skippedCount: plan.skippedCount,
+    lockedSkippedCount: plan.lockedSkippedCount,
+    syncErrors,
+  };
+}
+
+/**
+ * Thực thi đồng bộ diff-only lên Firestore với trạng thái vô hiệu có lịch sử (không xóa cứng).
+ */
+export async function syncDiffPayloadToFirestore(params: {
+  sourceSpreadsheetId: string;
+  syncBatchId: string;
+  syncVersion: number;
+  tabSnapshots: SheetTabSnapshots;
+  closedThroughDate: string;
+  incomingContracts: ContractRecord[];
+  existingContracts: ContractRecord[];
+  incomingExpenses: ExpenseRecord[];
+  existingExpenses: ExpenseRecord[];
+  incomingTransactions: TransactionRecord[];
+  existingTransactions: TransactionRecord[];
+  incomingReceiptAllocations?: ReceiptAllocationRecord[];
+  existingReceiptAllocations?: ReceiptAllocationRecord[];
+  incomingInvestments: InvestmentRecord[];
+  existingInvestments: InvestmentRecord[];
+  discoveredBankAccounts?: BankAccountRecord[];
+  existingBankAccounts?: BankAccountRecord[];
+  quarantinedDocIds?: {
+    contracts?: Set<string>;
+    expenses?: Set<string>;
+    transactions?: Set<string>;
+    receiptAllocations?: Set<string>;
+    investments?: Set<string>;
+  };
+}): Promise<{
+  addedCount: number;
+  updatedCount: number;
+  restoredCount: number;
+  removedCount: number;
+  skippedCount: number;
+  lockedSkippedCount: number;
+  syncErrors: string[];
+}> {
+  const plan = computeSheetSyncPlan(params);
+  return applyPreparedSyncPlanToFirestore(plan);
+}
+

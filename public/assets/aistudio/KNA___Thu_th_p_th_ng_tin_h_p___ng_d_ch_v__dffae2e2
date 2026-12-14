@@ -1,0 +1,70 @@
+KNA | THÔNG TIN HỢP ĐỒNG DỊCH VỤ,
+,
+Phần cần điền,Cách điền
+Danh mục hợp đồng,Mỗi hợp đồng một dòng với ba nhóm cột. Xem quy tắc nhập tại mục hướng dẫn bên dưới.
+Tư vấn thường xuyên,"Điền tiền mỗi kỳ, chu kỳ, hạn kỳ đầu và số kỳ trong nhóm W–AB."
+Theo dự án,"Điền tổng phải thu, tỷ lệ thu trước và các đợt sau thu trước trong nhóm N–V."
+Ngày dự kiến thu,Định kỳ sinh theo chu kỳ. Dự án lấy mốc nghiệm thu cộng thời hạn thanh toán. Ưu tiên ngày thu cập nhật.
+Ghi tiền thực nhận,"Nhập một dòng cho mỗi lần khách thanh toán. Dùng đúng pháp nhân, mã hợp đồng và mã đợt."
+Đơn vị và dữ liệu thiếu,"Tiền nhập bằng VND, gồm VAT nếu có. Ngày dạng dd/mm/yyyy. NA là ô không áp dụng; ô trống có thể cần bổ sung."
+Theo dõi dự báo,Khoản còn phải thu có ngày được phân vào tuần tương ứng. Rà cột Cần xử lý khi còn khoản chưa có ngày hoặc đã qua ngày dự báo.
+Mở đối chiếu theo tháng,Mở dự báo 13 tuần
+CÂU HỎI THƯỜNG GẶP KHI NHẬP LIỆU,
+Pháp nhân ký,"Dùng cùng tên tại phần thông tin hợp đồng, lịch từng đợt và Tiền thực nhận."
+Mã hợp đồng,Dùng mã trên hợp đồng ở cột A; dùng cùng mã khi nhập Tiền thực nhận.
+Mã khoản chi,"Ở Chi phí (B), cấp một mã cho mỗi lần phát sinh hoặc kỳ chi, ví dụ CP-TV-202611-001. Giữ mã đã cấp khi khoản chi đổi ngày hoặc được thanh toán nhiều lần."
+Mã nhóm định kỳ,"Ở Chi phí (J), dùng chung mã nhóm cho các kỳ của cùng một khoản. Ví dụ tiền thuê tháng 11 và tháng 12 có mã khoản chi riêng, cùng dùng DK-TV-THUEVP-01."
+Cơ sở tính / yếu tố phát sinh,"Ở Chi phí (L), ghi cách tính hoặc sự kiện làm phát sinh khoản chi. Ví dụ tiền thuê tính theo mức 15 triệu đồng/tháng trong hợp đồng. Tiền điện tính theo số kWh sử dụng và đơn giá."
+Hành vi và lý do ngoài kế hoạch,"Ở Chi phí (K), tiền điện thay đổi theo số kWh sử dụng. Khi chọn Ngoài kế hoạch ở Theo kế hoạch (G), ghi nguyên nhân vào Lý do ngoài kế hoạch (M), ví dụ máy in hỏng đột xuất và cần sửa ngay. Xem mục Cách điền tab Chi phí ở bên dưới."
+Ngày thu thực tế,"Nhập ngày tiền vào ở Tiền thực nhận, mỗi lần thanh toán một dòng."
+Lệch ngày thu,Tiền thực nhận tự tính ngày thực nhận trừ ngày dự báo. Số dương là thu sau ngày dự báo.
+,
+CÁCH ĐIỀN TAB CHI PHÍ,
+Mỗi dòng ghi gì?,"Ghi một khoản chi hoặc một kỳ của khoản chi định kỳ. Điền các cột có dấu *. Ví dụ tiền thuê tháng 11 và tháng 12 ghi hai dòng, mỗi dòng có Mã khoản chi (B) riêng và cả hai dùng chung Mã nhóm định kỳ (J)."
+Theo kế hoạch (G),"Khoản này đã được dự trù chưa? Ví dụ tiền điện đã có trong kế hoạch tháng. Khi chọn Ngoài kế hoạch, ghi lý do ở cột M, ví dụ máy in hỏng đột xuất và cần sửa ngay."
+Kiểu phát sinh (H),"Khoản này lặp lại hay phát sinh một lần? Tiền thuê và tiền điện hằng tháng đều là Định kỳ. Với khoản định kỳ, điền thêm Chu kỳ lặp (I) và Mã nhóm định kỳ (J)."
+Hành vi chi phí (K),"Số tiền cố định hay thay đổi? Tiền thuê cố định theo hợp đồng, tiền điện thay đổi theo số kWh sử dụng. Ghi căn cứ cụ thể ở Cơ sở tính / yếu tố phát sinh (L)."
+Ba mốc ngày,Ngày phát sinh (F) ghi thời điểm ghi nhận nghĩa vụ. Ngày dự kiến chi (P) dùng cho dự báo. Ngày chi gần nhất (W) lấy từ nhật ký giao dịch.
+Ba cột số tiền,"Số dự kiến (N) và số phát sinh (O) theo dõi nghĩa vụ chi. Đã chi lũy kế (V) cộng từng lần thanh toán đã ghi. Tiền nhập bằng số VND, gồm VAT nếu có."
+Khi nào điền 0?,"Đánh dấu Xác nhận chưa chi (U) khi đã kiểm tra và khoản này chưa được trả. Nếu chưa kiểm tra hoặc chưa có giao dịch, cột V để trống."
+Ví dụ điền tiền điện tháng 11,"Tiền điện tháng 11 dự kiến trả ngày 10/12. Nhập số dự kiến ở N, số theo hóa đơn ở O và ngày 10/12 ở P. Khi chuyển tiền, ghi một dòng Chi theo ngày sao kê ở tab Giao dịch thu chi."
+Các cột bảng tự tính,Chênh lệch (X) lấy số phát sinh trừ số dự kiến. Còn dự kiến chi (Y) ưu tiên số phát sinh nếu có và trừ số đã chi lũy kế.
+,
+CÁCH NHẬP DANH MỤC HỢP ĐỒNG,
+Thông tin chung · A–H,"Mã hợp đồng, khách hàng, pháp nhân và loại là thông tin cần nhập. Người phụ trách, thời hạn và link hồ sơ dùng khi rà tiến độ hoặc gia hạn."
+Theo dõi chung · I–M,"Tổng theo lịch, đã thu, còn phải thu, ngày dự báo còn mở và cảnh báo tự tính. Mốc còn mở có thể đã qua."
+NA và ô trống,NA là ô không áp dụng. Ô trống trong nhóm đang dùng có thể cần bổ sung. Đổi loại trên dòng đã có số liệu thì xử lý cảnh báo loại cũ trước khi dùng dự báo.
+Dự án · N–Q,"Điền tổng phải thu, % thu trước, ngày thu trước nếu có và số đợt sau thu trước. Điền 0% nếu không thu trước và điền 0 đợt nếu thu trước 100%."
+Phân bổ tiền · R,"Gõ Chia đều hoặc nhập số tiền từng đợt, ví dụ 30000000 | 50000000. Tổng phải bằng tiền còn lại sau thu trước."
+Mốc nghiệm thu · S,"Pháp lý nhập ngày dự kiến từng đợt theo thứ tự, ví dụ 10/01/2027 | - | 25/02/2027. Dấu - giữ vị trí đợt chưa có ngày."
+Thời hạn và lịch cập nhật · T–V,"T nhập số ngày lịch dùng chung hoặc từng đợt, ví dụ 7 hoặc 0 | 7 | 14. Gõ 7LV cho 7 ngày làm việc, tính thứ Hai đến thứ Sáu. U nhập ngày khách báo sẽ trả. V ghi điều kiện gốc."
+Định kỳ · W–AB,"Điền tiền mỗi kỳ, chu kỳ, hạn kỳ đầu và số kỳ. Khi khách dời lịch, nhập ngày mới tại AA theo thứ tự kỳ. AB lưu quy tắc thu theo hợp đồng."
+Ngày thiếu và ngày lễ,"Khoản chưa có ngày hiện trong Còn phải thu và chưa vào tuần dự báo. Nếu ngày lễ làm đổi ngày dự kiến, ghi ngày đã xác nhận ở cột cập nhật."
+Tiền thực nhận và mã đợt,"Mỗi lần tiền vào ghi một dòng, dùng mã hợp đồng, pháp nhân và mã đợt. D01 là kỳ đầu của định kỳ hoặc khoản thu trước của dự án. D02 là đợt nghiệm thu 1."
+Giữ thứ tự đợt khi cập nhật,"Sau khi đã ghi nhận tiền, giữ thứ tự kỳ/đợt và mã hợp đồng. Dùng dấu - khi chỉ cập nhật một ngày ở giữa danh sách."
+Giới hạn một dòng,"Bảng hỗ trợ tối đa 12 kỳ định kỳ hoặc 12 đợt sau thu trước của một dự án. Tất cả số tiền nhập bằng VND, gồm VAT nếu có."
+,
+,
+,
+,
+,
+,
+,
+,
+,
+,
+,
+,
+,
+,
+,
+,
+THEO DÕI THU CHI THEO THÁNG,
+1. Khai báo tài khoản,"Khai báo pháp nhân, sau đó điền mã tài khoản và loại tiền trong Danh mục tài khoản. Phần đối chiếu và dự báo hiện dùng VND."
+2. Ghi lần tiền vào hoặc ra,Mở Giao dịch thu chi
+3. Chọn năm và đối chiếu,Mở đối chiếu theo tháng
+Đọc số chênh,"Bảng tháng tách hoạt động, dòng tiền khác và chuyển nội bộ. Cột Chênh còn lại là mức tăng/giảm số dư trừ biến động theo các giao dịch đã ghi."
+Dòng tiền khác,"Chọn Dòng tiền khác và loại tương ứng. Khi trả phí riêng, ghi một dòng Chi riêng theo mã sao kê."
+Chuyển nội bộ,"Nhập vế Chi ở tài khoản chuyển và vế Thu ở tài khoản nhận, cùng mã ghép. Mỗi vế giữ ngày, mã sao kê và số tiền thực của chính nó."
+Dự báo 13 tuần,"Chọn ngày lập dự báo và nhập số dư đầu ngày. Khoản quá hạn cần dời lịch nằm ở phần rà soát, bên dưới dự báo."
+Thêm dòng dữ liệu,Nhập vào bảng hoặc thêm hàng ngay dưới bảng. Các cột tính ở bên phải tự cập nhật. Sắp xếp và lọc bằng trình đơn của bảng.

@@ -1,0 +1,6 @@
+{
+  "name": "KNA Finance Hub V1",
+  "description": "Hệ thống quản trị dòng tiền 13 tuần, hợp đồng & cấn trừ thu dư, chi phí, đối soát chuyển nội bộ, nộp hồ sơ AI và đồng bộ Google Sheets cho KNA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

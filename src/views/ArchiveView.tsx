@@ -1,0 +1,2235 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ExternalLink,
+  RefreshCw,
+  Search,
+  X,
+} from 'lucide-react';
+import { DataCompletenessBanner } from '../components/DataCompletenessBanner.tsx';
+import { TablePagination } from '../components/TablePagination.tsx';
+import { useFinance, type ArchiveSubTab } from '../context/FinanceContext.tsx';
+import { KNA_DEFAULT_DRIVE_FOLDER } from '../domain/demoData.ts';
+import {
+  analyzeReceiptAllocations,
+  computeCashBalanceBridge,
+  computeContractSummary,
+  computeExpenseMetrics,
+  computeInternalTransferGroups,
+  computeMonthlyReconciliation,
+  formatDateVN,
+  formatVND,
+  hasTransactionVoucherEvidence,
+  isActiveRecord,
+  isExcludedUnverifiedInternalInflow,
+  parseFinancialNumber,
+  resolveTransactionFlowGroup,
+  safeExternalUrl,
+} from '../domain/engine.ts';
+import { paginateRows } from '../domain/reportAggregation.ts';
+import type {
+  AccountMonthlyReconciliation,
+  AllocationResolutionStatus,
+  ComputedContractSummary,
+  ExpenseRecord,
+  InternalTransferStatus,
+  PaginatedLedgerCollection,
+  ReconciliationStatus,
+  RequiredSheetTabKey,
+  SyncRecordStatus,
+} from '../domain/types.ts';
+
+function getAllocationStatusMeta(status: AllocationResolutionStatus): {
+  label: string;
+  toneClass: string;
+} {
+  switch (status) {
+    case 'matched':
+      return { label: 'Đã khớp giao dịch', toneClass: 'text-[#208D79]' };
+    case 'capped_over_allocation':
+      return { label: 'Vượt mức — Đã chặn phần vượt', toneClass: 'text-[#DC2626]' };
+    case 'blocked_over_allocation':
+      return { label: 'Chặn toàn bộ (GD đã đủ 100%)', toneClass: 'text-[#DC2626]' };
+    case 'unmatched_missing_link':
+      return { label: 'Thiếu ID giao dịch / Mã sao kê', toneClass: 'text-[#DC2626]' };
+    case 'unmatched_tx_not_found':
+      return { label: 'Không thấy giao dịch gốc', toneClass: 'text-[#DC2626]' };
+    case 'unmatched_tx_not_inflow':
+      return { label: 'Giao dịch gốc là khoản CHI', toneClass: 'text-[#DC2626]' };
+    case 'unmatched_entity_mismatch':
+      return { label: 'Lệch pháp nhân (chặn cấn chéo)', toneClass: 'text-[#DC2626]' };
+    case 'unmatched_ambiguous_statement':
+      return { label: 'Trùng mã sao kê (cần ID GD)', toneClass: 'text-[#D97706]' };
+    case 'invalid_contract':
+      return { label: 'Sai hợp đồng / khác pháp nhân', toneClass: 'text-[#DC2626]' };
+    case 'invalid_installment':
+      return { label: 'Sai mã đợt trên lịch HĐ', toneClass: 'text-[#D97706]' };
+    default:
+      return { label: status, toneClass: 'text-[#4B5563]' };
+  }
+}
+
+function getReconciliationStatusTone(status: ReconciliationStatus): string {
+  switch (status) {
+    case 'reconciled':
+      return 'text-[#208D79]';
+    case 'discrepancy':
+      return 'text-[#DC2626]';
+    case 'unreconciled':
+      return 'text-[#D97706]';
+    case 'no_data':
+    default:
+      return 'text-[#6B7280]';
+  }
+}
+
+function getTransferStatusTone(status: InternalTransferStatus): string {
+  switch (status) {
+    case 'matched':
+      return 'text-[#208D79]';
+    case 'cross_period':
+    case 'missing_code':
+      return 'text-[#D97706]';
+    case 'missing_leg':
+    case 'amount_mismatch':
+    case 'unverified_leg':
+    default:
+      return 'text-[#DC2626]';
+  }
+}
+
+function getLastDayOfMonthISO(monthKey: string): string {
+  const [yStr, mStr] = monthKey.split('-');
+  const y = Number(yStr) || 2026;
+  const m = Number(mStr) || 1;
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+}
+
+export default function ArchiveView() {
+  const {
+    workspace,
+    contracts,
+    expenses,
+    bankAccounts,
+    bankStatementCheckpoints,
+    transactions,
+    receiptAllocations,
+    allocationAnalysis,
+    syncBatches,
+    suspectedDuplicates,
+    reportAggregate,
+    currentUser,
+    entityFilter,
+    referenceDateISO,
+    archiveDrilldown,
+    clearArchiveDrilldown,
+    syncLiveGoogleSheetNow,
+    upsertBankStatementCheckpoint,
+    removeBankStatementCheckpoint,
+    updateTransactionConfirmation,
+    setActiveTab,
+    isSyncingSheet,
+  } = useFinance();
+
+  const [subTab, setSubTab] = useState<ArchiveSubTab>('contracts');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [onlyNeedsAttention, setOnlyNeedsAttention] = useState(false);
+  const [showRemovedRecords, setShowRemovedRecords] = useState(false);
+  const [selectedYear, setSelectedYear] = useState<number>(
+    Number(referenceDateISO.slice(0, 4)) || 2026,
+  );
+  const [selectedMonthKey, setSelectedMonthKey] = useState<string>(referenceDateISO.slice(0, 7));
+  const [editingCheckpointAccountId, setEditingCheckpointAccountId] = useState<string | null>(null);
+  const [cpBalanceInput, setCpBalanceInput] = useState('');
+  const [cpDateInput, setCpDateInput] = useState('');
+  const [cpSourceLabelInput, setCpSourceLabelInput] = useState('');
+  const [cpSourceRefInput, setCpSourceRefInput] = useState('');
+  const [cpError, setCpError] = useState<string | null>(null);
+  const [cpSaving, setCpSaving] = useState(false);
+  const [togglingTxId, setTogglingTxId] = useState<string | null>(null);
+  const [selectedContractId, setSelectedContractId] = useState<string | null>(null);
+  const [selectedExpense, setSelectedExpense] = useState<ExpenseRecord | null>(null);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [showTabValidationIssues, setShowTabValidationIssues] = useState(false);
+
+  useEffect(() => {
+    setPage(1);
+  }, [subTab, entityFilter, searchTerm, onlyNeedsAttention, showRemovedRecords, selectedYear]);
+
+  // Nhận bộ lọc drill-down khi người dùng bấm từ Dashboard quản trị
+  useEffect(() => {
+    if (!archiveDrilldown) return;
+    setSubTab(archiveDrilldown.subTab);
+    if (archiveDrilldown.search !== undefined) setSearchTerm(archiveDrilldown.search);
+    if (archiveDrilldown.onlyNeedsAttention !== undefined) {
+      setOnlyNeedsAttention(archiveDrilldown.onlyNeedsAttention);
+    }
+    clearArchiveDrilldown();
+  }, [archiveDrilldown, clearArchiveDrilldown]);
+
+  const entityShortName = (id: string) =>
+    workspace.entities.find((e) => e.id === id)?.shortName || id;
+
+  const queryNorm = searchTerm.trim().toLowerCase();
+
+  const removedCounts = useMemo(() => {
+    const countRemoved = <T extends { entityId: string; syncStatus?: SyncRecordStatus }>(items: T[]) =>
+      items.filter(
+        (x) => (entityFilter === 'ALL' || x.entityId === entityFilter) && !isActiveRecord(x),
+      ).length;
+    const c = countRemoved(contracts);
+    const e = countRemoved(expenses);
+    const t = countRemoved(transactions);
+    const r = countRemoved(receiptAllocations);
+    return { contracts: c, expenses: e, transactions: t, receipts: r, total: c + e + t + r };
+  }, [contracts, expenses, transactions, receiptAllocations, entityFilter]);
+
+  const scopedAllocationAnalysis = useMemo(
+    () =>
+      analyzeReceiptAllocations({
+        transactions,
+        allocations: receiptAllocations,
+        contracts,
+        entityFilter,
+      }),
+    [transactions, receiptAllocations, contracts, entityFilter],
+  );
+
+  // 1. Danh mục hợp đồng
+  const contractRows = useMemo(() => {
+    return contracts
+      .filter((c) => showRemovedRecords || isActiveRecord(c))
+      .filter((c) => entityFilter === 'ALL' || c.entityId === entityFilter)
+      .map((c) =>
+        computeContractSummary(c, transactions, referenceDateISO, receiptAllocations, allocationAnalysis),
+      )
+      .filter((s) => {
+        if (onlyNeedsAttention) {
+          const needs = s.isOverdue || s.hasUnscheduledBalance || s.unmatchedWarnings.length > 0;
+          if (!needs) return false;
+        }
+        if (!queryNorm) return true;
+        const hay = `${s.contract.code} ${s.contract.knaRowId || ''} ${s.contract.counterparty} ${s.contract.title} ${s.contract.owner || ''} ${s.contract.entityId}`.toLowerCase();
+        return hay.includes(queryNorm);
+      });
+  }, [
+    contracts,
+    showRemovedRecords,
+    entityFilter,
+    transactions,
+    receiptAllocations,
+    allocationAnalysis,
+    referenceDateISO,
+    onlyNeedsAttention,
+    queryNorm,
+  ]);
+
+  const selectedContractSummary: ComputedContractSummary | null = useMemo(() => {
+    if (!selectedContractId) return null;
+    const found = contracts.find((c) => c.id === selectedContractId);
+    return found
+      ? computeContractSummary(found, transactions, referenceDateISO, receiptAllocations, allocationAnalysis)
+      : null;
+  }, [selectedContractId, contracts, transactions, receiptAllocations, allocationAnalysis, referenceDateISO]);
+
+  // 2. Tiền thực nhận (Phân bổ N–N gắn giao dịch gốc)
+  const filteredResolvedAllocations = useMemo(() => {
+    return scopedAllocationAnalysis.resolvedAllocations
+      .filter((r) => {
+        if (onlyNeedsAttention) {
+          const needs = r.status !== 'matched' || (r.delayDays !== null && r.delayDays > 0);
+          if (!needs) return false;
+        }
+        if (!queryNorm) return true;
+        const hay = `${r.allocation.contractCode} ${r.matchedContract?.counterparty || ''} ${r.allocation.installmentCode || ''} ${r.allocation.statementCode || ''} ${r.allocation.linkedTransactionId || ''} ${r.allocation.knaRowId || ''} ${r.matchedTransaction?.statementCode || ''} ${r.matchedTransaction?.knaRowId || ''} ${r.allocation.entityId}`.toLowerCase();
+        return hay.includes(queryNorm);
+      })
+      .sort((a, b) => (b.effectiveDate || '').localeCompare(a.effectiveDate || ''));
+  }, [scopedAllocationAnalysis.resolvedAllocations, onlyNeedsAttention, queryNorm]);
+
+  const removedReceiptAllocations = useMemo(() => {
+    if (!showRemovedRecords) return [];
+    return receiptAllocations
+      .filter((a) => !isActiveRecord(a))
+      .filter((a) => entityFilter === 'ALL' || a.entityId === entityFilter)
+      .filter((a) => {
+        if (!queryNorm) return true;
+        const hay = `${a.contractCode} ${a.installmentCode || ''} ${a.statementCode || ''} ${a.linkedTransactionId || ''} ${a.knaRowId || ''} ${a.entityId}`.toLowerCase();
+        return hay.includes(queryNorm);
+      });
+  }, [receiptAllocations, showRemovedRecords, entityFilter, queryNorm]);
+
+  const receiptAlertCount =
+    scopedAllocationAnalysis.unmatchedAllocations.length +
+    scopedAllocationAnalysis.overAllocatedTransactions.length;
+
+  // 3. Chi phí
+  const expenseRows = useMemo(() => {
+    return expenses
+      .filter((e) => showRemovedRecords || isActiveRecord(e))
+      .filter((e) => entityFilter === 'ALL' || e.entityId === entityFilter)
+      .map((e) => ({ expense: e, metrics: computeExpenseMetrics(e, referenceDateISO) }))
+      .filter(({ expense, metrics }) => {
+        if (onlyNeedsAttention && !metrics.needsAttention) return false;
+        if (!queryNorm) return true;
+        const hay = `${expense.code} ${expense.knaRowId || ''} ${expense.vendor} ${expense.description} ${expense.recurringGroupCode || ''} ${expense.category} ${expense.unplannedReason || ''}`.toLowerCase();
+        return hay.includes(queryNorm);
+      });
+  }, [expenses, showRemovedRecords, entityFilter, referenceDateISO, onlyNeedsAttention, queryNorm]);
+
+  // 4. Đối chiếu theo tháng, Đối chiếu tài khoản & Chuyển nội bộ
+  const monthlyRows = useMemo(
+    () =>
+      computeMonthlyReconciliation({
+        year: selectedYear,
+        transactions,
+        entityFilter,
+        bankAccounts,
+        bankStatementCheckpoints,
+      }),
+    [selectedYear, transactions, entityFilter, bankAccounts, bankStatementCheckpoints],
+  );
+
+  // Bảo đảm tháng đang chọn thuộc năm đang xem (ưu tiên tháng gần nhất có dữ liệu/mốc sao kê)
+  const effectiveSelectedMonthKey = useMemo(() => {
+    if (monthlyRows.some((m) => m.monthKey === selectedMonthKey)) {
+      return selectedMonthKey;
+    }
+    const latestActive = [...monthlyRows]
+      .reverse()
+      .find((m) => m.transactionCount > 0 || m.accountsWithCheckpointCount > 0);
+    return latestActive?.monthKey ?? `${selectedYear}-12`;
+  }, [monthlyRows, selectedMonthKey, selectedYear]);
+
+  const selectedMonthRow = useMemo(
+    () => monthlyRows.find((m) => m.monthKey === effectiveSelectedMonthKey) ?? monthlyRows[11],
+    [monthlyRows, effectiveSelectedMonthKey],
+  );
+
+  const transferGroups = useMemo(
+    () => computeInternalTransferGroups(transactions),
+    [transactions],
+  );
+
+  const cashBalanceBridge = useMemo(
+    () =>
+      computeCashBalanceBridge({
+        openingBalanceAmount: workspace.openingBalanceAmount,
+        openingBalanceDate: workspace.openingBalanceDate,
+        referenceDateISO,
+        entityFilter,
+        bankAccounts,
+        transactions,
+      }),
+    [
+      workspace.openingBalanceAmount,
+      workspace.openingBalanceDate,
+      referenceDateISO,
+      entityFilter,
+      bankAccounts,
+      transactions,
+    ],
+  );
+
+  const openCheckpointEditor = (acc: AccountMonthlyReconciliation) => {
+    setEditingCheckpointAccountId(acc.accountId);
+    setCpBalanceInput(
+      acc.bankClosingBalance !== null
+        ? String(acc.bankClosingBalance)
+        : String(acc.ledgerClosingBalance),
+    );
+    setCpDateInput(acc.checkpoint?.statementDate || getLastDayOfMonthISO(acc.monthKey));
+    setCpSourceLabelInput(
+      acc.checkpoint?.sourceLabel ||
+        `Sao kê ${acc.bankName} ${acc.monthKey.slice(5)}/${acc.monthKey.slice(0, 4)}`,
+    );
+    setCpSourceRefInput(acc.checkpoint?.sourceRef || '');
+    setCpError(null);
+  };
+
+  const handleSaveCheckpoint = async (e: React.FormEvent, acc: AccountMonthlyReconciliation) => {
+    e.preventDefault();
+    setCpError(null);
+    const parsedBalance = parseFinancialNumber(cpBalanceInput);
+    if (parsedBalance === null) {
+      setCpError('Số dư cuối kỳ từ sao kê ngân hàng không hợp lệ.');
+      return;
+    }
+    setCpSaving(true);
+    try {
+      await upsertBankStatementCheckpoint({
+        accountId: acc.accountId,
+        monthKey: acc.monthKey,
+        statementDate: cpDateInput.trim(),
+        bankClosingBalance: parsedBalance,
+        sourceLabel: cpSourceLabelInput.trim(),
+        sourceRef: cpSourceRefInput.trim() || undefined,
+      });
+      setEditingCheckpointAccountId(null);
+    } catch (err) {
+      setCpError(err instanceof Error ? err.message : 'Không thể lưu mốc sao kê ngân hàng.');
+    } finally {
+      setCpSaving(false);
+    }
+  };
+
+  const handleToggleTxConfirm = async (txId: string, nextConfirmed: boolean) => {
+    setTogglingTxId(txId);
+    try {
+      await updateTransactionConfirmation({
+        transactionId: txId,
+        confirmedByAccounting: nextConfirmed,
+      });
+    } catch {
+      // Toast/error handled inside context or surfaced cleanly
+    } finally {
+      setTogglingTxId(null);
+    }
+  };
+
+  const filteredTransactions = useMemo(() => {
+    return transactions
+      .filter((t) => showRemovedRecords || isActiveRecord(t))
+      .filter((t) => entityFilter === 'ALL' || t.entityId === entityFilter)
+      .filter((t) => t.date.startsWith(`${selectedYear}-`))
+      .filter((t) => {
+        if (onlyNeedsAttention && hasTransactionVoucherEvidence(t)) return false;
+        if (!queryNorm) return true;
+        const hay = `${t.statementCode || ''} ${t.knaRowId || ''} ${t.description} ${t.accountCode} ${t.transferGroupCode || ''} ${t.entityId}`.toLowerCase();
+        return hay.includes(queryNorm);
+      })
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }, [transactions, showRemovedRecords, entityFilter, selectedYear, onlyNeedsAttention, queryNorm]);
+
+  const paginatedContracts = useMemo(
+    () => paginateRows(contractRows, page, pageSize),
+    [contractRows, page, pageSize],
+  );
+  const paginatedReceipts = useMemo(
+    () => paginateRows(filteredResolvedAllocations, page, pageSize),
+    [filteredResolvedAllocations, page, pageSize],
+  );
+  const paginatedExpenses = useMemo(
+    () => paginateRows(expenseRows, page, pageSize),
+    [expenseRows, page, pageSize],
+  );
+  const paginatedTransactions = useMemo(
+    () => paginateRows(filteredTransactions, page, pageSize),
+    [filteredTransactions, page, pageSize],
+  );
+
+  const activeFocusMeta: {
+    tabKey: RequiredSheetTabKey;
+    collection: PaginatedLedgerCollection;
+  } =
+    subTab === 'contracts'
+      ? { tabKey: 'contracts', collection: 'contracts' }
+      : subTab === 'receipts'
+        ? { tabKey: 'receipts', collection: 'receipt_allocations' }
+        : subTab === 'expenses'
+          ? { tabKey: 'expenses', collection: 'expenses' }
+          : { tabKey: 'transactions', collection: 'transactions' };
+
+  const activeTabValidationIssues = useMemo(() => {
+    const sourceIssues =
+      reportAggregate.unpublishedSync?.validationIssues ??
+      reportAggregate.validationIssues ??
+      [];
+    return sourceIssues.filter((item) => item.tabKey === activeFocusMeta.tabKey);
+  }, [reportAggregate, activeFocusMeta.tabKey]);
+
+  const driveFolderUrl =
+    safeExternalUrl(workspace.liveSheetUrl) ||
+    safeExternalUrl(workspace.driveLinks.finance.url) ||
+    KNA_DEFAULT_DRIVE_FOLDER;
+
+  const selectedContractFolderUrl = safeExternalUrl(selectedContractSummary?.contract.folderUrl);
+
+  return (
+    <div className="space-y-6">
+      {/* Tiêu đề & Liên kết nguồn Google Sheet gốc */}
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+        <div>
+          <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[#0F1C3F] text-balance">
+            Lưu trữ <span className="italic text-[#208D79]">sổ sách</span> KNA
+          </h1>
+          <p className="mt-1 text-sm text-[#4B5563]">
+            Phản ánh trực tiếp toàn bộ dữ liệu nhập từ Google Sheet theo đúng cấu trúc Hợp đồng, Tiền thực nhận, Chi phí và Đối chiếu theo tháng.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <a
+            href={driveFolderUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] border border-[#DFE6F7] bg-white text-[#0F1C3F] hover:bg-[#F6F8FC] transition-colors whitespace-nowrap shrink-0"
+          >
+            Mở Google Sheet gốc
+            <ExternalLink className="w-3.5 h-3.5 text-[#208D79]" />
+          </a>
+          <button
+            type="button"
+            disabled={isSyncingSheet}
+            onClick={() => syncLiveGoogleSheetNow(false)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] bg-[#208D79] hover:bg-[#27AF95] text-white transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isSyncingSheet ? 'animate-spin' : ''}`} />
+            {isSyncingSheet ? 'Đang đồng bộ...' : 'Đồng bộ ngay'}
+          </button>
+        </div>
+      </div>
+
+      {/* Thanh thống kê dòng nguồn, dòng hợp lệ, dòng lỗi, bản ghi đã tải & thời điểm cập nhật */}
+      <DataCompletenessBanner
+        focusTabKey={activeFocusMeta.tabKey}
+        focusCollection={activeFocusMeta.collection}
+        compact
+      />
+
+      {/* Danh sách dòng lỗi bị cách ly riêng của tab đang xem (tách bạch khỏi dữ liệu hợp lệ) */}
+      {activeTabValidationIssues.length > 0 && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50/70 p-3.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="font-semibold text-amber-950">
+              Sổ này có {activeTabValidationIssues.filter((i) => i.severity === 'error').length} dòng lỗi bị cách ly
+              {activeTabValidationIssues.some((i) => i.severity === 'warning')
+                ? ` và ${activeTabValidationIssues.filter((i) => i.severity === 'warning').length} cảnh báo cần xử lý`
+                : ''}
+              {' '}trên Google Sheet (không cộng vào số liệu hợp lệ).
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowTabValidationIssues((v) => !v)}
+              className="px-2.5 py-1 rounded-md border border-amber-400 bg-white hover:bg-amber-100/60 font-semibold text-amber-900 cursor-pointer"
+            >
+              {showTabValidationIssues ? 'Thu gọn danh sách lỗi' : 'Xem chi tiết dòng lỗi'}
+            </button>
+          </div>
+          {showTabValidationIssues && (
+            <div className="mt-3 overflow-x-auto bg-white rounded-lg border border-amber-200 max-h-64 overflow-y-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="bg-amber-50/90 border-b border-amber-200 text-amber-950">
+                    <th className="px-3 py-2 text-right font-medium">Dòng</th>
+                    <th className="px-3 py-2 text-left font-medium">ID / Mã</th>
+                    <th className="px-3 py-2 text-left font-medium">Trường</th>
+                    <th className="px-3 py-2 text-left font-medium">Giá trị gốc</th>
+                    <th className="px-3 py-2 text-left font-medium">Chi tiết lỗi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-amber-100">
+                  {activeTabValidationIssues.map((iss, idx) => (
+                    <tr key={`${iss.tabKey}-${iss.rowNumber}-${iss.field}-${idx}`}>
+                      <td className="px-3 py-1.5 text-right font-mono font-semibold text-[#142554]">
+                        {iss.rowNumber > 0 ? `#${iss.rowNumber}` : '—'}
+                      </td>
+                      <td className="px-3 py-1.5 font-mono text-[11px] text-[#374151] whitespace-nowrap">
+                        {iss.knaRowId || iss.recordCode || 'Chưa có ID'}
+                      </td>
+                      <td className="px-3 py-1.5 font-semibold text-[#0F1C3F] whitespace-nowrap">
+                        {iss.field}
+                      </td>
+                      <td className="px-3 py-1.5 font-mono text-[11px] text-[#6B7280] max-w-[120px] truncate">
+                        {iss.rawValue ? `"${iss.rawValue}"` : '(ô trống)'}
+                      </td>
+                      <td className="px-3 py-1.5 text-[#111827]">{iss.message}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Thanh chuyển 4 sổ + Bộ lọc tìm kiếm */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex items-center gap-1 p-1 bg-[#EEF2FA] rounded-lg overflow-x-auto">
+          {(
+            [
+              { id: 'contracts', label: `Danh mục hợp đồng (${contractRows.length})` },
+              {
+                id: 'receipts',
+                label: `Tiền thực nhận (${filteredResolvedAllocations.length}${receiptAlertCount > 0 ? ` · ${receiptAlertCount} cảnh báo` : ''})`,
+              },
+              { id: 'expenses', label: `Chi phí (${expenseRows.length})` },
+              { id: 'reconciliation', label: 'Giao dịch & Đối chiếu tháng' },
+            ] as Array<{ id: ArchiveSubTab; label: string }>
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setSubTab(t.id)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                subTab === t.id
+                  ? 'bg-white text-[#0F1C3F] shadow-sm'
+                  : 'text-[#4B5563] hover:text-[#0F1C3F]'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative flex-1 sm:flex-initial">
+            <Search className="w-3.5 h-3.5 text-[#6B7280] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Tìm mã, khách hàng, mã nhóm..."
+              className="w-full sm:w-64 pl-8 pr-8 py-1.5 text-xs bg-white border border-[#DFE6F7] rounded-[7px] text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#208D79]"
+            />
+            {searchTerm && (
+              <button
+                type="button"
+                onClick={() => setSearchTerm('')}
+                aria-label="Xóa tìm kiếm"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#6B7280] hover:text-[#0F1C3F] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setOnlyNeedsAttention((v) => !v)}
+            className={`px-3 py-1.5 text-xs font-medium rounded-[7px] border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              onlyNeedsAttention
+                ? 'bg-[#FEF2F2] border-[#E7493E]/40 text-[#DC2626]'
+                : 'bg-white border-[#DFE6F7] text-[#4B5563] hover:text-[#0F1C3F]'
+            }`}
+          >
+            {onlyNeedsAttention ? 'Đang lọc: Cần xử lý' : 'Chỉ xem Cần xử lý'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowRemovedRecords((v) => !v)}
+            className={`px-3 py-1.5 text-xs font-medium rounded-[7px] border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              showRemovedRecords
+                ? 'bg-[#F3F4F6] border-[#6B7280] text-[#111827]'
+                : 'bg-white border-[#DFE6F7] text-[#4B5563] hover:text-[#0F1C3F]'
+            }`}
+          >
+            {showRemovedRecords
+              ? `Đang hiện lịch sử vô hiệu (${removedCounts.total})`
+              : `Lịch sử vô hiệu (${removedCounts.total})`}
+          </button>
+        </div>
+      </div>
+
+      {suspectedDuplicates.length > 0 && (
+        <div className="rounded-xl bg-[#FFFBEB] border border-[#D97706]/35 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#92400E]">
+          <span>
+            Phát hiện <strong>{suspectedDuplicates.length} nhóm bản ghi nghi trùng</strong> trên dữ liệu sổ sách (hệ thống giữ nguyên để đối soát thủ công, không tự gộp hay xóa).
+          </span>
+          {currentUser.role === 'admin' && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('admin')}
+              className="font-semibold text-[#0F1C3F] hover:text-[#208D79] underline cursor-pointer"
+            >
+              Xem báo cáo nghi trùng trong Quản trị
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* TAB 1: DANH MỤC HỢP ĐỒNG */}
+      {subTab === 'contracts' && (
+        <div className="bg-white rounded-xl border border-[#DFE6F7] overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-xs text-[#4B5563]">
+                  <th className="px-4 py-3 text-left font-medium">Mã HĐ & Pháp nhân</th>
+                  <th className="px-4 py-3 text-left font-medium">Khách hàng & Loại</th>
+                  <th className="px-4 py-3 text-left font-medium">Phụ trách & Thời hạn</th>
+                  <th className="px-4 py-3 text-right font-medium">Tổng theo lịch</th>
+                  <th className="px-4 py-3 text-right font-medium">Đã thu</th>
+                  <th className="px-4 py-3 text-right font-medium">Còn phải thu</th>
+                  <th className="px-4 py-3 text-left font-medium">Mốc mở & Cần xử lý</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5ECF8]">
+                {contractRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-10 text-center text-sm text-[#6B7280]">
+                      Không tìm thấy hợp đồng khớp điều kiện lọc. Thử bỏ từ khóa hoặc đồng bộ lại Google Sheet.
+                    </td>
+                  </tr>
+                ) : (
+                  paginatedContracts.items.map((row) => {
+                    const { contract } = row;
+                    const statusText =
+                      row.status === 'completed'
+                        ? 'Hoàn tất'
+                        : row.status === 'overdue'
+                          ? 'Quá hạn thu'
+                          : row.status === 'missing_date'
+                            ? 'Thiếu ngày dự báo'
+                            : 'Đang theo dõi';
+                    const statusColor =
+                      row.status === 'completed'
+                        ? 'text-[#208D79]'
+                        : row.status === 'overdue'
+                          ? 'text-[#DC2626]'
+                          : row.status === 'missing_date'
+                            ? 'text-[#D97706]'
+                            : 'text-[#142554]';
+
+                    const isRemoved = !isActiveRecord(contract);
+                    return (
+                      <tr
+                        key={contract.id}
+                        onClick={() => setSelectedContractId(contract.id)}
+                        className={`hover:bg-[#EEFBF9]/45 cursor-pointer transition-colors ${isRemoved ? 'bg-[#F9FAFB] opacity-75' : ''}`}
+                      >
+                        <td className="px-4 py-3 align-top">
+                          <p className="font-mono font-semibold text-[#0F1C3F]">{contract.code}</p>
+                          <p className="text-xs text-[#6B7280] mt-0.5">{entityShortName(contract.entityId)}</p>
+                          {isRemoved && (
+                            <p className="text-[11px] font-medium text-[#92400E] mt-0.5">
+                              Đã gỡ khỏi nguồn Sheet
+                            </p>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 align-top max-w-xs">
+                          <p className="font-medium text-[#111827] truncate">{contract.counterparty}</p>
+                          <p className="text-xs text-[#4B5563] mt-0.5">
+                            {contract.contractType === 'recurring' ? 'Tư vấn thường xuyên (W–AB)' : 'Theo dự án (N–V)'}
+                            {' · '}
+                            {contract.installments.length} đợt
+                          </p>
+                        </td>
+                        <td className="px-4 py-3 align-top text-xs text-[#4B5563]">
+                          <p className="text-[#111827]">{contract.owner || 'Chưa gắn phụ trách'}</p>
+                          <p className="mt-0.5">{contract.termLabel || contract.paymentTermsRule || '—'}</p>
+                        </td>
+                        <td className="px-4 py-3 align-top text-right font-mono tabular-nums text-[#0F1C3F]">
+                          {formatVND(contract.totalValue)}
+                        </td>
+                        <td className="px-4 py-3 align-top text-right font-mono tabular-nums text-[#208D79]">
+                          <p>{formatVND(row.totalDirectReceived)}</p>
+                          {row.contractOverpayment > 0 && (
+                            <p className="text-xs text-[#142554]">Dư: +{formatVND(row.contractOverpayment, true)}</p>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 align-top text-right font-mono tabular-nums font-semibold text-[#111827]">
+                          {formatVND(row.totalRemaining)}
+                        </td>
+                        <td className="px-4 py-3 align-top text-xs">
+                          <p className={`font-semibold ${statusColor}`}>{statusText}</p>
+                          <p className="text-[#6B7280] mt-0.5 font-mono tabular-nums">
+                            {row.nextOpenDueDate ? `Hạn kế: ${formatDateVN(row.nextOpenDueDate)}` : 'Không có mốc mở'}
+                          </p>
+                          {row.unmatchedWarnings.length > 0 && (
+                            <p className="text-[#DC2626] mt-0.5">
+                              Sai mã đợt ({row.unmatchedWarnings.length} dòng)
+                            </p>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+          <TablePagination
+            page={paginatedContracts.page}
+            pageSize={paginatedContracts.pageSize}
+            totalItems={paginatedContracts.totalItems}
+            totalPages={paginatedContracts.totalPages}
+            startIndex={paginatedContracts.startIndex}
+            endIndex={paginatedContracts.endIndex}
+            onPageChange={setPage}
+            onPageSizeChange={(size) => {
+              setPageSize(size);
+              setPage(1);
+            }}
+          />
+        </div>
+      )}
+
+      {/* TAB 2: TIỀN THỰC NHẬN (PHÂN BỔ GIAO DỊCH N–N, CHỈ MỘT SỔ TIỀN THỰC) */}
+      {subTab === 'receipts' && (
+        <div className="space-y-6">
+          {/* 4 chỉ số đối chiếu Tiền thực thu vs Phân bổ hợp đồng */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            <div className="bg-white rounded-xl border border-[#DFE6F7] p-4">
+              <p className="text-xs font-medium text-[#4B5563]">Tiền thực thu hoạt động</p>
+              <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-[#0F1C3F]">
+                {formatVND(scopedAllocationAnalysis.totalOperatingInflowCash, true)}
+              </p>
+              <p className="mt-1 text-[11px] text-[#6B7280]">
+                Nguồn duy nhất từ sổ Giao dịch thu chi
+              </p>
+            </div>
+            <div className="bg-white rounded-xl border border-[#DFE6F7] p-4">
+              <p className="text-xs font-medium text-[#4B5563]">Đã phân bổ vào hợp đồng</p>
+              <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-[#208D79]">
+                {formatVND(scopedAllocationAnalysis.totalAppliedAllocatedCash, true)}
+              </p>
+              <p className="mt-1 text-[11px] text-[#6B7280]">
+                {scopedAllocationAnalysis.appliedAllocations.length} dòng phân bổ hợp lệ
+              </p>
+            </div>
+            <div className="bg-white rounded-xl border border-[#DFE6F7] p-4">
+              <p className="text-xs font-medium text-[#4B5563]">Tiền thực chưa phân bổ</p>
+              <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-[#D97706]">
+                {formatVND(scopedAllocationAnalysis.totalUnallocatedOperatingCash, true)}
+              </p>
+              <p className="mt-1 text-[11px] text-[#6B7280]">
+                {scopedAllocationAnalysis.unallocatedOperatingTransactions.length} giao dịch còn số dư chưa gắn HĐ
+              </p>
+            </div>
+            <div className="bg-white rounded-xl border border-[#DFE6F7] p-4">
+              <p className="text-xs font-medium text-[#4B5563]">Chưa ghép / Phần vượt bị chặn</p>
+              <p
+                className={`mt-1 text-xl font-semibold font-mono tabular-nums ${
+                  scopedAllocationAnalysis.totalUnmatchedDeclaredAmount +
+                    scopedAllocationAnalysis.totalBlockedExcessAmount >
+                  0
+                    ? 'text-[#DC2626]'
+                    : 'text-[#208D79]'
+                }`}
+              >
+                {formatVND(
+                  scopedAllocationAnalysis.totalUnmatchedDeclaredAmount +
+                    scopedAllocationAnalysis.totalBlockedExcessAmount,
+                  true,
+                )}
+              </p>
+              <p className="mt-1 text-[11px] text-[#6B7280]">
+                {scopedAllocationAnalysis.unmatchedAllocations.length} dòng chưa ghép ·{' '}
+                {scopedAllocationAnalysis.overAllocatedTransactions.length} GD vượt mức
+              </p>
+            </div>
+          </div>
+
+          {/* Danh sách cảnh báo vượt mức & khoản chưa ghép kèm gợi ý */}
+          {(scopedAllocationAnalysis.overAllocatedTransactions.length > 0 ||
+            scopedAllocationAnalysis.unmatchedAllocations.length > 0) && (
+            <section className="bg-white rounded-xl border border-[#E7493E]/35 overflow-hidden">
+              <div className="px-5 py-3.5 bg-[#FEF2F2] border-b border-[#E7493E]/25 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-[#991B1B]">
+                    Danh sách cần ghép & Cảnh báo phân bổ vượt mức
+                  </h2>
+                  <p className="text-xs text-[#991B1B]/80 mt-0.5">
+                    Khoản chưa ghép không cộng vào tiền thực/công nợ; phần vượt số tiền giao dịch gốc bị chặn tự động. Hãy cập nhật cột ID giao dịch hoặc Mã sao kê trên Google Sheet.
+                  </p>
+                </div>
+              </div>
+
+              <div className="divide-y divide-[#E5ECF8]">
+                {scopedAllocationAnalysis.overAllocatedTransactions.map((summary) => (
+                  <div key={`over-${summary.transaction.id}`} className="p-4 text-xs bg-[#FFFBFB]">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <p className="font-semibold text-[#DC2626]">
+                          Phân bổ vượt mức giao dịch gốc:{' '}
+                          <span className="font-mono text-[#0F1C3F]">
+                            {summary.transaction.statementCode || summary.transaction.knaRowId || summary.transaction.id}
+                          </span>
+                        </p>
+                        <p className="text-[#4B5563] mt-0.5">
+                          {entityShortName(summary.transaction.entityId)} · Ngày {formatDateVN(summary.transaction.date)} · {summary.transaction.description}
+                        </p>
+                      </div>
+                      <div className="text-right font-mono tabular-nums">
+                        <p className="text-[#0F1C3F]">
+                          Tiền gốc: <strong>{formatVND(summary.transaction.amount)}</strong>
+                        </p>
+                        <p className="text-[#DC2626] font-semibold">
+                          Khai báo: {formatVND(summary.totalDeclaredAllocated)} · Chặn vượt: {formatVND(summary.blockedExcessAmount)}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+
+                {scopedAllocationAnalysis.unmatchedAllocations.map((item) => {
+                  const meta = getAllocationStatusMeta(item.status);
+                  return (
+                    <div key={`unmatched-${item.allocation.id}`} className="p-4 text-xs space-y-2.5">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-semibold text-[#0F1C3F]">
+                              {item.allocation.contractCode || '(Chưa nhập mã HĐ)'}
+                              {item.allocation.installmentCode ? ` · ${item.allocation.installmentCode}` : ''}
+                            </span>
+                            <span className="text-[#9CA3AF]">·</span>
+                            <span className={`font-semibold ${meta.toneClass}`}>{meta.label}</span>
+                          </div>
+                          <p className="text-[#4B5563]">
+                            {entityShortName(item.allocation.entityId)}
+                            {item.allocation.receiptDate ? ` · Ngày ${formatDateVN(item.allocation.receiptDate)}` : ''}
+                            {item.allocation.statementCode ? ` · Mã SK: ${item.allocation.statementCode}` : ''}
+                            {item.allocation.linkedTransactionId ? ` · ID GD: ${item.allocation.linkedTransactionId}` : ''}
+                            {item.allocation.knaRowId ? ` · ${item.allocation.knaRowId}` : ''}
+                          </p>
+                          {item.reasonMessage && (
+                            <p className="text-[#991B1B]">{item.reasonMessage}</p>
+                          )}
+                        </div>
+                        <div className="text-right font-mono tabular-nums shrink-0">
+                          <p className="font-semibold text-[#0F1C3F]">{formatVND(item.allocation.allocatedAmount)}</p>
+                          <p className="text-[11px] text-[#6B7280]">Chưa tính vào công nợ</p>
+                        </div>
+                      </div>
+
+                      {item.suggestions.length > 0 && (
+                        <div className="rounded-lg bg-[#F6F8FC] border border-[#DFE6F7] p-3 space-y-1.5">
+                          <p className="font-semibold text-[#0F1C3F]">
+                            Gợi ý giao dịch thu phù hợp trên sổ Giao dịch thu chi:
+                          </p>
+                          {item.suggestions.map((sug) => (
+                            <div
+                              key={sug.transactionId}
+                              className="flex flex-wrap items-center justify-between gap-2 py-1 border-t border-[#E5ECF8] first:border-t-0"
+                            >
+                              <div className="min-w-0">
+                                <span className="font-mono font-semibold text-[#208D79]">
+                                  {sug.statementCode || sug.knaRowId || sug.transactionId}
+                                </span>
+                                {sug.knaRowId && sug.statementCode && (
+                                  <span className="ml-1.5 font-mono text-[#6B7280]">({sug.knaRowId})</span>
+                                )}
+                                <span className="mx-1.5 text-[#9CA3AF]">·</span>
+                                <span className="font-mono text-[#4B5563]">{formatDateVN(sug.date)}</span>
+                                <span className="mx-1.5 text-[#9CA3AF]">·</span>
+                                <span className="text-[#111827]">{sug.description}</span>
+                                <span className="block text-[11px] text-[#208D79]">{sug.matchReason}</span>
+                              </div>
+                              <div className="text-right font-mono tabular-nums shrink-0">
+                                <p className="font-semibold text-[#0F1C3F]">
+                                  Còn trống: {formatVND(sug.remainingUnallocated, true)}
+                                </p>
+                                <p className="text-[11px] text-[#6B7280]">
+                                  Tổng GD: {formatVND(sug.amount, true)}
+                                </p>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* Bảng toàn bộ dòng phân bổ Tiền thực nhận */}
+          <div className="bg-white rounded-xl border border-[#DFE6F7] overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#E5ECF8] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-[#0F1C3F]">
+                  Bảng phân bổ Tiền thực nhận vào Hợp đồng & Đợt thu ({filteredResolvedAllocations.length})
+                </h2>
+                <p className="text-xs text-[#6B7280] mt-0.5">
+                  Liên kết N–N tới Giao dịch thu chi: 1 giao dịch có thể phân bổ nhiều đợt, 1 đợt có thể nhận nhiều giao dịch mà không nhân đôi tiền thực.
+                </p>
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-xs text-[#4B5563]">
+                    <th className="px-4 py-3 text-left font-medium">Ngày & Giao dịch gốc</th>
+                    <th className="px-4 py-3 text-left font-medium">Pháp nhân & Hợp đồng</th>
+                    <th className="px-4 py-3 text-left font-medium">Mã đợt & Lệch ngày</th>
+                    <th className="px-4 py-3 text-right font-medium">Ghi nhận / Khai báo</th>
+                    <th className="px-4 py-3 text-left font-medium">Trạng thái đối chiếu</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E5ECF8]">
+                  {filteredResolvedAllocations.length === 0 && removedReceiptAllocations.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-10 text-center text-sm text-[#6B7280]">
+                        Chưa có dòng Tiền thực nhận khớp bộ lọc.
+                      </td>
+                    </tr>
+                  ) : (
+                    <>
+                      {paginatedReceipts.items.map((r) => {
+                        const meta = getAllocationStatusMeta(r.status);
+                        return (
+                          <tr key={r.allocation.id} className="hover:bg-[#EEFBF9]/45 transition-colors">
+                            <td className="px-4 py-3 align-top font-mono tabular-nums text-xs text-[#0F1C3F]">
+                              <p className="font-semibold">{formatDateVN(r.effectiveDate)}</p>
+                              <p className="text-[#4B5563] mt-0.5">
+                                {r.matchedTransaction?.statementCode ||
+                                  r.allocation.statementCode ||
+                                  r.allocation.linkedTransactionId ||
+                                  'Chưa gắn mã'}
+                              </p>
+                              {r.matchedTransaction?.knaRowId && (
+                                <p className="text-[11px] text-[#6B7280]">
+                                  GD: {r.matchedTransaction.knaRowId}
+                                </p>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 align-top">
+                              <p className="font-mono font-semibold text-[#0F1C3F]">
+                                {r.allocation.contractCode || '—'}
+                              </p>
+                              <p className="text-xs text-[#111827] mt-0.5">
+                                {r.matchedContract?.counterparty || 'Chưa khớp hợp đồng'}
+                              </p>
+                              <p className="text-[11px] text-[#6B7280]">
+                                {entityShortName(r.allocation.entityId)}
+                                {r.allocation.knaRowId ? ` · ${r.allocation.knaRowId}` : ''}
+                              </p>
+                            </td>
+                            <td className="px-4 py-3 align-top text-xs">
+                              <p className="font-mono font-semibold text-[#142554]">
+                                {r.allocation.installmentCode || 'Chưa gắn đợt'}
+                              </p>
+                              <p className="font-mono tabular-nums text-[#6B7280] mt-0.5">
+                                Dự báo: {formatDateVN(r.expectedDueDate)}
+                              </p>
+                              <p className="font-mono tabular-nums font-semibold mt-0.5">
+                                {r.delayDays === null ? (
+                                  <span className="text-[#6B7280]">—</span>
+                                ) : r.delayDays > 0 ? (
+                                  <span className={r.delayDays > 7 ? 'text-[#DC2626]' : 'text-[#D97706]'}>
+                                    +{r.delayDays} ngày (trễ)
+                                  </span>
+                                ) : (
+                                  <span className="text-[#208D79]">
+                                    {r.delayDays === 0 ? 'Đúng hạn' : `${r.delayDays} ngày (sớm)`}
+                                  </span>
+                                )}
+                              </p>
+                            </td>
+                            <td className="px-4 py-3 align-top text-right font-mono tabular-nums">
+                              <p
+                                className={`font-semibold ${
+                                  r.appliedAmount > 0 ? 'text-[#208D79]' : 'text-[#6B7280]'
+                                }`}
+                              >
+                                {formatVND(r.appliedAmount)}
+                              </p>
+                              {r.appliedAmount !== r.allocation.allocatedAmount && (
+                                <p className="text-xs text-[#4B5563] mt-0.5">
+                                  Khai báo: {formatVND(r.allocation.allocatedAmount)}
+                                </p>
+                              )}
+                              {r.blockedExcessAmount > 0 && (
+                                <p className="text-[11px] font-semibold text-[#DC2626] mt-0.5">
+                                  Chặn vượt: {formatVND(r.blockedExcessAmount)}
+                                </p>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 align-top text-xs max-w-xs">
+                              <p className={`font-semibold ${meta.toneClass}`}>{meta.label}</p>
+                              {r.reasonMessage && (
+                                <p className="text-[#4B5563] mt-0.5 leading-snug">{r.reasonMessage}</p>
+                              )}
+                              {!r.reasonMessage && r.matchedBy && (
+                                <p className="text-[#6B7280] mt-0.5">
+                                  Ghép theo:{' '}
+                                  {r.matchedBy === 'statement_code'
+                                    ? 'Mã sao kê'
+                                    : r.matchedBy === 'kna_row_id'
+                                      ? 'KNA_ROW_ID giao dịch'
+                                      : 'ID giao dịch'}
+                                </p>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {removedReceiptAllocations.map((alloc) => (
+                        <tr key={alloc.id} className="bg-[#F9FAFB] opacity-75 text-xs">
+                          <td className="px-4 py-3 font-mono tabular-nums text-[#6B7280]">
+                            <p>{formatDateVN(alloc.receiptDate)}</p>
+                            <p>{alloc.statementCode || alloc.linkedTransactionId || '—'}</p>
+                          </td>
+                          <td className="px-4 py-3">
+                            <p className="font-mono font-semibold text-[#4B5563]">{alloc.contractCode || '—'}</p>
+                            <p className="text-[11px] text-[#6B7280]">
+                              {entityShortName(alloc.entityId)}
+                              {alloc.knaRowId ? ` · ${alloc.knaRowId}` : ''}
+                            </p>
+                          </td>
+                          <td className="px-4 py-3 font-mono text-[#6B7280]">
+                            {alloc.installmentCode || '—'}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums text-[#6B7280]">
+                            {formatVND(alloc.allocatedAmount)}
+                          </td>
+                          <td className="px-4 py-3 font-medium text-[#92400E]">
+                            Đã gỡ khỏi nguồn Sheet (vô hiệu)
+                          </td>
+                        </tr>
+                      ))}
+                    </>
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <TablePagination
+              page={paginatedReceipts.page}
+              pageSize={paginatedReceipts.pageSize}
+              totalItems={paginatedReceipts.totalItems}
+              totalPages={paginatedReceipts.totalPages}
+              startIndex={paginatedReceipts.startIndex}
+              endIndex={paginatedReceipts.endIndex}
+              onPageChange={setPage}
+              onPageSizeChange={(size) => {
+                setPageSize(size);
+                setPage(1);
+              }}
+            />
+          </div>
+
+          {/* Danh sách Tiền thực thu hoạt động chưa phân bổ vào hợp đồng */}
+          <section className="bg-white rounded-xl border border-[#DFE6F7] overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#E5ECF8] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-[#0F1C3F]">
+                  Tiền thực thu hoạt động chưa phân bổ vào hợp đồng ({scopedAllocationAnalysis.unallocatedOperatingTransactions.length})
+                </h2>
+                <p className="text-xs text-[#6B7280] mt-0.5">
+                  Các giao dịch thực thu trên sổ Giao dịch thu chi chưa có dòng phân bổ tương ứng (hoặc mới phân bổ một phần) trên tab Tiền thực nhận.
+                </p>
+              </div>
+              <span className="font-mono tabular-nums text-xs font-semibold text-[#D97706]">
+                Tổng chưa phân bổ: {formatVND(scopedAllocationAnalysis.totalUnallocatedOperatingCash)}
+              </span>
+            </div>
+            {scopedAllocationAnalysis.unallocatedOperatingTransactions.length === 0 ? (
+              <p className="px-5 py-6 text-xs text-[#208D79]">
+                Toàn bộ giao dịch thực thu hoạt động đã được phân bổ đầy đủ vào hợp đồng.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-[#4B5563]">
+                      <th className="px-4 py-2.5 text-left font-medium">Ngày & Mã sao kê / ID</th>
+                      <th className="px-4 py-2.5 text-left font-medium">Pháp nhân · TK</th>
+                      <th className="px-4 py-2.5 text-left font-medium">Diễn giải sao kê</th>
+                      <th className="px-4 py-2.5 text-right font-medium">Số tiền gốc</th>
+                      <th className="px-4 py-2.5 text-right font-medium">Đã phân bổ</th>
+                      <th className="px-4 py-2.5 text-right font-medium">Chưa phân bổ</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E5ECF8]">
+                    {scopedAllocationAnalysis.unallocatedOperatingTransactions.map((s) => (
+                      <tr key={s.transaction.id} className="hover:bg-[#F6F8FC]">
+                        <td className="px-4 py-2.5 font-mono tabular-nums text-[#0F1C3F]">
+                          <p>{formatDateVN(s.transaction.date)}</p>
+                          <p className="text-[#208D79] font-semibold">
+                            {s.transaction.statementCode || '—'}
+                          </p>
+                          {s.transaction.knaRowId && (
+                            <p className="text-[11px] text-[#6B7280]">{s.transaction.knaRowId}</p>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <p className="font-medium text-[#111827]">{entityShortName(s.transaction.entityId)}</p>
+                          <p className="font-mono text-[#6B7280]">{s.transaction.accountCode}</p>
+                        </td>
+                        <td className="px-4 py-2.5 text-[#111827] max-w-md">{s.transaction.description}</td>
+                        <td className="px-4 py-2.5 text-right font-mono tabular-nums text-[#0F1C3F]">
+                          {formatVND(s.transaction.amount)}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono tabular-nums text-[#208D79]">
+                          {formatVND(s.totalAppliedAllocated)}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono tabular-nums font-semibold text-[#D97706]">
+                          {formatVND(s.unallocatedAmount)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* TAB 3: CHI PHÍ (CHUẨN CỘT B..Y) */}
+      {subTab === 'expenses' && (
+        <div className="bg-white rounded-xl border border-[#DFE6F7] overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-xs text-[#4B5563]">
+                  <th className="px-4 py-3 text-left font-medium">Mã khoản chi (B) & Nhóm (J)</th>
+                  <th className="px-4 py-3 text-left font-medium">Nội dung & NCC</th>
+                  <th className="px-4 py-3 text-left font-medium">Kế hoạch (G) · Hành vi (K)</th>
+                  <th className="px-4 py-3 text-right font-medium">Dự kiến (N) / Phát sinh (O)</th>
+                  <th className="px-4 py-3 text-right font-medium">Đã chi (V)</th>
+                  <th className="px-4 py-3 text-right font-medium">Còn dự kiến chi (Y)</th>
+                  <th className="px-4 py-3 text-left font-medium">Hạn chi (P)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5ECF8]">
+                {expenseRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-10 text-center text-sm text-[#6B7280]">
+                      Không có khoản chi khớp điều kiện tìm kiếm.
+                    </td>
+                  </tr>
+                ) : (
+                  paginatedExpenses.items.map(({ expense, metrics }) => {
+                    const isRemoved = !isActiveRecord(expense);
+                    return (
+                    <tr
+                      key={expense.id}
+                      onClick={() => setSelectedExpense(expense)}
+                      className={`hover:bg-[#EEFBF9]/45 cursor-pointer transition-colors ${isRemoved ? 'bg-[#F9FAFB] opacity-75' : ''}`}
+                    >
+                      <td className="px-4 py-3 align-top">
+                        <p className="font-mono font-semibold text-[#0F1C3F]">{expense.code}</p>
+                        <p className="text-xs text-[#6B7280] mt-0.5">
+                          {entityShortName(expense.entityId)}
+                          {expense.recurringGroupCode ? ` · ${expense.recurringGroupCode}` : ''}
+                        </p>
+                        {isRemoved && (
+                          <p className="text-[11px] font-medium text-[#92400E] mt-0.5">
+                            Đã gỡ khỏi nguồn Sheet
+                          </p>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 align-top max-w-xs">
+                        <p className="font-medium text-[#111827] truncate">{expense.vendor}</p>
+                        <p className="text-xs text-[#4B5563] truncate mt-0.5">{expense.description}</p>
+                      </td>
+                      <td className="px-4 py-3 align-top text-xs">
+                        <p className={expense.planType === 'unplanned' ? 'font-semibold text-[#DC2626]' : 'text-[#208D79] font-medium'}>
+                          {expense.planType === 'unplanned' ? 'Ngoài kế hoạch' : 'Trong kế hoạch'}
+                        </p>
+                        <p className="text-[#6B7280] mt-0.5">
+                          {expense.recurrenceType === 'recurring'
+                            ? `Định kỳ (${expense.recurrenceCycle || 'Hằng tháng'})`
+                            : 'Một lần'}
+                          {' · '}
+                          {expense.costBehavior === 'fixed' ? 'Cố định' : 'Biến đổi'}
+                        </p>
+                      </td>
+                      <td className="px-4 py-3 align-top text-right font-mono tabular-nums">
+                        <p className="text-[#0F1C3F]">{formatVND(metrics.effectiveObligation)}</p>
+                        {metrics.variance !== 0 && (
+                          <p className={`text-xs ${metrics.variance > 0 ? 'text-[#DC2626]' : 'text-[#208D79]'}`}>
+                            X: {metrics.variance > 0 ? '+' : ''}
+                            {formatVND(metrics.variance, true)}
+                          </p>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 align-top text-right font-mono tabular-nums text-[#208D79]">
+                        {formatVND(expense.actualPaidAmount)}
+                      </td>
+                      <td className="px-4 py-3 align-top text-right font-mono tabular-nums font-semibold text-[#111827]">
+                        {formatVND(metrics.remainingExpected)}
+                      </td>
+                      <td className="px-4 py-3 align-top text-xs font-mono tabular-nums">
+                        <p className={metrics.isOverdue ? 'text-[#DC2626] font-semibold' : 'text-[#4B5563]'}>
+                          {formatDateVN(expense.dueDate)}
+                        </p>
+                        {metrics.isOverdue && <p className="text-[#DC2626] font-sans">Quá hạn chi</p>}
+                      </td>
+                    </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+          <TablePagination
+            page={paginatedExpenses.page}
+            pageSize={paginatedExpenses.pageSize}
+            totalItems={paginatedExpenses.totalItems}
+            totalPages={paginatedExpenses.totalPages}
+            startIndex={paginatedExpenses.startIndex}
+            endIndex={paginatedExpenses.endIndex}
+            onPageChange={setPage}
+            onPageSizeChange={(size) => {
+              setPageSize(size);
+              setPage(1);
+            }}
+          />
+        </div>
+      )}
+
+      {/* TAB 4: GIAO DỊCH & ĐỐI CHIẾU THEO THÁNG */}
+      {subTab === 'reconciliation' && (
+        <div className="space-y-6">
+          {/* 1. Bảng tổng hợp đối chiếu 12 tháng — Tách nhất quán nội bộ & Đối chiếu sao kê NH */}
+          <div className="bg-white rounded-xl border border-[#DFE6F7] overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#E5ECF8] flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-[#0F1C3F]">
+                  Bảng đối chiếu Thu – Chi & Sao kê ngân hàng theo tháng ({selectedYear})
+                </h2>
+                <p className="text-xs text-[#6B7280] mt-0.5">
+                  Tách riêng Kiểm tra nhất quán nội bộ khỏi Đối chiếu sao kê NH (Đầu + Thu − Chi = Cuối NH). Nhấp vào một tháng để xem chi tiết từng tài khoản và nhập số dư sao kê.
+                </p>
+              </div>
+              <div className="flex items-center gap-1 p-1 bg-[#EEF2FA] rounded-lg">
+                {[2025, 2026, 2027].map((y) => (
+                  <button
+                    key={y}
+                    type="button"
+                    onClick={() => {
+                      setSelectedYear(y);
+                      setEditingCheckpointAccountId(null);
+                    }}
+                    className={`px-3 py-1 text-xs font-mono font-medium rounded-md cursor-pointer ${
+                      selectedYear === y ? 'bg-white text-[#0F1C3F] shadow-sm' : 'text-[#4B5563]'
+                    }`}
+                  >
+                    {y}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-[#4B5563]">
+                    <th className="px-4 py-2.5 text-left font-medium">Tháng</th>
+                    <th className="px-3 py-2.5 text-right font-medium">Thu hoạt động</th>
+                    <th className="px-3 py-2.5 text-right font-medium">Chi hoạt động</th>
+                    <th className="px-3 py-2.5 text-right font-medium">Dòng tiền khác</th>
+                    <th className="px-3 py-2.5 text-right font-medium">Chuyển nội bộ</th>
+                    <th className="px-3 py-2.5 text-right font-medium">Biến động thuần</th>
+                    <th className="px-3 py-2.5 text-left font-medium">Nhất quán nội bộ</th>
+                    <th className="px-4 py-2.5 text-left font-medium">Đối chiếu sao kê NH</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E5ECF8] font-mono tabular-nums">
+                  {monthlyRows.map((m) => {
+                    const isSelected = m.monthKey === effectiveSelectedMonthKey;
+                    const internalExceptionTotal =
+                      m.crossPeriodInternalNet + m.unmatchedInternalNet;
+                    return (
+                      <tr
+                        key={m.monthKey}
+                        onClick={() => {
+                          setSelectedMonthKey(m.monthKey);
+                          setEditingCheckpointAccountId(null);
+                        }}
+                        className={`cursor-pointer transition-colors ${
+                          isSelected ? 'bg-[#EEFBF9]' : 'hover:bg-[#F6F8FC]'
+                        }`}
+                      >
+                        <td className="px-4 py-2.5 font-sans">
+                          <span className="font-semibold text-[#0F1C3F]">
+                            Tháng {m.monthIndex}/{selectedYear}
+                          </span>
+                          {m.transactionCount > 0 && (
+                            <span className="block text-[11px] font-mono text-[#6B7280]">
+                              {m.transactionCount} GD
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-[#208D79]">
+                          {m.operatingIn > 0 ? formatVND(m.operatingIn, true) : '—'}
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-[#E7493E]">
+                          {m.operatingOut > 0 ? formatVND(m.operatingOut, true) : '—'}
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-[#142554]">
+                          {m.otherIn > 0 || m.otherOut > 0
+                            ? `+${formatVND(m.otherIn, true)} / -${formatVND(m.otherOut, true)}`
+                            : '—'}
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-[#4B5563]">
+                          {m.matchedInternalEliminatedVolume === 0 &&
+                          internalExceptionTotal === 0 &&
+                          m.unverifiedInternalInflowExcluded === 0 ? (
+                            '—'
+                          ) : (
+                            <div className="space-y-0.5">
+                              {m.matchedInternalEliminatedVolume > 0 && (
+                                <p className="text-[#208D79]">
+                                  Loại trừ: {formatVND(m.matchedInternalEliminatedVolume, true)}
+                                </p>
+                              )}
+                              {internalExceptionTotal !== 0 && (
+                                <p className="text-[#D97706] font-semibold">
+                                  Ngoại lệ: {internalExceptionTotal > 0 ? '+' : ''}
+                                  {formatVND(internalExceptionTotal, true)}
+                                </p>
+                              )}
+                              {m.unverifiedInternalInflowExcluded > 0 && (
+                                <p className="text-[#DC2626]">
+                                  Loại thu chưa CT: {formatVND(m.unverifiedInternalInflowExcluded, true)}
+                                </p>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                        <td
+                          className={`px-3 py-2.5 text-right font-semibold ${
+                            m.netFlow === 0
+                              ? 'text-[#6B7280]'
+                              : m.netFlow > 0
+                                ? 'text-[#0F1C3F]'
+                                : 'text-[#DC2626]'
+                          }`}
+                        >
+                          {m.netFlow === 0 ? '—' : formatVND(m.netFlow, true)}
+                        </td>
+                        <td className="px-3 py-2.5 font-sans">
+                          {m.internalConsistencyStatus === 'no_data' ? (
+                            <span className="text-[#6B7280]">Chưa có dữ liệu</span>
+                          ) : m.internalConsistencyStatus === 'ok' ? (
+                            <span className="font-semibold text-[#208D79]">Nhất quán</span>
+                          ) : (
+                            <div>
+                              <span className="font-semibold text-[#D97706]">Cần rà soát</span>
+                              <span className="block text-[11px] text-[#4B5563]">
+                                {[
+                                  m.unconfirmedCount > 0
+                                    ? `${m.unconfirmedCount} chưa XN (${formatVND(m.unconfirmedGrossVolume, true)})`
+                                    : null,
+                                  m.missingStatementCodeCount > 0
+                                    ? `${m.missingStatementCodeCount} thiếu mã SK`
+                                    : null,
+                                  m.transferExceptionCount > 0
+                                    ? `${m.transferExceptionCount} ngoại lệ CNB`
+                                    : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </span>
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5 font-sans">
+                          <span
+                            className={`font-semibold ${getReconciliationStatusTone(
+                              m.reconciliationStatus,
+                            )}`}
+                          >
+                            {m.reconciliationStatusLabel}
+                          </span>
+                          {m.reconciliationStatus !== 'no_data' && (
+                            <span className="block text-[11px] font-mono text-[#6B7280]">
+                              {m.accountsReconciledCount}/{Math.max(m.accountsActiveInMonthCount, m.accountsWithCheckpointCount)} TK khớp
+                              {m.totalAbsoluteBankVariance > 0
+                                ? ` · Lệch ${formatVND(m.totalAbsoluteBankVariance, true)}`
+                                : ''}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* 2. Đối chiếu chi tiết theo từng tài khoản ngân hàng (Đầu + Thu − Chi = Cuối sao kê NH) */}
+          {selectedMonthRow && (
+            <section className="bg-white rounded-xl border border-[#DFE6F7] overflow-hidden">
+              <div className="px-5 py-4 border-b border-[#E5ECF8] flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-[#0F1C3F]">
+                    Đối chiếu theo từng tài khoản — Tháng {selectedMonthRow.monthIndex}/{selectedYear}
+                  </h3>
+                  <p className="text-xs text-[#4B5563] mt-0.5">
+                    Công thức chuẩn: <strong>Số dư đầu + Tổng Thu − Tổng Chi = Số dư cuối theo sao kê ngân hàng</strong>. Không dùng tổng chênh lệch bằng 0 làm bằng chứng khớp.
+                  </p>
+                </div>
+                <div className="text-xs text-right space-y-0.5">
+                  <p className={`font-semibold ${getReconciliationStatusTone(selectedMonthRow.reconciliationStatus)}`}>
+                    Kết luận tháng: {selectedMonthRow.reconciliationStatusLabel}
+                  </p>
+                  <p className="text-[#6B7280] max-w-md">{selectedMonthRow.bankReconciliationReason}</p>
+                  <p className="text-[#6B7280] max-w-md">{selectedMonthRow.internalConsistencyReason}</p>
+                </div>
+              </div>
+
+              {selectedMonthRow.accountReconciliations.length === 0 ? (
+                <p className="px-5 py-6 text-xs text-[#6B7280]">
+                  Chưa có tài khoản ngân hàng nào trong phạm vi lọc hiện tại.
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-[#4B5563]">
+                        <th className="px-4 py-2.5 text-left font-medium">Tài khoản · Pháp nhân</th>
+                        <th className="px-3 py-2.5 text-right font-medium">Số dư đầu kỳ</th>
+                        <th className="px-3 py-2.5 text-right font-medium">Thu trong kỳ</th>
+                        <th className="px-3 py-2.5 text-right font-medium">Chi trong kỳ</th>
+                        <th className="px-3 py-2.5 text-right font-medium">Cuối sổ sách</th>
+                        <th className="px-3 py-2.5 text-right font-medium">Cuối sao kê NH</th>
+                        <th className="px-3 py-2.5 text-right font-medium">Chênh lệch</th>
+                        <th className="px-4 py-2.5 text-left font-medium">Trạng thái & Sao kê</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E5ECF8] font-mono tabular-nums">
+                      {selectedMonthRow.accountReconciliations.map((acc) => {
+                        const isEditing = editingCheckpointAccountId === acc.accountId;
+                        return (
+                          <React.Fragment key={acc.accountId}>
+                            <tr className="hover:bg-[#F6F8FC]">
+                              <td className="px-4 py-2.5 font-sans">
+                                <p className="font-semibold text-[#0F1C3F] font-mono">
+                                  {acc.accountCode}
+                                </p>
+                                <p className="text-[11px] text-[#6B7280]">
+                                  {entityShortName(acc.entityId)} · {acc.bankName}
+                                </p>
+                              </td>
+                              <td className="px-3 py-2.5 text-right text-[#4B5563]">
+                                <p>{formatVND(acc.openingBalance, true)}</p>
+                                <p className="text-[10px] font-sans text-[#6B7280]">{acc.openingBasisNote}</p>
+                              </td>
+                              <td className="px-3 py-2.5 text-right text-[#208D79]">
+                                {acc.totalInflow > 0 ? `+${formatVND(acc.totalInflow, true)}` : '—'}
+                              </td>
+                              <td className="px-3 py-2.5 text-right text-[#E7493E]">
+                                {acc.totalOutflow > 0 ? `-${formatVND(acc.totalOutflow, true)}` : '—'}
+                              </td>
+                              <td className="px-3 py-2.5 text-right font-semibold text-[#0F1C3F]">
+                                {formatVND(acc.ledgerClosingBalance, true)}
+                              </td>
+                              <td className="px-3 py-2.5 text-right">
+                                {acc.bankClosingBalance !== null ? (
+                                  <div>
+                                    <p className="font-semibold text-[#142554]">
+                                      {formatVND(acc.bankClosingBalance, true)}
+                                    </p>
+                                    {acc.checkpoint && (
+                                      <p className="text-[10px] font-sans text-[#6B7280]">
+                                        {acc.checkpoint.sourceLabel} ({formatDateVN(acc.checkpoint.statementDate)})
+                                      </p>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span className="font-sans text-[#D97706]">Chưa nhập sao kê</span>
+                                )}
+                              </td>
+                              <td
+                                className={`px-3 py-2.5 text-right font-semibold ${
+                                  acc.bankVariance === null
+                                    ? 'text-[#6B7280]'
+                                    : acc.bankVariance === 0
+                                      ? 'text-[#208D79]'
+                                      : 'text-[#DC2626]'
+                                }`}
+                              >
+                                {acc.bankVariance === null
+                                  ? '—'
+                                  : acc.bankVariance === 0
+                                    ? '0 ₫'
+                                    : `${acc.bankVariance > 0 ? '+' : ''}${formatVND(acc.bankVariance, true)}`}
+                              </td>
+                              <td className="px-4 py-2.5 font-sans">
+                                <p className={`font-semibold ${getReconciliationStatusTone(acc.status)}`}>
+                                  {acc.statusLabel}
+                                </p>
+                                <p className="text-[11px] text-[#4B5563] max-w-xs">{acc.statusReason}</p>
+                                <div className="mt-1.5 flex items-center gap-3">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      isEditing
+                                        ? setEditingCheckpointAccountId(null)
+                                        : openCheckpointEditor(acc)
+                                    }
+                                    className="text-[11px] font-medium text-[#208D79] hover:text-[#176B5C] cursor-pointer"
+                                  >
+                                    {isEditing
+                                      ? 'Đóng biểu mẫu'
+                                      : acc.checkpoint
+                                        ? 'Cập nhật sao kê NH'
+                                        : 'Nhập số dư sao kê NH'}
+                                  </button>
+                                  {acc.checkpoint && currentUser.role === 'admin' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => removeBankStatementCheckpoint(acc.checkpoint!.id)}
+                                      className="text-[11px] font-medium text-[#DC2626] hover:underline cursor-pointer"
+                                    >
+                                      Xóa mốc
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                            {isEditing && (
+                              <tr className="bg-[#F6F8FC]">
+                                <td colSpan={8} className="px-5 py-4 font-sans">
+                                  <form
+                                    onSubmit={(e) => handleSaveCheckpoint(e, acc)}
+                                    className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end"
+                                  >
+                                    <div>
+                                      <label className="block text-[11px] font-medium text-[#374151] mb-1">
+                                        Số dư cuối kỳ trên sao kê NH (VND)
+                                      </label>
+                                      <input
+                                        type="text"
+                                        required
+                                        value={cpBalanceInput}
+                                        onChange={(e) => setCpBalanceInput(e.target.value)}
+                                        className="w-full px-2.5 py-1.5 bg-white border border-[#DFE6F7] rounded-[7px] font-mono text-xs focus:outline-none focus:border-[#208D79]"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="block text-[11px] font-medium text-[#374151] mb-1">
+                                        Ngày chốt sao kê (YYYY-MM-DD)
+                                      </label>
+                                      <input
+                                        type="text"
+                                        required
+                                        value={cpDateInput}
+                                        onChange={(e) => setCpDateInput(e.target.value)}
+                                        className="w-full px-2.5 py-1.5 bg-white border border-[#DFE6F7] rounded-[7px] font-mono text-xs focus:outline-none focus:border-[#208D79]"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="block text-[11px] font-medium text-[#374151] mb-1">
+                                        Nguồn sao kê ngân hàng
+                                      </label>
+                                      <input
+                                        type="text"
+                                        required
+                                        value={cpSourceLabelInput}
+                                        onChange={(e) => setCpSourceLabelInput(e.target.value)}
+                                        placeholder="VD: Sao kê Vietcombank T12/2026"
+                                        className="w-full px-2.5 py-1.5 bg-white border border-[#DFE6F7] rounded-[7px] text-xs focus:outline-none focus:border-[#208D79]"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="block text-[11px] font-medium text-[#374151] mb-1">
+                                        Mã tham chiếu sao kê (tùy chọn)
+                                      </label>
+                                      <input
+                                        type="text"
+                                        value={cpSourceRefInput}
+                                        onChange={(e) => setCpSourceRefInput(e.target.value)}
+                                        placeholder="VD: SK-VCB-202612"
+                                        className="w-full px-2.5 py-1.5 bg-white border border-[#DFE6F7] rounded-[7px] font-mono text-xs focus:outline-none focus:border-[#208D79]"
+                                      />
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                      <button
+                                        type="submit"
+                                        disabled={cpSaving}
+                                        className="px-3.5 py-1.5 rounded-[7px] bg-[#142554] hover:bg-[#1C3475] text-white text-xs font-medium disabled:opacity-60 cursor-pointer"
+                                      >
+                                        {cpSaving ? 'Đang lưu...' : 'Lưu mốc sao kê'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingCheckpointAccountId(null)}
+                                        className="px-3 py-1.5 rounded-[7px] border border-[#DFE6F7] bg-white text-xs text-[#4B5563] cursor-pointer"
+                                      >
+                                        Hủy
+                                      </button>
+                                    </div>
+                                    {cpError && (
+                                      <p className="sm:col-span-2 lg:col-span-5 text-xs text-[#DC2626] font-medium">
+                                        {cpError}
+                                      </p>
+                                    )}
+                                  </form>
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* 3. Kiểm tra ghép cặp Chuyển nội bộ — Dùng cùng quy tắc thống nhất trên mọi báo cáo */}
+          <section className="bg-white rounded-xl border border-[#DFE6F7] p-5">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-[#0F1C3F]">
+                  Kiểm tra ghép cặp Chuyển nội bộ ({transferGroups.length} nhóm)
+                </h3>
+                <p className="text-xs text-[#6B7280] mt-0.5">
+                  Chỉ các cặp đủ 2 vế, khớp tiền, đủ chứng từ (xác nhận kế toán + có mã sao kê) và cùng kỳ mới được loại trừ khỏi dòng tiền hợp nhất. Vế thu chưa có chứng từ KHÔNG được tính là tiền đang khả dụng.
+                </p>
+              </div>
+            </div>
+            {transferGroups.length === 0 ? (
+              <p className="mt-3 text-xs text-[#6B7280]">Chưa có giao dịch chuyển nội bộ nào trong sổ.</p>
+            ) : (
+              <div className="mt-3 divide-y divide-[#E5ECF8]">
+                {transferGroups.map((g) => (
+                  <div
+                    key={g.groupCode}
+                    className="py-3 flex flex-wrap items-start justify-between gap-3 text-xs"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-semibold text-[#0F1C3F]">{g.groupCode}</span>
+                        <span className="text-[#9CA3AF]">·</span>
+                        <span className="font-mono text-[#4B5563]">
+                          Kỳ: {g.monthsSpan.join(' → ') || '—'}
+                        </span>
+                        <span className="text-[#9CA3AF]">·</span>
+                        <span className="text-[#4B5563]">
+                          {g.outflows.length} vế Chi ({formatVND(g.totalOutflow, true)}) ↔{' '}
+                          {g.inflows.length} vế Thu ({formatVND(g.totalInflow, true)})
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#6B7280]">
+                        {g.hasAllVouchers
+                          ? 'Đầy đủ xác nhận kế toán và mã sao kê trên tất cả các vế.'
+                          : `${g.unverifiedLegCount} vế thiếu xác nhận kế toán hoặc thiếu mã sao kê.`}
+                        {g.unverifiedInflowAmount > 0
+                          ? ` Đã loại trừ ${formatVND(g.unverifiedInflowAmount, true)} vế thu chưa có chứng từ khỏi tiền đang khả dụng.`
+                          : ''}
+                        {g.inTransitOutflowAmount > 0
+                          ? ` Tiền đang chuyển (chưa về vế thu): ${formatVND(g.inTransitOutflowAmount, true)}.`
+                          : ''}
+                      </p>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <p className={`font-semibold ${getTransferStatusTone(g.status)}`}>
+                        {g.statusLabel}
+                      </p>
+                      {g.difference !== 0 && (
+                        <p className="font-mono tabular-nums text-[11px] text-[#DC2626] mt-0.5">
+                          Chênh vế: {g.difference > 0 ? '+' : ''}
+                          {formatVND(g.difference, true)}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* 4. Cầu nối số dư: Báo cáo tháng ↔ Dự báo 13 tuần */}
+          <section className="bg-white rounded-xl border border-[#DFE6F7] overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#E5ECF8] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-[#0F1C3F]">
+                  Cầu nối số dư: Sổ quỹ & Báo cáo tháng ↔ Dự báo 13 tuần
+                </h3>
+                <p className="text-xs text-[#6B7280] mt-0.5">
+                  Giải thích chi tiết số dư đầu Tuần 1 của Dự báo 13 tuần tại ngày {formatDateVN(cashBalanceBridge.referenceDateISO)} (mốc đầu kỳ {formatDateVN(cashBalanceBridge.effectiveOpeningDate)}).
+                </p>
+              </div>
+              <span className="font-mono tabular-nums text-xs font-semibold text-[#0F1C3F]">
+                Đầu Tuần 1: {formatVND(cashBalanceBridge.reconciledForecastOpeningCash)}
+              </span>
+            </div>
+            <div className="divide-y divide-[#E5ECF8] text-xs">
+              <div className="px-5 py-2.5 flex items-center justify-between gap-4">
+                <span className="text-[#374151]">1. Tổng số dư đầu kỳ các tài khoản sổ quỹ</span>
+                <span className="font-mono tabular-nums font-medium text-[#0F1C3F]">
+                  {formatVND(cashBalanceBridge.cashbookOpeningTotal)}
+                </span>
+              </div>
+              {cashBalanceBridge.workspaceOpeningAdjustment !== 0 && (
+                <div className="px-5 py-2.5 flex items-center justify-between gap-4 bg-[#FFFBEB]/60">
+                  <span className="text-[#92400E]">
+                    2. Chênh lệch cấu hình số dư đầu Workspace so với tổng sổ quỹ
+                  </span>
+                  <span className="font-mono tabular-nums font-semibold text-[#D97706]">
+                    {cashBalanceBridge.workspaceOpeningAdjustment > 0 ? '+' : ''}
+                    {formatVND(cashBalanceBridge.workspaceOpeningAdjustment)}
+                  </span>
+                </div>
+              )}
+              <div className="px-5 py-2.5 flex items-center justify-between gap-4">
+                <span className="text-[#374151]">
+                  {cashBalanceBridge.workspaceOpeningAdjustment !== 0 ? '3.' : '2.'} Biến động thuần Hoạt động kinh doanh ({formatDateVN(cashBalanceBridge.effectiveOpeningDate)} → trước {formatDateVN(cashBalanceBridge.referenceDateISO)})
+                </span>
+                <span
+                  className={`font-mono tabular-nums font-medium ${
+                    cashBalanceBridge.operatingNetInWindow >= 0 ? 'text-[#208D79]' : 'text-[#E7493E]'
+                  }`}
+                >
+                  {cashBalanceBridge.operatingNetInWindow >= 0 ? '+' : ''}
+                  {formatVND(cashBalanceBridge.operatingNetInWindow)}
+                </span>
+              </div>
+              <div className="px-5 py-2.5 flex items-center justify-between gap-4">
+                <span className="text-[#374151]">
+                  {cashBalanceBridge.workspaceOpeningAdjustment !== 0 ? '4.' : '3.'} Biến động thuần Dòng tiền khác / Đầu tư tài chính
+                </span>
+                <span
+                  className={`font-mono tabular-nums font-medium ${
+                    cashBalanceBridge.otherFinanceNetInWindow >= 0 ? 'text-[#208D79]' : 'text-[#E7493E]'
+                  }`}
+                >
+                  {cashBalanceBridge.otherFinanceNetInWindow >= 0 ? '+' : ''}
+                  {formatVND(cashBalanceBridge.otherFinanceNetInWindow)}
+                </span>
+              </div>
+              <div className="px-5 py-2.5 flex items-center justify-between gap-4">
+                <span className="text-[#374151]">
+                  {cashBalanceBridge.workspaceOpeningAdjustment !== 0 ? '5.' : '4.'} Chuyển nội bộ đã khớp đủ chứng từ trong cửa sổ (Đã loại trừ hợp nhất: {formatVND(cashBalanceBridge.eliminatedMatchedInternalVolume, true)})
+                </span>
+                <span className="font-mono tabular-nums text-[#208D79]">0 ₫</span>
+              </div>
+              <div className="px-5 py-2.5 flex items-center justify-between gap-4">
+                <span className="text-[#374151]">
+                  {cashBalanceBridge.workspaceOpeningAdjustment !== 0 ? '6.' : '5.'} Ngoại lệ chuyển nội bộ (thiếu vế / khác kỳ / tiền đang đi đường)
+                </span>
+                <span
+                  className={`font-mono tabular-nums font-medium ${
+                    cashBalanceBridge.internalExceptionNetInWindow === 0
+                      ? 'text-[#6B7280]'
+                      : 'text-[#D97706]'
+                  }`}
+                >
+                  {cashBalanceBridge.internalExceptionNetInWindow > 0 ? '+' : ''}
+                  {formatVND(cashBalanceBridge.internalExceptionNetInWindow)}
+                </span>
+              </div>
+              {cashBalanceBridge.excludedUnverifiedInternalInflow > 0 && (
+                <div className="px-5 py-2.5 flex items-center justify-between gap-4 bg-[#FEF2F2]/70">
+                  <span className="text-[#991B1B] font-medium">
+                    Vế thu chuyển nội bộ CHƯA có chứng từ (không cộng vào tiền đang khả dụng)
+                  </span>
+                  <span className="font-mono tabular-nums font-semibold text-[#DC2626]">
+                    Đã loại {formatVND(cashBalanceBridge.excludedUnverifiedInternalInflow)}
+                  </span>
+                </div>
+              )}
+              <div className="px-5 py-3 flex items-center justify-between gap-4 bg-[#F6F8FC] font-semibold">
+                <span className="text-[#0F1C3F]">
+                  = Số dư đầu Tuần 1 trên Dự báo 13 tuần (Tiền đang khả dụng)
+                </span>
+                <span className="font-mono tabular-nums text-sm text-[#0F1C3F]">
+                  {formatVND(cashBalanceBridge.reconciledForecastOpeningCash)}
+                </span>
+              </div>
+              {cashBalanceBridge.sameOrFutureDayNet !== 0 && (
+                <div className="px-5 py-2 flex items-center justify-between gap-4 text-[11px] text-[#6B7280]">
+                  <span>
+                    Ghi chú: Các giao dịch thực phát sinh từ ngày {formatDateVN(cashBalanceBridge.referenceDateISO)} trở đi được hạch toán vào cột Thực thu/Thực chi của Tuần 1+
+                  </span>
+                  <span className="font-mono tabular-nums">
+                    {cashBalanceBridge.sameOrFutureDayNet > 0 ? '+' : ''}
+                    {formatVND(cashBalanceBridge.sameOrFutureDayNet)}
+                  </span>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* 5. Nhật ký giao dịch thu chi */}
+          <div className="bg-white rounded-xl border border-[#DFE6F7] overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#E5ECF8] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-[#0F1C3F]">
+                  Nhật ký giao dịch thu chi ({filteredTransactions.length} dòng)
+                </h3>
+                <p className="text-xs text-[#6B7280] mt-0.5">
+                  Dữ liệu mới nhập từ Google Sheet mặc định ở trạng thái Chưa xác nhận đối chiếu ngân hàng cho đến khi có cột xác nhận trên Sheet hoặc được kế toán xác nhận kèm mã sao kê.
+                </p>
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-[#4B5563]">
+                    <th className="px-4 py-2.5 text-left font-medium">Ngày & Sao kê</th>
+                    <th className="px-4 py-2.5 text-left font-medium">Pháp nhân · TK</th>
+                    <th className="px-4 py-2.5 text-left font-medium">Nhóm dòng tiền</th>
+                    <th className="px-4 py-2.5 text-left font-medium">Diễn giải</th>
+                    <th className="px-4 py-2.5 text-left font-medium">Chứng từ & Đối chiếu</th>
+                    <th className="px-4 py-2.5 text-right font-medium">Số tiền</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E5ECF8]">
+                  {paginatedTransactions.items.map((tx) => {
+                    const group = resolveTransactionFlowGroup(tx);
+                    const groupLabel =
+                      group === 'internal_transfer'
+                        ? `Chuyển nội bộ (${tx.transferGroupCode || 'Thiếu mã'})`
+                        : group === 'other_finance'
+                          ? tx.otherFlowCategory || 'Dòng tiền khác'
+                          : 'Hoạt động';
+                    const isRemoved = !isActiveRecord(tx);
+                    const hasVoucher = hasTransactionVoucherEvidence(tx);
+                    const excludedInternal = isExcludedUnverifiedInternalInflow(tx);
+                    const isLocked = Boolean(
+                      workspace.closedThroughDate && tx.date <= workspace.closedThroughDate,
+                    );
+                    const canToggle = !isRemoved && (!isLocked || currentUser.role === 'admin');
+                    return (
+                      <tr key={tx.id} className={`hover:bg-[#F6F8FC] ${isRemoved ? 'bg-[#F9FAFB] opacity-75' : ''}`}>
+                        <td className="px-4 py-2.5 font-mono tabular-nums text-[#0F1C3F]">
+                          <p>{formatDateVN(tx.date)}</p>
+                          <p className={tx.statementCode?.trim() ? 'text-[#6B7280]' : 'text-[#D97706]'}>
+                            {tx.statementCode?.trim() || 'Thiếu mã sao kê'}
+                          </p>
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <p className="font-medium text-[#111827]">{entityShortName(tx.entityId)}</p>
+                          <p className="font-mono text-[#6B7280]">{tx.accountCode}</p>
+                        </td>
+                        <td className="px-4 py-2.5 text-[#4B5563]">
+                          <p>{groupLabel}</p>
+                          {excludedInternal && (
+                            <p className="text-[11px] font-medium text-[#DC2626]">
+                              Không tính vào tiền khả dụng
+                            </p>
+                          )}
+                          {isRemoved && (
+                            <p className="text-[11px] font-medium text-[#92400E]">Đã gỡ khỏi nguồn Sheet</p>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5 text-[#111827] max-w-md">
+                          <p>{tx.description}</p>
+                          {tx.knaRowId && (
+                            <p className="text-[11px] font-mono text-[#6B7280] mt-0.5">
+                              {tx.knaRowId}
+                              {tx.sourceTabName ? ` · ${tx.sourceTabName}` : ''}
+                              {tx.syncVersion ? ` · v${tx.syncVersion}` : ''}
+                            </p>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <p
+                            className={`font-semibold ${
+                              hasVoucher
+                                ? 'text-[#208D79]'
+                                : tx.confirmedByAccounting
+                                  ? 'text-[#D97706]'
+                                  : 'text-[#DC2626]'
+                            }`}
+                          >
+                            {hasVoucher
+                              ? 'Đủ chứng từ đối chiếu'
+                              : tx.confirmedByAccounting
+                                ? 'Đã XN · Thiếu mã sao kê'
+                                : 'Chưa xác nhận đối chiếu'}
+                          </p>
+                          {canToggle && (
+                            <button
+                              type="button"
+                              disabled={togglingTxId === tx.id}
+                              onClick={() => handleToggleTxConfirm(tx.id, !tx.confirmedByAccounting)}
+                              className="mt-0.5 text-[11px] text-[#208D79] hover:text-[#176B5C] font-medium disabled:opacity-50 cursor-pointer"
+                            >
+                              {togglingTxId === tx.id
+                                ? 'Đang cập nhật...'
+                                : tx.confirmedByAccounting
+                                  ? 'Gỡ xác nhận'
+                                  : 'Xác nhận đối chiếu'}
+                            </button>
+                          )}
+                        </td>
+                        <td
+                          className={`px-4 py-2.5 text-right font-mono tabular-nums font-semibold ${
+                            tx.direction === 'inflow' ? 'text-[#208D79]' : 'text-[#E7493E]'
+                          }`}
+                        >
+                          {tx.direction === 'inflow' ? '+' : '-'}
+                          {formatVND(tx.amount)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <TablePagination
+              page={paginatedTransactions.page}
+              pageSize={paginatedTransactions.pageSize}
+              totalItems={paginatedTransactions.totalItems}
+              totalPages={paginatedTransactions.totalPages}
+              startIndex={paginatedTransactions.startIndex}
+              endIndex={paginatedTransactions.endIndex}
+              onPageChange={setPage}
+              onPageSizeChange={(size) => {
+                setPageSize(size);
+                setPage(1);
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Lịch sử đồng bộ Google Sheet gọn gàng */}
+      {syncBatches.length > 0 && (
+        <section className="bg-white rounded-xl border border-[#DFE6F7] p-5">
+          <h3 className="text-sm font-semibold text-[#0F1C3F]">Lịch sử đồng bộ Google Sheet gần nhất</h3>
+          <div className="mt-3 divide-y divide-[#E5ECF8]">
+            {syncBatches.slice(0, 4).map((b) => (
+              <div key={b.id} className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="min-w-0">
+                  <p className="text-[#111827]">{b.summary || `Đồng bộ ${b.processedRows}/${b.totalRows} dòng`}</p>
+                </div>
+                <span className="font-mono tabular-nums text-[#6B7280] shrink-0">
+                  {new Date(b.createdAt).toLocaleString('vi-VN')}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Ngăn xem chi tiết Hợp đồng */}
+      {selectedContractSummary && (
+        <div
+          className="fixed inset-0 z-50 bg-[#0F1C3F]/55 flex justify-end"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setSelectedContractId(null)}
+        >
+          <div
+            className="w-full max-w-xl bg-white h-full flex flex-col border-l border-[#DFE6F7]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 border-b border-[#DFE6F7] flex items-start justify-between gap-3">
+              <div>
+                <p className="font-mono text-xs font-semibold text-[#208D79]">
+                  {selectedContractSummary.contract.code} · {entityShortName(selectedContractSummary.contract.entityId)}
+                </p>
+                <h2 className="font-editorial text-xl font-semibold text-[#0F1C3F] mt-0.5">
+                  {selectedContractSummary.contract.counterparty}
+                </h2>
+                <p className="text-xs text-[#4B5563] mt-1">{selectedContractSummary.contract.title}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedContractId(null)}
+                aria-label="Đóng"
+                className="p-2 rounded-lg text-[#4B5563] hover:bg-[#F6F8FC] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-6 space-y-5">
+              <div className="grid grid-cols-3 gap-3 text-xs">
+                <div className="p-3 rounded-lg bg-[#F6F8FC] border border-[#DFE6F7]">
+                  <p className="text-[#6B7280]">Tổng theo lịch</p>
+                  <p className="mt-1 font-mono tabular-nums text-sm font-semibold text-[#0F1C3F]">
+                    {formatVND(selectedContractSummary.contract.totalValue, true)}
+                  </p>
+                </div>
+                <div className="p-3 rounded-lg bg-[#F6F8FC] border border-[#DFE6F7]">
+                  <p className="text-[#6B7280]">Đã thực thu</p>
+                  <p className="mt-1 font-mono tabular-nums text-sm font-semibold text-[#208D79]">
+                    {formatVND(selectedContractSummary.totalDirectReceived, true)}
+                  </p>
+                </div>
+                <div className="p-3 rounded-lg bg-[#F6F8FC] border border-[#DFE6F7]">
+                  <p className="text-[#6B7280]">Còn phải thu</p>
+                  <p className="mt-1 font-mono tabular-nums text-sm font-semibold text-[#111827]">
+                    {formatVND(selectedContractSummary.totalRemaining, true)}
+                  </p>
+                </div>
+              </div>
+
+              {selectedContractSummary.contractOverpayment > 0 && (
+                <div className="p-3 rounded-lg bg-[#EEFBF9] border border-[#208D79]/30 text-xs text-[#0F1C3F]">
+                  Thu vượt toàn bộ hợp đồng:{' '}
+                  <strong className="font-mono tabular-nums">
+                    {formatVND(selectedContractSummary.contractOverpayment)}
+                  </strong>{' '}
+                  (theo dõi riêng, không tạo dự báo thu thêm).
+                </div>
+              )}
+
+              {selectedContractSummary.unmatchedWarnings.length > 0 && (
+                <div className="p-3 rounded-lg bg-[#FEF2F2] border border-[#E7493E]/30 text-xs text-[#991B1B] space-y-1">
+                  <p className="font-semibold">Cảnh báo mã đợt ngoài lịch trên Tiền thực nhận:</p>
+                  {selectedContractSummary.unmatchedWarnings.map((w) => (
+                    <p key={w.transactionId}>
+                      • {formatDateVN(w.date)} — Mã <strong>{w.installmentCode}</strong> ({formatVND(w.amount)})
+                    </p>
+                  ))}
+                </div>
+              )}
+
+              <div>
+                <h3 className="text-xs font-semibold text-[#0F1C3F] mb-2">
+                  Lịch từng kỳ / đợt thanh toán
+                </h3>
+                <div className="divide-y divide-[#E5ECF8] border border-[#DFE6F7] rounded-lg">
+                  {selectedContractSummary.installmentStates.map((inst) => (
+                    <div key={inst.code} className="p-3 text-xs flex items-start justify-between gap-3">
+                      <div>
+                        <p className="font-medium text-[#111827]">
+                          <span className="font-mono font-semibold text-[#0F1C3F] mr-1.5">{inst.code}</span>
+                          {inst.label}
+                        </p>
+                        <p className="text-[#6B7280] mt-0.5 font-mono tabular-nums">
+                          Dự báo: {formatDateVN(inst.dueDate)}
+                          {inst.overpaymentOffset > 0
+                            ? ` · Cấn trừ thu dư: ${formatVND(inst.overpaymentOffset, true)}`
+                            : ''}
+                        </p>
+                      </div>
+                      <div className="text-right font-mono tabular-nums shrink-0">
+                        <p className="text-[#0F1C3F] font-semibold">{formatVND(inst.expectedAmount, true)}</p>
+                        <p className={inst.remaining === 0 ? 'text-[#208D79]' : inst.isOverdue ? 'text-[#DC2626]' : 'text-[#4B5563]'}>
+                          {inst.remaining === 0 ? 'Đã thu đủ' : `Còn ${formatVND(inst.remaining, true)}`}
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-lg bg-[#F6F8FC] border border-[#DFE6F7] text-xs space-y-1.5">
+                <p className="font-semibold text-[#0F1C3F]">Định danh & Nguồn đồng bộ</p>
+                <p className="font-mono text-[#4B5563]">
+                  KNA_ROW_ID: {selectedContractSummary.contract.knaRowId || 'Dữ liệu cũ (chưa gắn mã dòng)'}
+                </p>
+                {selectedContractSummary.contract.sourceTabName && (
+                  <p className="text-[#4B5563]">
+                    Tab nguồn: <strong>{selectedContractSummary.contract.sourceTabName}</strong>
+                    {selectedContractSummary.contract.syncVersion
+                      ? ` · Phiên bản đồng bộ v${selectedContractSummary.contract.syncVersion}`
+                      : ''}
+                  </p>
+                )}
+                {!isActiveRecord(selectedContractSummary.contract) && (
+                  <p className="text-[#92400E] font-medium">
+                    Trạng thái: Đã vô hiệu từ nguồn Sheet (không tính vào KPI & dự báo)
+                    {selectedContractSummary.contract.sourceRemovedAt
+                      ? ` · Lúc ${new Date(selectedContractSummary.contract.sourceRemovedAt).toLocaleString('vi-VN')}`
+                      : ''}
+                  </p>
+                )}
+                {selectedContractFolderUrl && (
+                  <a
+                    href={selectedContractFolderUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[#208D79] hover:text-[#176B5C] font-medium pt-1"
+                  >
+                    Mở thư mục hồ sơ Drive
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Ngăn xem chi tiết Khoản chi */}
+      {selectedExpense && (
+        <div
+          className="fixed inset-0 z-50 bg-[#0F1C3F]/55 flex justify-end"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setSelectedExpense(null)}
+        >
+          <div
+            className="w-full max-w-lg bg-white h-full flex flex-col border-l border-[#DFE6F7]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 border-b border-[#DFE6F7] flex items-start justify-between gap-3">
+              <div>
+                <p className="font-mono text-xs font-semibold text-[#208D79]">
+                  {selectedExpense.code} · {entityShortName(selectedExpense.entityId)}
+                </p>
+                <h2 className="font-editorial text-xl font-semibold text-[#0F1C3F] mt-0.5">
+                  {selectedExpense.vendor}
+                </h2>
+                <p className="text-xs text-[#4B5563] mt-1">{selectedExpense.description}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedExpense(null)}
+                aria-label="Đóng"
+                className="p-2 rounded-lg text-[#4B5563] hover:bg-[#F6F8FC] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-6 space-y-4 text-xs">
+              <dl className="divide-y divide-[#E5ECF8] border border-[#DFE6F7] rounded-lg">
+                <div className="p-3 flex justify-between gap-4">
+                  <dt className="text-[#6B7280]">Theo kế hoạch (G)</dt>
+                  <dd className="font-semibold text-[#0F1C3F]">
+                    {selectedExpense.planType === 'unplanned' ? 'Ngoài kế hoạch' : 'Trong kế hoạch'}
+                  </dd>
+                </div>
+                <div className="p-3 flex justify-between gap-4">
+                  <dt className="text-[#6B7280]">Kiểu phát sinh (H) & Nhóm (J)</dt>
+                  <dd className="font-medium text-[#111827] text-right">
+                    {selectedExpense.recurrenceType === 'recurring' ? 'Định kỳ' : 'Một lần'}
+                    {selectedExpense.recurringGroupCode ? ` · ${selectedExpense.recurringGroupCode}` : ''}
+                  </dd>
+                </div>
+                <div className="p-3 flex justify-between gap-4">
+                  <dt className="text-[#6B7280]">Hành vi chi phí (K)</dt>
+                  <dd className="font-medium text-[#111827]">
+                    {selectedExpense.costBehavior === 'fixed' ? 'Cố định' : 'Biến đổi'}
+                  </dd>
+                </div>
+                <div className="p-3 flex justify-between gap-4">
+                  <dt className="text-[#6B7280]">Cơ sở tính / yếu tố phát sinh (L)</dt>
+                  <dd className="text-[#111827] text-right max-w-xs">
+                    {selectedExpense.calculationBasis || '—'}
+                  </dd>
+                </div>
+                {selectedExpense.unplannedReason && (
+                  <div className="p-3 flex justify-between gap-4 bg-[#FEF2F2]/60">
+                    <dt className="text-[#991B1B] font-medium">Lý do ngoài kế hoạch (M)</dt>
+                    <dd className="text-[#991B1B] text-right max-w-xs">
+                      {selectedExpense.unplannedReason}
+                    </dd>
+                  </div>
+                )}
+                <div className="p-3 flex justify-between gap-4">
+                  <dt className="text-[#6B7280]">Ba mốc ngày (F / P / W)</dt>
+                  <dd className="font-mono tabular-nums text-[#0F1C3F] text-right">
+                    Phát sinh: {formatDateVN(selectedExpense.incurredDate)} · Dự kiến: {formatDateVN(selectedExpense.dueDate)} · Chi gần nhất: {formatDateVN(selectedExpense.latestPaymentDate)}
+                  </dd>
+                </div>
+                <div className="p-3 flex justify-between gap-4">
+                  <dt className="text-[#6B7280]">Xác nhận chưa chi (U)</dt>
+                  <dd className="font-medium text-[#111827]">
+                    {selectedExpense.confirmedUnpaid ? 'Đã xác nhận chưa thanh toán' : 'Không đánh dấu'}
+                  </dd>
+                </div>
+                <div className="p-3 flex justify-between gap-4 bg-[#F6F8FC]">
+                  <dt className="text-[#6B7280]">Mã nguồn (KNA_ROW_ID)</dt>
+                  <dd className="font-mono text-[#0F1C3F] text-right">
+                    {selectedExpense.knaRowId || 'Dữ liệu cũ'}
+                    {selectedExpense.sourceTabName ? ` · ${selectedExpense.sourceTabName}` : ''}
+                    {selectedExpense.syncVersion ? ` · v${selectedExpense.syncVersion}` : ''}
+                  </dd>
+                </div>
+                {!isActiveRecord(selectedExpense) && (
+                  <div className="p-3 flex justify-between gap-4 bg-[#FFFBEB]">
+                    <dt className="text-[#92400E] font-medium">Trạng thái nguồn</dt>
+                    <dd className="text-[#92400E] font-medium text-right">
+                      Đã vô hiệu từ nguồn Sheet (loại khỏi KPI & dự báo)
+                    </dd>
+                  </div>
+                )}
+              </dl>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

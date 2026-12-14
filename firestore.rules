@@ -1,0 +1,832 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== PRIMITIVES & UNIFIED IDENTITY ====================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidBusinessKeyDocId(id) {
+      return id is string && id.size() >= 5 && id.size() <= 200 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function canonicalKeySegment(raw) {
+      return raw.trim().upper().replace('[^A-Z0-9_\\-]', '_');
+    }
+
+    function expectedBusinessKeyId(ledgerType, entityId, code) {
+      return ledgerType + '__' + canonicalKeySegment(entityId) + '__' + canonicalKeySegment(code);
+    }
+
+    function isSignedIn() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string;
+    }
+
+    // Permanent Root Bootstrap Admin of the project — cannot be replaced, demoted, locked, or deleted.
+    function isBootstrapAdmin() {
+      return isSignedIn() && request.auth.token.email.lower() == 'anhanknguyen05@gmail.com';
+    }
+
+    function userDocPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function allowDocPathFromUser() {
+      return /databases/$(database)/documents/allowed_emails/$(get(userDocPath()).data.allowedEmailDocId);
+    }
+
+    // Single Source of Truth for live effective access:
+    // Checks active user profile AND current active allowlist entry on every request.
+    // Locking or deleting an entry in `allowed_emails` (or setting `users/{uid}.active = false`)
+    // IMMEDIATELY revokes all Firestore access even for already-authenticated clients.
+    function hasEffectiveAccess() {
+      return isBootstrapAdmin()
+        || (isSignedIn()
+          && exists(userDocPath())
+          && get(userDocPath()).data.active == true
+          && get(userDocPath()).data.email.lower() == request.auth.token.email.lower()
+          && ('allowedEmailDocId' in get(userDocPath()).data)
+          && isValidId(get(userDocPath()).data.allowedEmailDocId)
+          && exists(allowDocPathFromUser())
+          && get(allowDocPathFromUser()).data.active == true
+          && get(allowDocPathFromUser()).data.email.lower() == request.auth.token.email.lower()
+          && get(allowDocPathFromUser()).data.role in ['admin', 'member']);
+    }
+
+    // Effective role is read EXCLUSIVELY from `allowed_emails` (plus root bootstrap admin).
+    // Promoting or demoting a role in `allowed_emails` takes effect immediately for existing profiles.
+    function isEffectiveAdmin() {
+      return isBootstrapAdmin()
+        || (hasEffectiveAccess()
+          && get(allowDocPathFromUser()).data.role == 'admin');
+    }
+
+    function isEffectiveTeamMember() {
+      return isEffectiveAdmin()
+        || (hasEffectiveAccess()
+          && get(allowDocPathFromUser()).data.role == 'member'
+          && get(userDocPath()).data.entityScopes.size() == 0
+          && get(userDocPath()).data.departmentScopes.size() == 0);
+    }
+
+    function hasAtomicBusinessKey(ledgerType, recordId, data) {
+      let keyId = expectedBusinessKeyId(ledgerType, data.entityId, data.code);
+      let keyPath = /databases/$(database)/documents/business_keys/$(keyId);
+      return isValidBusinessKeyDocId(keyId)
+        && existsAfter(keyPath)
+        && getAfter(keyPath).data.recordId == recordId
+        && getAfter(keyPath).data.ledgerType == ledgerType
+        && getAfter(keyPath).data.entityId == data.entityId
+        && getAfter(keyPath).data.normalizedCode == data.code.trim().upper();
+    }
+
+    function hasValidSourceProvenance(data) {
+      return (!('knaRowId' in data) || (data.knaRowId is string && data.knaRowId.size() <= 120))
+        && (!('sourceSpreadsheetId' in data) || (data.sourceSpreadsheetId is string && data.sourceSpreadsheetId.size() <= 128))
+        && (!('sourceTabName' in data) || (data.sourceTabName is string && data.sourceTabName.size() <= 120))
+        && (!('syncVersion' in data) || (data.syncVersion is int && data.syncVersion >= 1))
+        && (!('syncStatus' in data) || data.syncStatus in ['active', 'source_removed'])
+        && (!('sourceRemovedAt' in data) || (data.sourceRemovedAt is string && data.sourceRemovedAt.size() <= 40))
+        && (!('sourceRemovedBatchId' in data) || (data.sourceRemovedBatchId is string && data.sourceRemovedBatchId.size() <= 128));
+    }
+
+    // ==================== COLLECTION RULES ====================
+    match /workspaces/{workspaceId} {
+      function isValidWorkspace(data) {
+        return data.keys().hasAll(['name', 'openingBalanceDate', 'openingBalanceAmount', 'entities'])
+          && data.keys().hasOnly([
+            'id', 'name', 'openingBalanceDate', 'openingBalanceAmount',
+            'closedThroughDate', 'lastSheetsSyncAt', 'masterTabTitle',
+            'masterSheetUrl', 'liveSheetUrl', 'autoSyncEnabled',
+            'autoSyncIntervalSec', 'sheetSyncVersion', 'sheetTabNames',
+            'entities', 'driveLinks', 'updatedAt'
+          ])
+          && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+          && data.openingBalanceDate is string && data.openingBalanceDate.size() == 10
+          && data.openingBalanceAmount is number
+          && data.entities is list && data.entities.size() >= 1 && data.entities.size() <= 20
+          && (!('id' in data) || (data.id is string && data.id.size() <= 128))
+          && (!('closedThroughDate' in data) || (data.closedThroughDate is string && data.closedThroughDate.size() <= 10))
+          && (!('masterTabTitle' in data) || (data.masterTabTitle is string && data.masterTabTitle.size() <= 100))
+          && (!('masterSheetUrl' in data) || (data.masterSheetUrl is string && data.masterSheetUrl.size() <= 500))
+          && (!('liveSheetUrl' in data) || (data.liveSheetUrl is string && data.liveSheetUrl.size() <= 500))
+          && (!('autoSyncEnabled' in data) || data.autoSyncEnabled is bool)
+          && (!('autoSyncIntervalSec' in data) || (data.autoSyncIntervalSec is int && data.autoSyncIntervalSec >= 10 && data.autoSyncIntervalSec <= 3600))
+          && (!('sheetSyncVersion' in data) || (data.sheetSyncVersion is int && data.sheetSyncVersion >= 0))
+          && (!('sheetTabNames' in data) || data.sheetTabNames is map)
+          && (!('lastSheetsSyncAt' in data) || (data.lastSheetsSyncAt is string && data.lastSheetsSyncAt.size() <= 40))
+          && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
+      }
+
+      allow get: if isValidId(workspaceId) && hasEffectiveAccess();
+      allow list: if false;
+      allow create: if isValidId(workspaceId) && isValidWorkspace(request.resource.data) && isEffectiveAdmin();
+      allow update: if isValidId(workspaceId) && isValidWorkspace(request.resource.data) && (
+        isEffectiveAdmin() ||
+        (isEffectiveTeamMember()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastSheetsSyncAt', 'sheetSyncVersion', 'updatedAt'])
+          && (!('sheetSyncVersion' in resource.data) || request.resource.data.sheetSyncVersion >= resource.data.sheetSyncVersion))
+      );
+      allow delete: if false;
+    }
+
+    match /allowed_emails/{emailDocId} {
+      function isValidAllowedEmail(data) {
+        return data.keys().hasAll(['id', 'email', 'displayName', 'role', 'active', 'addedBy'])
+          && data.keys().hasOnly(['id', 'email', 'displayName', 'role', 'active', 'addedBy', 'updatedAt'])
+          && isValidId(data.id)
+          && data.email is string && data.email.size() >= 3 && data.email.size() <= 180
+          && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+          && data.role in ['admin', 'member']
+          && data.active is bool
+          && data.addedBy is string && data.addedBy.size() >= 3 && data.addedBy.size() <= 180
+          && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
+      }
+
+      function preservesRootBootstrapAdmin(data) {
+        return data.email.lower() != 'anhanknguyen05@gmail.com'
+          || (data.role == 'admin' && data.active == true);
+      }
+
+      allow get: if isSignedIn() && isValidId(emailDocId) && (
+        isEffectiveAdmin() ||
+        (resource != null && resource.data.email.lower() == request.auth.token.email.lower()) ||
+        (resource == null
+          && exists(userDocPath())
+          && get(userDocPath()).data.allowedEmailDocId == emailDocId)
+      );
+      allow list: if isEffectiveAdmin();
+      allow create: if isValidId(emailDocId)
+        && isValidAllowedEmail(request.resource.data)
+        && request.resource.data.id == emailDocId
+        && preservesRootBootstrapAdmin(request.resource.data)
+        && isEffectiveAdmin();
+      allow update: if isValidId(emailDocId)
+        && isValidAllowedEmail(request.resource.data)
+        && request.resource.data.id == emailDocId
+        && preservesRootBootstrapAdmin(request.resource.data)
+        && (resource.data.email.lower() != 'anhanknguyen05@gmail.com'
+          || (request.resource.data.email.lower() == 'anhanknguyen05@gmail.com'
+            && request.resource.data.role == 'admin'
+            && request.resource.data.active == true))
+        && isEffectiveAdmin();
+      allow delete: if isValidId(emailDocId)
+        && isEffectiveAdmin()
+        && resource.data.email.lower() != 'anhanknguyen05@gmail.com';
+    }
+
+    match /users/{userId} {
+      function hasMatchingAllowlistOnCreate(emailDocId, requestedRole, requestedExport) {
+        let aPath = /databases/$(database)/documents/allowed_emails/$(emailDocId);
+        return isValidId(emailDocId)
+          && exists(aPath)
+          && get(aPath).data.active == true
+          && get(aPath).data.email.lower() == request.auth.token.email.lower()
+          && (
+            (get(aPath).data.role == 'admin' && requestedRole == 'admin' && requestedExport == true) ||
+            (get(aPath).data.role == 'member' && requestedRole == 'finance' && requestedExport == false)
+          );
+      }
+
+      function isValidUserProfile(data) {
+        return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'active', 'entityScopes', 'departmentScopes', 'canExportMaster'])
+          && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'active', 'entityScopes', 'departmentScopes', 'canExportMaster', 'allowedEmailDocId', 'updatedAt'])
+          && isValidId(data.uid)
+          && data.email is string && data.email.size() >= 3 && data.email.size() <= 180
+          && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+          && data.role in ['admin', 'finance', 'accounting', 'department', 'shared_fund', 'legal']
+          && data.active is bool
+          && data.canExportMaster is bool
+          && data.entityScopes is list && data.entityScopes.size() <= 20
+          && data.departmentScopes is list && data.departmentScopes.size() <= 20
+          && (!('allowedEmailDocId' in data) || (data.allowedEmailDocId is string && data.allowedEmailDocId.size() <= 128))
+          && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
+      }
+
+      allow get: if isSignedIn() && isValidId(userId) && (userId == request.auth.uid || isEffectiveAdmin());
+      allow list: if isEffectiveAdmin();
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserProfile(request.resource.data)
+        && request.resource.data.uid == userId
+        && (
+          (isEffectiveAdmin()
+            && (request.resource.data.email.lower() != 'anhanknguyen05@gmail.com'
+              || (request.resource.data.role == 'admin' && request.resource.data.active == true))) ||
+          (userId == request.auth.uid
+            && request.resource.data.email.lower() == request.auth.token.email.lower()
+            && request.resource.data.active == true
+            && request.resource.data.entityScopes.size() == 0
+            && request.resource.data.departmentScopes.size() == 0
+            && 'allowedEmailDocId' in request.resource.data
+            && hasMatchingAllowlistOnCreate(
+              request.resource.data.allowedEmailDocId,
+              request.resource.data.role,
+              request.resource.data.canExportMaster
+            ))
+        );
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserProfile(request.resource.data)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.email.lower() == resource.data.email.lower()
+        && (
+          (isEffectiveAdmin()
+            && (resource.data.email.lower() != 'anhanknguyen05@gmail.com'
+              || (request.resource.data.role == 'admin' && request.resource.data.active == true))) ||
+          // Non-admin users may NEVER alter role, active, canExportMaster, entityScopes, departmentScopes, or allowedEmailDocId.
+          (userId == request.auth.uid
+            && hasEffectiveAccess()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    match /user_dashboards/{userId} {
+      function isValidUserDashboard(data) {
+        return data.keys().hasAll(['uid', 'activePreset', 'widgets'])
+          && data.keys().hasOnly(['uid', 'activePreset', 'widgets', 'updatedAt'])
+          && isValidId(data.uid)
+          && data.activePreset in ['executive', 'receivables_cost', 'capital_treasury', 'custom']
+          && data.widgets is list && data.widgets.size() >= 1 && data.widgets.size() <= 20
+          && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
+      }
+
+      allow get: if isValidId(userId) && hasEffectiveAccess() && (userId == request.auth.uid || isEffectiveAdmin());
+      allow list: if false;
+      allow create, update: if isValidId(userId)
+        && isValidUserDashboard(request.resource.data)
+        && request.resource.data.uid == userId
+        && hasEffectiveAccess()
+        && (userId == request.auth.uid || isEffectiveAdmin());
+      allow delete: if isValidId(userId) && isEffectiveAdmin();
+    }
+
+    match /business_keys/{keyId} {
+      function isValidBusinessKey(data) {
+        return data.keys().hasAll(['id', 'ledgerType', 'entityId', 'normalizedCode', 'recordId'])
+          && data.keys().hasOnly(['id', 'ledgerType', 'entityId', 'normalizedCode', 'recordId', 'updatedAt'])
+          && isValidBusinessKeyDocId(data.id)
+          && data.ledgerType in ['contract', 'expense']
+          && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 64
+          && data.normalizedCode is string && data.normalizedCode.size() >= 1 && data.normalizedCode.size() <= 120
+          && isValidId(data.recordId)
+          && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
+      }
+
+      function targetLedgerPath(ledgerType, recordId) {
+        return ledgerType == 'contract'
+          ? /databases/$(database)/documents/contracts/$(recordId)
+          : /databases/$(database)/documents/expenses/$(recordId);
+      }
+
+      function matchesActiveTargetAfter(targetKeyId, data) {
+        let tPath = targetLedgerPath(data.ledgerType, data.recordId);
+        return targetKeyId == expectedBusinessKeyId(data.ledgerType, data.entityId, data.normalizedCode)
+          && existsAfter(tPath)
+          && getAfter(tPath).data.id == data.recordId
+          && getAfter(tPath).data.entityId == data.entityId
+          && getAfter(tPath).data.code.trim().upper() == data.normalizedCode
+          && (!('syncStatus' in getAfter(tPath).data) || getAfter(tPath).data.syncStatus == 'active');
+      }
+
+      function canReleaseBusinessKey(targetKeyId, existingData) {
+        let tPath = targetLedgerPath(existingData.ledgerType, existingData.recordId);
+        return !existsAfter(tPath)
+          || ('syncStatus' in getAfter(tPath).data && getAfter(tPath).data.syncStatus == 'source_removed')
+          || expectedBusinessKeyId(existingData.ledgerType, getAfter(tPath).data.entityId, getAfter(tPath).data.code) != targetKeyId;
+      }
+
+      allow read: if isEffectiveTeamMember();
+      allow create: if isValidBusinessKeyDocId(keyId)
+        && isValidBusinessKey(request.resource.data)
+        && request.resource.data.id == keyId
+        && isEffectiveTeamMember()
+        && matchesActiveTargetAfter(keyId, request.resource.data);
+      allow update: if isValidBusinessKeyDocId(keyId)
+        && isValidBusinessKey(request.resource.data)
+        && request.resource.data.id == keyId
+        && isEffectiveTeamMember()
+        && resource.data.recordId == request.resource.data.recordId
+        && resource.data.ledgerType == request.resource.data.ledgerType
+        && matchesActiveTargetAfter(keyId, request.resource.data);
+      allow delete: if isValidBusinessKeyDocId(keyId)
+        && isEffectiveTeamMember()
+        && (
+          canReleaseBusinessKey(keyId, resource.data) ||
+          (isEffectiveAdmin() && keyId != expectedBusinessKeyId(resource.data.ledgerType, resource.data.entityId, resource.data.normalizedCode))
+        );
+    }
+
+    match /contracts/{contractId} {
+      function isValidContract(data) {
+        return data.keys().hasAll(['id', 'code', 'entityId', 'counterparty', 'totalValue', 'installments', 'version'])
+          && data.keys().hasOnly([
+            'id', 'knaRowId', 'sourceSpreadsheetId', 'sourceTabName', 'syncVersion',
+            'syncStatus', 'sourceRemovedAt', 'sourceRemovedBatchId',
+            'code', 'entityId', 'department', 'counterparty', 'title',
+            'contractType', 'owner', 'termLabel', 'folderUrl', 'advancePercent',
+            'paymentTermsRule', 'totalValue', 'installments', 'version', 'updatedAt'
+          ])
+          && isValidId(data.id)
+          && data.code is string && data.code.size() >= 1 && data.code.size() <= 100
+          && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 64
+          && data.counterparty is string && data.counterparty.size() >= 1 && data.counterparty.size() <= 160
+          && data.totalValue is number && data.totalValue >= 0
+          && data.installments is list && data.installments.size() >= 1 && data.installments.size() <= 120
+          && data.version is int && data.version >= 1
+          && hasValidSourceProvenance(data)
+          && (!('department' in data) || (data.department is string && data.department.size() <= 64))
+          && (!('title' in data) || (data.title is string && data.title.size() <= 240))
+          && (!('contractType' in data) || data.contractType in ['recurring', 'project'])
+          && (!('owner' in data) || (data.owner is string && data.owner.size() <= 120))
+          && (!('termLabel' in data) || (data.termLabel is string && data.termLabel.size() <= 100))
+          && (!('folderUrl' in data) || (data.folderUrl is string && data.folderUrl.size() <= 500))
+          && (!('advancePercent' in data) || (data.advancePercent is number && data.advancePercent >= 0 && data.advancePercent <= 100))
+          && (!('paymentTermsRule' in data) || (data.paymentTermsRule is string && data.paymentTermsRule.size() <= 120))
+          && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
+      }
+
+      allow read: if isEffectiveTeamMember();
+      allow create: if isValidId(contractId)
+        && isValidContract(request.resource.data)
+        && request.resource.data.id == contractId
+        && isEffectiveTeamMember()
+        && (('syncStatus' in request.resource.data && request.resource.data.syncStatus == 'source_removed')
+          || hasAtomicBusinessKey('contract', contractId, request.resource.data));
+      allow update: if isValidId(contractId)
+        && isValidContract(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.id == contractId
+        && isEffectiveTeamMember()
+        && (isEffectiveAdmin() || request.resource.data.version == resource.data.version + 1)
+        && (('syncStatus' in request.resource.data && request.resource.data.syncStatus == 'source_removed')
+          || hasAtomicBusinessKey('contract', contractId, request.resource.data));
+      allow delete: if isValidId(contractId) && isEffectiveAdmin();
+    }
+
+    match /expenses/{expenseId} {
+      function isValidExpense(data) {
+        return data.keys().hasAll(['id', 'code', 'entityId', 'sourceRole', 'vendor', 'plannedAmount', 'status', 'version'])
+          && data.keys().hasOnly([
+            'id', 'knaRowId', 'sourceSpreadsheetId', 'sourceTabName', 'syncVersion',
+            'syncStatus', 'sourceRemovedAt', 'sourceRemovedBatchId',
+            'code', 'entityId', 'sourceRole', 'department',
+            'vendor', 'category', 'description', 'incurredDate', 'planType',
+            'recurrenceType', 'recurrenceCycle', 'recurringGroupCode',
+            'costBehavior', 'calculationBasis', 'unplannedReason', 'dueDate',
+            'plannedAmount', 'incurredAmount', 'confirmedUnpaid', 'actualPaidAmount',
+            'latestPaymentDate', 'status', 'version', 'updatedAt'
+          ])
+          && isValidId(data.id)
+          && data.code is string && data.code.size() >= 1 && data.code.size() <= 100
+          && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 64
+          && data.sourceRole in ['department', 'shared_fund', 'legal', 'finance', 'accounting']
+          && data.vendor is string && data.vendor.size() >= 1 && data.vendor.size() <= 160
+          && data.plannedAmount is number && data.plannedAmount >= 0
+          && (!('incurredAmount' in data) || (data.incurredAmount is number && data.incurredAmount >= 0))
+          && (!('actualPaidAmount' in data) || (data.actualPaidAmount is number && data.actualPaidAmount >= 0))
+          && (!('confirmedUnpaid' in data) || data.confirmedUnpaid is bool)
+          && data.status in ['draft', 'pending', 'approved', 'paid', 'rejected']
+          && data.version is int && data.version >= 1
+          && hasValidSourceProvenance(data)
+          && (!('department' in data) || (data.department is string && data.department.size() <= 64))
+          && (!('category' in data) || (data.category is string && data.category.size() <= 100))
+          && (!('description' in data) || (data.description is string && data.description.size() <= 240))
+          && (!('incurredDate' in data) || (data.incurredDate is string && data.incurredDate.size() <= 10))
+          && (!('planType' in data) || data.planType in ['planned', 'unplanned'])
+          && (!('recurrenceType' in data) || data.recurrenceType in ['recurring', 'one_off'])
+          && (!('recurrenceCycle' in data) || (data.recurrenceCycle is string && data.recurrenceCycle.size() <= 80))
+          && (!('recurringGroupCode' in data) || (data.recurringGroupCode is string && data.recurringGroupCode.size() <= 100))
+          && (!('costBehavior' in data) || data.costBehavior in ['fixed', 'variable'])
+          && (!('calculationBasis' in data) || (data.calculationBasis is string && data.calculationBasis.size() <= 240))
+          && (!('unplannedReason' in data) || (data.unplannedReason is string && data.unplannedReason.size() <= 240))
+          && (!('dueDate' in data) || (data.dueDate is string && data.dueDate.size() <= 10))
+          && (!('latestPaymentDate' in data) || (data.latestPaymentDate is string && data.latestPaymentDate.size() <= 10))
+          && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
+      }
+
+      allow read: if isEffectiveTeamMember();
+      allow create: if isValidId(expenseId)
+        && isValidExpense(request.resource.data)
+        && request.resource.data.id == expenseId
+        && isEffectiveTeamMember()
+        && (('syncStatus' in request.resource.data && request.resource.data.syncStatus == 'source_removed')
+          || hasAtomicBusinessKey('expense', expenseId, request.resource.data));
+      allow update: if isValidId(expenseId)
+        && isValidExpense(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.id == expenseId
+        && isEffectiveTeamMember()
+        && (isEffectiveAdmin() || request.resource.data.version == resource.data.version + 1)
+        && (('syncStatus' in request.resource.data && request.resource.data.syncStatus == 'source_removed')
+          || hasAtomicBusinessKey('expense', expenseId, request.resource.data));
+      allow delete: if isValidId(expenseId) && isEffectiveAdmin();
+    }
+
+    match /bank_accounts/{accountId} {
+      function isValidBankAccount(data) {
+        return data.keys().hasAll(['id', 'accountCode', 'entityId', 'bankName', 'openingBalance', 'openingBalanceDate'])
+          && data.keys().hasOnly(['id', 'accountCode', 'entityId', 'bankName', 'accountNumber', 'openingBalance', 'openingBalanceDate'])
+          && isValidId(data.id)
+          && data.accountCode is string && data.accountCode.size() >= 1 && data.accountCode.size() <= 64
+          && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 64
+          && data.bankName is string && data.bankName.size() >= 1 && data.bankName.size() <= 120
+          && data.openingBalance is number
+          && data.openingBalanceDate is string && data.openingBalanceDate.size() == 10
+          && (!('accountNumber' in data) || (data.accountNumber is string && data.accountNumber.size() <= 64));
+      }
+
+      allow read: if isEffectiveTeamMember();
+      allow create, update: if isValidId(accountId)
+        && isValidBankAccount(request.resource.data)
+        && request.resource.data.id == accountId
+        && isEffectiveTeamMember();
+      allow delete: if isValidId(accountId) && isEffectiveAdmin();
+    }
+
+    match /bank_statement_checkpoints/{checkpointId} {
+      function isValidCheckpointId(id) {
+        return id is string && id.size() >= 8 && id.size() <= 160 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      }
+
+      function isValidBankStatementCheckpoint(data) {
+        return data.keys().hasAll([
+            'id', 'accountId', 'accountCode', 'entityId', 'monthKey',
+            'statementDate', 'bankClosingBalance', 'sourceLabel', 'recordedByUid', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'accountId', 'accountCode', 'entityId', 'monthKey',
+            'statementDate', 'bankClosingBalance', 'sourceLabel', 'sourceRef',
+            'recordedByUid', 'recordedByEmail', 'updatedAt'
+          ])
+          && isValidCheckpointId(data.id)
+          && isValidId(data.accountId)
+          && data.accountCode is string && data.accountCode.size() >= 1 && data.accountCode.size() <= 64
+          && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 64
+          && data.monthKey is string && data.monthKey.size() == 7 && data.monthKey.matches('^\\d{4}-\\d{2}$')
+          && data.statementDate is string && data.statementDate.size() == 10 && data.statementDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+          && data.bankClosingBalance is number
+          && data.sourceLabel is string && data.sourceLabel.size() >= 1 && data.sourceLabel.size() <= 180
+          && (!('sourceRef' in data) || (data.sourceRef is string && data.sourceRef.size() <= 120))
+          && isValidId(data.recordedByUid)
+          && (!('recordedByEmail' in data) || (data.recordedByEmail is string && data.recordedByEmail.size() <= 180))
+          && data.updatedAt is string && data.updatedAt.size() <= 40;
+      }
+
+      allow read: if isEffectiveTeamMember();
+      allow create, update: if isValidCheckpointId(checkpointId)
+        && isValidBankStatementCheckpoint(request.resource.data)
+        && request.resource.data.id == checkpointId
+        && request.resource.data.recordedByUid == request.auth.uid
+        && isEffectiveTeamMember();
+      allow delete: if isValidCheckpointId(checkpointId) && isEffectiveAdmin();
+    }
+
+    match /transactions/{transactionId} {
+      function isLockedDate(dateStr) {
+        let wsPath = /databases/$(database)/documents/workspaces/kna-main;
+        return exists(wsPath)
+          && get(wsPath).data.closedThroughDate is string
+          && get(wsPath).data.closedThroughDate.size() == 10
+          && dateStr <= get(wsPath).data.closedThroughDate;
+      }
+
+      function isValidTransaction(data) {
+        return data.keys().hasAll(['id', 'accountId', 'entityId', 'date', 'direction', 'amount', 'description', 'confirmedByAccounting'])
+          && data.keys().hasOnly([
+            'id', 'knaRowId', 'sourceSpreadsheetId', 'sourceTabName', 'syncVersion',
+            'syncStatus', 'sourceRemovedAt', 'sourceRemovedBatchId',
+            'statementCode', 'accountId', 'accountCode', 'entityId',
+            'date', 'direction', 'amount', 'description', 'flowGroup', 'otherFlowCategory',
+            'contractId', 'installmentCode', 'expectedDueDate', 'expenseId',
+            'transferGroupCode', 'adjustmentOfId', 'confirmedByAccounting', 'updatedAt'
+          ])
+          && isValidId(data.id)
+          && isValidId(data.accountId)
+          && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 64
+          && data.date is string && data.date.size() == 10
+          && data.direction in ['inflow', 'outflow']
+          && data.amount is number && data.amount > 0
+          && data.description is string && data.description.size() >= 1 && data.description.size() <= 240
+          && data.confirmedByAccounting is bool
+          && hasValidSourceProvenance(data)
+          && (!('statementCode' in data) || (data.statementCode is string && data.statementCode.size() <= 100))
+          && (!('accountCode' in data) || (data.accountCode is string && data.accountCode.size() <= 64))
+          && (!('flowGroup' in data) || data.flowGroup in ['operating', 'other_finance', 'internal_transfer'])
+          && (!('otherFlowCategory' in data) || (data.otherFlowCategory is string && data.otherFlowCategory.size() <= 120))
+          && (!('contractId' in data) || (data.contractId is string && data.contractId.size() <= 128))
+          && (!('installmentCode' in data) || (data.installmentCode is string && data.installmentCode.size() <= 64))
+          && (!('expectedDueDate' in data) || (data.expectedDueDate is string && data.expectedDueDate.size() <= 10))
+          && (!('expenseId' in data) || (data.expenseId is string && data.expenseId.size() <= 128))
+          && (!('transferGroupCode' in data) || (data.transferGroupCode is string && data.transferGroupCode.size() <= 64))
+          && (!('adjustmentOfId' in data) || (data.adjustmentOfId is string && data.adjustmentOfId.size() <= 128))
+          && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
+      }
+
+      allow read: if isEffectiveTeamMember();
+      allow create: if isValidId(transactionId)
+        && isValidTransaction(request.resource.data)
+        && request.resource.data.id == transactionId
+        && isEffectiveTeamMember()
+        && !isLockedDate(request.resource.data.date);
+      allow update: if isValidId(transactionId)
+        && isValidTransaction(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.id == transactionId
+        && isEffectiveTeamMember()
+        && (
+          isEffectiveAdmin() ||
+          (!isLockedDate(resource.data.date) && !isLockedDate(request.resource.data.date))
+        );
+      allow delete: if isValidId(transactionId) && isEffectiveAdmin() && !isLockedDate(resource.data.date);
+    }
+
+    match /receipt_allocations/{allocationId} {
+      function isValidReceiptAllocation(data) {
+        return data.keys().hasAll(['id', 'entityId', 'contractCode', 'allocatedAmount'])
+          && data.keys().hasOnly([
+            'id', 'knaRowId', 'sourceSpreadsheetId', 'sourceTabName', 'syncVersion',
+            'syncStatus', 'sourceRemovedAt', 'sourceRemovedBatchId',
+            'entityId', 'linkedTransactionId', 'statementCode', 'contractId',
+            'contractCode', 'installmentCode', 'allocatedAmount', 'receiptDate',
+            'expectedDueDate', 'description', 'updatedAt'
+          ])
+          && isValidId(data.id)
+          && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 64
+          && data.contractCode is string && data.contractCode.size() <= 100
+          && data.allocatedAmount is number && data.allocatedAmount > 0
+          && hasValidSourceProvenance(data)
+          && (!('linkedTransactionId' in data) || (data.linkedTransactionId is string && data.linkedTransactionId.size() <= 120))
+          && (!('statementCode' in data) || (data.statementCode is string && data.statementCode.size() <= 100))
+          && (!('contractId' in data) || (data.contractId is string && data.contractId.size() <= 128))
+          && (!('installmentCode' in data) || (data.installmentCode is string && data.installmentCode.size() <= 64))
+          && (!('receiptDate' in data) || (data.receiptDate is string && data.receiptDate.size() <= 10))
+          && (!('expectedDueDate' in data) || (data.expectedDueDate is string && data.expectedDueDate.size() <= 10))
+          && (!('description' in data) || (data.description is string && data.description.size() <= 240))
+          && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
+      }
+
+      allow read: if isEffectiveTeamMember();
+      allow create, update: if isValidId(allocationId)
+        && isValidReceiptAllocation(request.resource.data)
+        && request.resource.data.id == allocationId
+        && isEffectiveTeamMember();
+      allow delete: if isValidId(allocationId) && isEffectiveAdmin();
+    }
+
+    match /investments/{investmentId} {
+      function isValidInvestment(data) {
+        return data.keys().hasAll([
+            'id', 'code', 'entityId', 'assetClass', 'name', 'institution',
+            'principalAmount', 'currentValue', 'expectedYieldPct', 'realizedIncome',
+            'startDate', 'status'
+          ])
+          && data.keys().hasOnly([
+            'id', 'knaRowId', 'sourceSpreadsheetId', 'sourceTabName', 'syncVersion',
+            'syncStatus', 'sourceRemovedAt', 'sourceRemovedBatchId',
+            'code', 'entityId', 'assetClass', 'name', 'institution',
+            'principalAmount', 'currentValue', 'expectedYieldPct', 'realizedIncome',
+            'startDate', 'maturityDate', 'status', 'note', 'updatedAt'
+          ])
+          && isValidId(data.id)
+          && data.code is string && data.code.size() >= 1 && data.code.size() <= 80
+          && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 64
+          && data.assetClass in ['term_deposit', 'bond', 'equity_fund', 'capital_project']
+          && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+          && data.institution is string && data.institution.size() >= 1 && data.institution.size() <= 160
+          && data.principalAmount is number && data.principalAmount >= 0
+          && data.currentValue is number && data.currentValue >= 0
+          && data.expectedYieldPct is number && data.expectedYieldPct >= -100 && data.expectedYieldPct <= 500
+          && data.realizedIncome is number
+          && data.startDate is string && data.startDate.size() <= 10
+          && (!('maturityDate' in data) || (data.maturityDate is string && data.maturityDate.size() <= 10))
+          && data.status in ['active', 'matured', 'pending']
+          && hasValidSourceProvenance(data)
+          && (!('note' in data) || (data.note is string && data.note.size() <= 400))
+          && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
+      }
+
+      allow read: if isEffectiveTeamMember();
+      allow create, update: if isValidId(investmentId)
+        && isValidInvestment(request.resource.data)
+        && request.resource.data.id == investmentId
+        && isEffectiveTeamMember();
+      allow delete: if isValidId(investmentId) && isEffectiveAdmin();
+    }
+
+    match /feedback_items/{feedbackId} {
+      function isValidFeedbackItem(data) {
+        return data.keys().hasAll([
+            'id', 'category', 'title', 'details', 'status',
+            'submittedByUid', 'submittedByName', 'submittedByEmail', 'createdAt', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'category', 'title', 'referenceCode', 'entityId', 'details', 'status',
+            'submittedByUid', 'submittedByName', 'submittedByEmail', 'adminNote', 'createdAt', 'updatedAt'
+          ])
+          && isValidId(data.id)
+          && data.category in ['sheet_error', 'metric_request', 'ux_suggestion']
+          && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+          && data.details is string && data.details.size() >= 1 && data.details.size() <= 1200
+          && data.status in ['open', 'in_progress', 'resolved']
+          && isValidId(data.submittedByUid)
+          && data.submittedByName is string && data.submittedByName.size() >= 1 && data.submittedByName.size() <= 120
+          && data.submittedByEmail is string && data.submittedByEmail.size() >= 3 && data.submittedByEmail.size() <= 180
+          && (!('referenceCode' in data) || (data.referenceCode is string && data.referenceCode.size() <= 100))
+          && (!('entityId' in data) || (data.entityId is string && data.entityId.size() <= 64))
+          && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 600))
+          && data.createdAt is string && data.createdAt.size() <= 40
+          && data.updatedAt is string && data.updatedAt.size() <= 40;
+      }
+
+      allow read: if isEffectiveTeamMember() || (hasEffectiveAccess() && resource.data.submittedByUid == request.auth.uid);
+      allow create: if isValidId(feedbackId)
+        && isValidFeedbackItem(request.resource.data)
+        && request.resource.data.id == feedbackId
+        && hasEffectiveAccess()
+        && request.resource.data.submittedByUid == request.auth.uid
+        && request.resource.data.status == 'open';
+      allow update: if isValidId(feedbackId)
+        && isValidFeedbackItem(request.resource.data)
+        && request.resource.data.id == feedbackId
+        && isEffectiveAdmin()
+        && request.resource.data.submittedByUid == resource.data.submittedByUid;
+      allow delete: if isValidId(feedbackId) && isEffectiveAdmin();
+    }
+
+    match /submissions/{submissionId} {
+      allow read: if isEffectiveAdmin();
+      allow write: if false;
+    }
+
+    match /sync_batches/{batchId} {
+      function isValidSyncBatch(data) {
+        return data.keys().hasAll(['id', 'source', 'status', 'totalRows', 'processedRows', 'createdByUid'])
+          && data.keys().hasOnly([
+            'id', 'source', 'status', 'totalRows', 'processedRows', 'errorCount',
+            'sourceRows', 'validRows', 'allRequiredTabsValid',
+            'trigger', 'basePublishedVersion', 'targetVersion', 'failedStage',
+            'errorDetails', 'startedAt', 'finishedAt', 'actorEmail', 'executionMode',
+            'summary', 'createdByUid', 'createdAt'
+          ])
+          && isValidId(data.id)
+          && data.source in ['accounting', 'shared_fund', 'department', 'finance', 'master_export', 'live_sheet']
+          && data.status in ['preview', 'in_progress', 'completed', 'partial_error', 'failed']
+          && data.totalRows is int && data.totalRows >= 0
+          && data.processedRows is int && data.processedRows >= 0
+          && isValidId(data.createdByUid)
+          && (!('errorCount' in data) || (data.errorCount is int && data.errorCount >= 0))
+          && (!('sourceRows' in data) || (data.sourceRows is int && data.sourceRows >= 0))
+          && (!('validRows' in data) || (data.validRows is int && data.validRows >= 0))
+          && (!('allRequiredTabsValid' in data) || data.allRequiredTabsValid is bool)
+          && (!('trigger' in data) || data.trigger in ['manual', 'client_poll', 'server_scheduler'])
+          && (!('basePublishedVersion' in data) || (data.basePublishedVersion is int && data.basePublishedVersion >= 0))
+          && (!('targetVersion' in data) || (data.targetVersion is int && data.targetVersion >= 0))
+          && (!('failedStage' in data) || data.failedStage in ['lease', 'auth', 'fetch_sheet', 'validate_structure', 'version_conflict', 'write_firestore', 'publish_snapshot', 'unknown'])
+          && (!('errorDetails' in data) || (data.errorDetails is string && data.errorDetails.size() <= 1000))
+          && (!('startedAt' in data) || (data.startedAt is string && data.startedAt.size() <= 40))
+          && (!('finishedAt' in data) || (data.finishedAt is string && data.finishedAt.size() <= 40))
+          && (!('actorEmail' in data) || (data.actorEmail is string && data.actorEmail.size() <= 180))
+          && (!('executionMode' in data) || data.executionMode in ['server_autonomous', 'server_assisted_user_token'])
+          && (!('summary' in data) || (data.summary is string && data.summary.size() <= 500))
+          && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 40));
+      }
+
+      allow read: if isEffectiveTeamMember() || (hasEffectiveAccess() && resource.data.createdByUid == request.auth.uid);
+      allow create: if isValidId(batchId)
+        && isValidSyncBatch(request.resource.data)
+        && request.resource.data.id == batchId
+        && hasEffectiveAccess()
+        && request.resource.data.createdByUid == request.auth.uid;
+      allow update: if isValidId(batchId)
+        && isValidSyncBatch(request.resource.data)
+        && request.resource.data.id == batchId
+        && (
+          isEffectiveAdmin() ||
+          (hasEffectiveAccess()
+            && resource.data.createdByUid == request.auth.uid
+            && request.resource.data.createdByUid == resource.data.createdByUid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'totalRows', 'processedRows', 'errorCount',
+              'sourceRows', 'validRows', 'allRequiredTabsValid',
+              'failedStage', 'errorDetails', 'finishedAt', 'summary'
+            ]))
+        );
+      allow delete: if isValidId(batchId) && isEffectiveAdmin();
+    }
+
+    match /sync_state/{stateId} {
+      function isValidSyncState(data) {
+        return data.keys().hasAll([
+            'id', 'status', 'publishedSyncVersion', 'completenessStatus',
+            'consecutiveFailures', 'pausedDueToAuthError', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'status', 'publishedSyncVersion',
+            'leaseId', 'leaseOwnerUid', 'leaseOwnerEmail', 'leaseAcquiredAt', 'leaseExpiresAt',
+            'inProgressBatchId', 'inProgressTargetVersion',
+            'lastAttemptAt', 'lastAttemptBatchId', 'lastAttemptStatus', 'lastAttemptTrigger',
+            'lastAttemptByEmail', 'lastAttemptSummary', 'lastAttemptFailedStage',
+            'lastSuccessAt', 'lastSuccessBatchId', 'lastSuccessVersion',
+            'completenessStatus', 'consecutiveFailures', 'nextRetryAfterAt',
+            'pausedDueToAuthError', 'updatedAt'
+          ])
+          && isValidId(data.id)
+          && data.status in ['idle', 'running', 'completed', 'partial_error', 'failed']
+          && data.publishedSyncVersion is int && data.publishedSyncVersion >= 0
+          && (!('leaseId' in data) || (data.leaseId is string && data.leaseId.size() <= 128))
+          && (!('leaseOwnerUid' in data) || (data.leaseOwnerUid is string && data.leaseOwnerUid.size() <= 128))
+          && (!('leaseOwnerEmail' in data) || (data.leaseOwnerEmail is string && data.leaseOwnerEmail.size() <= 180))
+          && (!('leaseAcquiredAt' in data) || (data.leaseAcquiredAt is string && data.leaseAcquiredAt.size() <= 40))
+          && (!('leaseExpiresAt' in data) || (data.leaseExpiresAt is string && data.leaseExpiresAt.size() <= 40))
+          && (!('inProgressBatchId' in data) || (data.inProgressBatchId is string && data.inProgressBatchId.size() <= 128))
+          && (!('inProgressTargetVersion' in data) || (data.inProgressTargetVersion is int && data.inProgressTargetVersion >= 0))
+          && (!('lastAttemptAt' in data) || (data.lastAttemptAt is string && data.lastAttemptAt.size() <= 40))
+          && (!('lastAttemptBatchId' in data) || (data.lastAttemptBatchId is string && data.lastAttemptBatchId.size() <= 128))
+          && (!('lastAttemptStatus' in data) || data.lastAttemptStatus in ['completed', 'partial_error', 'failed', 'conflict_skipped'])
+          && (!('lastAttemptTrigger' in data) || data.lastAttemptTrigger in ['manual', 'client_poll', 'server_scheduler'])
+          && (!('lastAttemptByEmail' in data) || (data.lastAttemptByEmail is string && data.lastAttemptByEmail.size() <= 180))
+          && (!('lastAttemptSummary' in data) || (data.lastAttemptSummary is string && data.lastAttemptSummary.size() <= 500))
+          && (!('lastAttemptFailedStage' in data) || data.lastAttemptFailedStage in ['lease', 'auth', 'fetch_sheet', 'validate_structure', 'version_conflict', 'write_firestore', 'publish_snapshot', 'unknown'])
+          && (!('lastSuccessAt' in data) || (data.lastSuccessAt is string && data.lastSuccessAt.size() <= 40))
+          && (!('lastSuccessBatchId' in data) || (data.lastSuccessBatchId is string && data.lastSuccessBatchId.size() <= 128))
+          && (!('lastSuccessVersion' in data) || (data.lastSuccessVersion is int && data.lastSuccessVersion >= 0))
+          && data.completenessStatus in ['complete', 'incomplete', 'error', 'never_synced']
+          && data.consecutiveFailures is int && data.consecutiveFailures >= 0
+          && (!('nextRetryAfterAt' in data) || (data.nextRetryAfterAt is string && data.nextRetryAfterAt.size() <= 40))
+          && data.pausedDueToAuthError is bool
+          && data.updatedAt is string && data.updatedAt.size() <= 40;
+      }
+
+      allow get: if isValidId(stateId) && isEffectiveTeamMember();
+      allow list: if false;
+      allow create: if isValidId(stateId)
+        && isValidSyncState(request.resource.data)
+        && request.resource.data.id == stateId
+        && isEffectiveTeamMember();
+      allow update: if isValidId(stateId)
+        && isValidSyncState(request.resource.data)
+        && request.resource.data.id == stateId
+        && isEffectiveTeamMember()
+        && request.resource.data.publishedSyncVersion >= resource.data.publishedSyncVersion;
+      allow delete: if false;
+    }
+
+    match /report_aggregates/{aggregateId} {
+      function isValidReportAggregate(data) {
+        return data.keys().hasAll([
+            'id', 'syncVersion', 'referenceDateISO', 'computedAt', 'computedBy',
+            'allRequiredTabsValid', 'missingTabKeys', 'invalidStructureTabKeys',
+            'totalSourceRows', 'totalValidRows', 'totalErrorRows',
+            'tabReports', 'consolidated', 'byEntity', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'syncVersion', 'referenceDateISO', 'computedAt', 'computedBy',
+            'sourceSpreadsheetTitle', 'allRequiredTabsValid', 'missingTabKeys',
+            'invalidStructureTabKeys', 'totalSourceRows', 'totalValidRows',
+            'totalErrorRows', 'tabReports', 'validationIssues', 'unpublishedSync',
+            'consolidated', 'byEntity', 'updatedAt'
+          ])
+          && isValidId(data.id)
+          && data.syncVersion is int && data.syncVersion >= 0
+          && data.referenceDateISO is string && data.referenceDateISO.size() == 10
+          && data.computedAt is string && data.computedAt.size() <= 40
+          && data.computedBy in ['backend_api', 'client_fallback', 'demo']
+          && (!('sourceSpreadsheetTitle' in data) || (data.sourceSpreadsheetTitle is string && data.sourceSpreadsheetTitle.size() <= 180))
+          && data.allRequiredTabsValid is bool
+          && data.missingTabKeys is list && data.missingTabKeys.size() <= 5
+          && data.invalidStructureTabKeys is list && data.invalidStructureTabKeys.size() <= 5
+          && data.totalSourceRows is int && data.totalSourceRows >= 0
+          && data.totalValidRows is int && data.totalValidRows >= 0
+          && data.totalErrorRows is int && data.totalErrorRows >= 0
+          && data.tabReports is list && data.tabReports.size() <= 10
+          && (!('validationIssues' in data) || (data.validationIssues is list && data.validationIssues.size() <= 200))
+          && (!('unpublishedSync' in data) || data.unpublishedSync is map)
+          && data.consolidated is map
+          && data.byEntity is map
+          && data.updatedAt is string && data.updatedAt.size() <= 40;
+      }
+
+      allow get: if isValidId(aggregateId) && isEffectiveTeamMember();
+      allow list: if false;
+      allow create: if isValidId(aggregateId)
+        && isValidReportAggregate(request.resource.data)
+        && request.resource.data.id == aggregateId
+        && isEffectiveTeamMember();
+      allow update: if isValidId(aggregateId)
+        && isValidReportAggregate(request.resource.data)
+        && request.resource.data.id == aggregateId
+        && isEffectiveTeamMember()
+        && request.resource.data.syncVersion >= resource.data.syncVersion;
+      allow delete: if isValidId(aggregateId) && isEffectiveAdmin();
+    }
+  }
+}

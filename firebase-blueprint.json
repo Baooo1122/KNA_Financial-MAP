@@ -1,0 +1,516 @@
+{
+  "entities": {
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Cấu hình vùng làm việc tài chính K Capital · KNA Group (workspaces/kna-main), số dư đầu kỳ, mốc khóa kỳ và cấu hình Google Sheet đồng bộ thời gian thực.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "openingBalanceDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "openingBalanceAmount": { "type": "number" },
+        "closedThroughDate": { "type": "string", "maxLength": 10 },
+        "lastSheetsSyncAt": { "type": "string", "maxLength": 40 },
+        "masterTabTitle": { "type": "string", "maxLength": 100 },
+        "masterSheetUrl": { "type": "string", "maxLength": 500 },
+        "liveSheetUrl": { "type": "string", "maxLength": 500 },
+        "autoSyncEnabled": { "type": "boolean" },
+        "autoSyncIntervalSec": { "type": "integer" },
+        "sheetSyncVersion": { "type": "integer" },
+        "sheetTabNames": { "type": "object" },
+        "entities": { "type": "array" },
+        "driveLinks": { "type": "object" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["name", "openingBalanceDate", "openingBalanceAmount", "entities"]
+    },
+    "AllowedEmail": {
+      "title": "AllowedEmail",
+      "description": "Danh sách email Google được Admin cấp quyền đăng nhập và xem/đồng bộ dữ liệu sổ cái KNA.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 180 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "member"] },
+        "active": { "type": "boolean" },
+        "addedBy": { "type": "string", "maxLength": 180 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "email", "displayName", "role", "active", "addedBy"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Hồ sơ phân quyền tài khoản KNA (vai trò, phạm vi pháp nhân/phòng ban, liên kết mã email được cấp phép).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 180 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "finance", "accounting", "department", "shared_fund", "legal"]
+        },
+        "entityScopes": { "type": "array" },
+        "departmentScopes": { "type": "array" },
+        "canExportMaster": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "allowedEmailDocId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["uid", "email", "displayName", "role", "active"]
+    },
+    "UserDashboard": {
+      "title": "UserDashboard",
+      "description": "Cấu hình bố cục kéo thả, độ rộng và ẩn/hiện widget Dashboard cá nhân của từng người dùng.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "activePreset": { "type": "string", "enum": ["executive", "receivables_cost", "capital_treasury", "custom"] },
+        "widgets": { "type": "array" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["uid", "activePreset", "widgets"]
+    },
+    "BusinessKey": {
+      "title": "BusinessKey",
+      "description": "Khóa duy nhất tất định chống trùng mã hợp đồng và khoản chi trong cùng pháp nhân và loại sổ, thực thi đồng bộ qua transaction Firestore Rules.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 200 },
+        "ledgerType": { "type": "string", "enum": ["contract", "expense"] },
+        "entityId": { "type": "string", "maxLength": 64 },
+        "normalizedCode": { "type": "string", "maxLength": 120 },
+        "recordId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "ledgerType", "entityId", "normalizedCode", "recordId"]
+    },
+    "Contract": {
+      "title": "Contract",
+      "description": "Hợp đồng doanh thu chuẩn KNA kèm lịch đợt thu dự kiến, quy tắc công nợ (7LV) và liên kết thư mục Drive.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "knaRowId": { "type": "string", "maxLength": 120 },
+        "sourceSpreadsheetId": { "type": "string", "maxLength": 128 },
+        "sourceTabName": { "type": "string", "maxLength": 120 },
+        "syncVersion": { "type": "integer" },
+        "syncStatus": { "type": "string", "enum": ["active", "source_removed"] },
+        "sourceRemovedAt": { "type": "string", "maxLength": 40 },
+        "sourceRemovedBatchId": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "maxLength": 100 },
+        "entityId": { "type": "string", "maxLength": 64 },
+        "department": { "type": "string", "maxLength": 64 },
+        "counterparty": { "type": "string", "maxLength": 160 },
+        "title": { "type": "string", "maxLength": 240 },
+        "contractType": { "type": "string", "enum": ["recurring", "project"] },
+        "owner": { "type": "string", "maxLength": 120 },
+        "termLabel": { "type": "string", "maxLength": 100 },
+        "folderUrl": { "type": "string", "maxLength": 500 },
+        "advancePercent": { "type": "number" },
+        "paymentTermsRule": { "type": "string", "maxLength": 120 },
+        "totalValue": { "type": "number" },
+        "installments": { "type": "array" },
+        "version": { "type": "integer" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "code", "entityId", "counterparty", "totalValue", "installments", "version"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Khoản chi dự kiến và phát sinh theo đầy đủ cột KNA (kế hoạch/ngoài kế hoạch, định kỳ/một lần, cố định/biến đổi).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "knaRowId": { "type": "string", "maxLength": 120 },
+        "sourceSpreadsheetId": { "type": "string", "maxLength": 128 },
+        "sourceTabName": { "type": "string", "maxLength": 120 },
+        "syncVersion": { "type": "integer" },
+        "syncStatus": { "type": "string", "enum": ["active", "source_removed"] },
+        "sourceRemovedAt": { "type": "string", "maxLength": 40 },
+        "sourceRemovedBatchId": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "maxLength": 100 },
+        "entityId": { "type": "string", "maxLength": 64 },
+        "sourceRole": { "type": "string", "enum": ["department", "shared_fund", "legal", "finance", "accounting"] },
+        "department": { "type": "string", "maxLength": 64 },
+        "vendor": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 240 },
+        "incurredDate": { "type": "string", "maxLength": 10 },
+        "planType": { "type": "string", "enum": ["planned", "unplanned"] },
+        "recurrenceType": { "type": "string", "enum": ["recurring", "one_off"] },
+        "recurrenceCycle": { "type": "string", "maxLength": 80 },
+        "recurringGroupCode": { "type": "string", "maxLength": 100 },
+        "costBehavior": { "type": "string", "enum": ["fixed", "variable"] },
+        "calculationBasis": { "type": "string", "maxLength": 240 },
+        "unplannedReason": { "type": "string", "maxLength": 240 },
+        "dueDate": { "type": "string", "maxLength": 10 },
+        "plannedAmount": { "type": "number" },
+        "incurredAmount": { "type": "number" },
+        "confirmedUnpaid": { "type": "boolean" },
+        "actualPaidAmount": { "type": "number" },
+        "latestPaymentDate": { "type": "string", "maxLength": 10 },
+        "status": { "type": "string", "enum": ["draft", "pending", "approved", "paid", "rejected"] },
+        "version": { "type": "integer" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "code", "entityId", "sourceRole", "vendor", "plannedAmount", "status", "version"]
+    },
+    "BankAccount": {
+      "title": "BankAccount",
+      "description": "Tài khoản ngân hàng/quỹ định danh theo (Mã tài khoản, Pháp nhân) cùng ngày số dư đầu kỳ.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "accountCode": { "type": "string", "maxLength": 64 },
+        "entityId": { "type": "string", "maxLength": 64 },
+        "bankName": { "type": "string", "maxLength": 120 },
+        "accountNumber": { "type": "string", "maxLength": 64 },
+        "openingBalance": { "type": "number" },
+        "openingBalanceDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 }
+      },
+      "required": ["id", "accountCode", "entityId", "bankName", "openingBalance", "openingBalanceDate"]
+    },
+    "BankStatementCheckpoint": {
+      "title": "BankStatementCheckpoint",
+      "description": "Mốc số dư cuối kỳ từ nguồn sao kê ngân hàng cho từng tài khoản và từng tháng nhằm đối chiếu độc lập (Số dư đầu + Thu - Chi = Số dư cuối sao kê).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 160 },
+        "accountId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "accountCode": { "type": "string", "maxLength": 64 },
+        "entityId": { "type": "string", "maxLength": 64 },
+        "monthKey": { "type": "string", "pattern": "^\\d{4}-\\d{2}$", "maxLength": 7 },
+        "statementDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "bankClosingBalance": { "type": "number" },
+        "sourceLabel": { "type": "string", "maxLength": 180 },
+        "sourceRef": { "type": "string", "maxLength": 120 },
+        "recordedByUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "recordedByEmail": { "type": "string", "maxLength": 180 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "id",
+        "accountId",
+        "accountCode",
+        "entityId",
+        "monthKey",
+        "statementDate",
+        "bankClosingBalance",
+        "sourceLabel",
+        "recordedByUid",
+        "updatedAt"
+      ]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Chứng từ thực thu, thực chi, dòng tiền khác/tài chính, chuyển nội bộ và bút toán điều chỉnh kỳ khóa sổ.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "knaRowId": { "type": "string", "maxLength": 120 },
+        "sourceSpreadsheetId": { "type": "string", "maxLength": 128 },
+        "sourceTabName": { "type": "string", "maxLength": 120 },
+        "syncVersion": { "type": "integer" },
+        "syncStatus": { "type": "string", "enum": ["active", "source_removed"] },
+        "sourceRemovedAt": { "type": "string", "maxLength": 40 },
+        "sourceRemovedBatchId": { "type": "string", "maxLength": 128 },
+        "statementCode": { "type": "string", "maxLength": 100 },
+        "accountId": { "type": "string", "maxLength": 128 },
+        "accountCode": { "type": "string", "maxLength": 64 },
+        "entityId": { "type": "string", "maxLength": 64 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "direction": { "type": "string", "enum": ["inflow", "outflow"] },
+        "amount": { "type": "number" },
+        "description": { "type": "string", "maxLength": 240 },
+        "flowGroup": { "type": "string", "enum": ["operating", "other_finance", "internal_transfer"] },
+        "otherFlowCategory": { "type": "string", "maxLength": 120 },
+        "contractId": { "type": "string", "maxLength": 128 },
+        "installmentCode": { "type": "string", "maxLength": 64 },
+        "expectedDueDate": { "type": "string", "maxLength": 10 },
+        "expenseId": { "type": "string", "maxLength": 128 },
+        "transferGroupCode": { "type": "string", "maxLength": 64 },
+        "adjustmentOfId": { "type": "string", "maxLength": 128 },
+        "confirmedByAccounting": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "accountId", "entityId", "date", "direction", "amount", "description", "confirmedByAccounting"]
+    },
+    "ReceiptAllocation": {
+      "title": "ReceiptAllocation",
+      "description": "Thông tin phân bổ từ tab Tiền thực nhận liên kết giao dịch tiền thực (Giao dịch thu chi) vào hợp đồng và đợt thu theo quan hệ N-N.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "knaRowId": { "type": "string", "maxLength": 120 },
+        "sourceSpreadsheetId": { "type": "string", "maxLength": 128 },
+        "sourceTabName": { "type": "string", "maxLength": 120 },
+        "syncVersion": { "type": "integer" },
+        "syncStatus": { "type": "string", "enum": ["active", "source_removed"] },
+        "sourceRemovedAt": { "type": "string", "maxLength": 40 },
+        "sourceRemovedBatchId": { "type": "string", "maxLength": 128 },
+        "entityId": { "type": "string", "maxLength": 64 },
+        "linkedTransactionId": { "type": "string", "maxLength": 120 },
+        "statementCode": { "type": "string", "maxLength": 100 },
+        "contractId": { "type": "string", "maxLength": 128 },
+        "contractCode": { "type": "string", "maxLength": 100 },
+        "installmentCode": { "type": "string", "maxLength": 64 },
+        "allocatedAmount": { "type": "number" },
+        "receiptDate": { "type": "string", "maxLength": 10 },
+        "expectedDueDate": { "type": "string", "maxLength": 10 },
+        "description": { "type": "string", "maxLength": 240 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "entityId", "contractCode", "allocatedAmount"]
+    },
+    "Investment": {
+      "title": "Investment",
+      "description": "Danh mục đầu tư tài chính, tiền gửi kỳ hạn, trái phiếu, quỹ và góp vốn dự án K Capital.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "knaRowId": { "type": "string", "maxLength": 120 },
+        "sourceSpreadsheetId": { "type": "string", "maxLength": 128 },
+        "sourceTabName": { "type": "string", "maxLength": 120 },
+        "syncVersion": { "type": "integer" },
+        "syncStatus": { "type": "string", "enum": ["active", "source_removed"] },
+        "sourceRemovedAt": { "type": "string", "maxLength": 40 },
+        "sourceRemovedBatchId": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "maxLength": 80 },
+        "entityId": { "type": "string", "maxLength": 64 },
+        "assetClass": { "type": "string", "enum": ["term_deposit", "bond", "equity_fund", "capital_project"] },
+        "name": { "type": "string", "maxLength": 200 },
+        "institution": { "type": "string", "maxLength": 160 },
+        "principalAmount": { "type": "number" },
+        "currentValue": { "type": "number" },
+        "expectedYieldPct": { "type": "number" },
+        "realizedIncome": { "type": "number" },
+        "startDate": { "type": "string", "maxLength": 10 },
+        "maturityDate": { "type": "string", "maxLength": 10 },
+        "status": { "type": "string", "enum": ["active", "matured", "pending"] },
+        "note": { "type": "string", "maxLength": 400 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "code", "entityId", "assetClass", "name", "institution", "principalAmount", "currentValue", "expectedYieldPct", "realizedIncome", "startDate", "status"]
+    },
+    "FeedbackItem": {
+      "title": "FeedbackItem",
+      "description": "Phản hồi của các cộng sự khi phát hiện lệch số liệu Google Sheet hoặc đề xuất cải thiện biểu đồ.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "category": { "type": "string", "enum": ["sheet_error", "metric_request", "ux_suggestion"] },
+        "title": { "type": "string", "maxLength": 180 },
+        "referenceCode": { "type": "string", "maxLength": 100 },
+        "entityId": { "type": "string", "maxLength": 64 },
+        "details": { "type": "string", "maxLength": 1200 },
+        "status": { "type": "string", "enum": ["open", "in_progress", "resolved"] },
+        "submittedByUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "submittedByName": { "type": "string", "maxLength": 120 },
+        "submittedByEmail": { "type": "string", "maxLength": 180 },
+        "adminNote": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "category", "title", "details", "status", "submittedByUid", "submittedByName", "submittedByEmail", "createdAt", "updatedAt"]
+    },
+    "Submission": {
+      "title": "Submission",
+      "description": "Hồ sơ lịch sử cũ (lưu tương thích ngược).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 180 },
+        "sourceMethod": { "type": "string", "enum": ["manual", "ai", "sheets"] },
+        "submittedByUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "submittedByName": { "type": "string", "maxLength": 120 },
+        "submitterRole": { "type": "string", "enum": ["admin", "finance", "accounting", "department", "shared_fund", "legal"] },
+        "department": { "type": "string", "maxLength": 64 },
+        "entityId": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["draft", "pending", "approved", "rejected"] },
+        "lines": { "type": "array" },
+        "version": { "type": "integer" },
+        "reviewNote": { "type": "string", "maxLength": 300 },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "title", "sourceMethod", "submittedByUid", "submitterRole", "status", "lines", "version"]
+    },
+    "SyncBatch": {
+      "title": "SyncBatch",
+      "description": "Nhật ký lô đồng bộ trực tiếp từ Google Sheets theo thời gian thực.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "source": { "type": "string", "enum": ["accounting", "shared_fund", "department", "finance", "master_export", "live_sheet"] },
+        "status": { "type": "string", "enum": ["preview", "in_progress", "completed", "partial_error", "failed"] },
+        "totalRows": { "type": "integer" },
+        "processedRows": { "type": "integer" },
+        "errorCount": { "type": "integer" },
+        "sourceRows": { "type": "integer" },
+        "validRows": { "type": "integer" },
+        "allRequiredTabsValid": { "type": "boolean" },
+        "trigger": { "type": "string", "enum": ["manual", "client_poll", "server_scheduler"] },
+        "basePublishedVersion": { "type": "integer" },
+        "targetVersion": { "type": "integer" },
+        "failedStage": { "type": "string", "enum": ["lease", "auth", "fetch_sheet", "validate_structure", "version_conflict", "write_firestore", "publish_snapshot", "unknown"] },
+        "errorDetails": { "type": "string", "maxLength": 1000 },
+        "startedAt": { "type": "string", "maxLength": 40 },
+        "finishedAt": { "type": "string", "maxLength": 40 },
+        "actorEmail": { "type": "string", "maxLength": 180 },
+        "executionMode": { "type": "string", "enum": ["server_autonomous", "server_assisted_user_token"] },
+        "summary": { "type": "string", "maxLength": 500 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "source", "status", "totalRows", "processedRows", "createdByUid"]
+    },
+    "SyncState": {
+      "title": "SyncState",
+      "description": "Trạng thái điều phối đồng bộ tập trung, khóa lease chống chạy trùng, phiên bản đã công bố và chu kỳ backoff.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["idle", "running", "completed", "partial_error", "failed"] },
+        "publishedSyncVersion": { "type": "integer" },
+        "leaseId": { "type": "string", "maxLength": 128 },
+        "leaseOwnerUid": { "type": "string", "maxLength": 128 },
+        "leaseOwnerEmail": { "type": "string", "maxLength": 180 },
+        "leaseAcquiredAt": { "type": "string", "maxLength": 40 },
+        "leaseExpiresAt": { "type": "string", "maxLength": 40 },
+        "inProgressBatchId": { "type": "string", "maxLength": 128 },
+        "inProgressTargetVersion": { "type": "integer" },
+        "lastAttemptAt": { "type": "string", "maxLength": 40 },
+        "lastAttemptBatchId": { "type": "string", "maxLength": 128 },
+        "lastAttemptStatus": { "type": "string", "enum": ["completed", "partial_error", "failed", "conflict_skipped"] },
+        "lastAttemptTrigger": { "type": "string", "enum": ["manual", "client_poll", "server_scheduler"] },
+        "lastAttemptByEmail": { "type": "string", "maxLength": 180 },
+        "lastAttemptSummary": { "type": "string", "maxLength": 500 },
+        "lastAttemptFailedStage": { "type": "string", "enum": ["lease", "auth", "fetch_sheet", "validate_structure", "version_conflict", "write_firestore", "publish_snapshot", "unknown"] },
+        "lastSuccessAt": { "type": "string", "maxLength": 40 },
+        "lastSuccessBatchId": { "type": "string", "maxLength": 128 },
+        "lastSuccessVersion": { "type": "integer" },
+        "completenessStatus": { "type": "string", "enum": ["complete", "incomplete", "error", "never_synced"] },
+        "consecutiveFailures": { "type": "integer" },
+        "nextRetryAfterAt": { "type": "string", "maxLength": 40 },
+        "pausedDueToAuthError": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "status", "publishedSyncVersion", "completenessStatus", "consecutiveFailures", "pausedDueToAuthError", "updatedAt"]
+    },
+    "ReportAggregate": {
+      "title": "ReportAggregate",
+      "description": "Bản chụp tổng hợp KPI tài chính toàn công ty & theo pháp nhân cùng báo cáo chất lượng đọc nguồn 5 tab bắt buộc.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "syncVersion": { "type": "integer" },
+        "referenceDateISO": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "computedAt": { "type": "string", "maxLength": 40 },
+        "computedBy": { "type": "string", "enum": ["backend_api", "client_fallback", "demo"] },
+        "sourceSpreadsheetTitle": { "type": "string", "maxLength": 180 },
+        "allRequiredTabsValid": { "type": "boolean" },
+        "missingTabKeys": { "type": "array" },
+        "invalidStructureTabKeys": { "type": "array" },
+        "totalSourceRows": { "type": "integer" },
+        "totalValidRows": { "type": "integer" },
+        "totalErrorRows": { "type": "integer" },
+        "tabReports": { "type": "array" },
+        "validationIssues": { "type": "array" },
+        "unpublishedSync": { "type": "object" },
+        "consolidated": { "type": "object" },
+        "byEntity": { "type": "object" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "id",
+        "syncVersion",
+        "referenceDateISO",
+        "computedAt",
+        "computedBy",
+        "allRequiredTabsValid",
+        "missingTabKeys",
+        "invalidStructureTabKeys",
+        "totalSourceRows",
+        "totalValidRows",
+        "totalErrorRows",
+        "tabReports",
+        "consolidated",
+        "byEntity",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Cấu hình chung của workspace (kna-main) và link Google Sheet đồng bộ trực tiếp."
+    },
+    "/allowed_emails/{emailDocId}": {
+      "schema": { "$ref": "#/entities/AllowedEmail" },
+      "description": "Danh sách email Google được Admin cấp phép truy cập."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Hồ sơ tài khoản đã xác thực theo danh sách cấp phép."
+    },
+    "/user_dashboards/{userId}": {
+      "schema": { "$ref": "#/entities/UserDashboard" },
+      "description": "Bố cục widget Dashboard cá nhân hóa theo từng người dùng."
+    },
+    "/business_keys/{keyId}": {
+      "schema": { "$ref": "#/entities/BusinessKey" },
+      "description": "Khóa duy nhất chống trùng mã hợp đồng và khoản chi theo pháp nhân."
+    },
+    "/contracts/{contractId}": {
+      "schema": { "$ref": "#/entities/Contract" },
+      "description": "Sổ hợp đồng và lịch đợt thu đồng bộ trực tiếp từ Google Sheet."
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Sổ khoản chi dự kiến và phát sinh đồng bộ từ Google Sheet."
+    },
+    "/bank_accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/BankAccount" },
+      "description": "Danh mục tài khoản ngân hàng và quỹ theo pháp nhân."
+    },
+    "/bank_statement_checkpoints/{checkpointId}": {
+      "schema": { "$ref": "#/entities/BankStatementCheckpoint" },
+      "description": "Số dư cuối kỳ từ sao kê ngân hàng theo từng tài khoản và tháng để đối chiếu độc lập."
+    },
+    "/transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Sổ tiền thực duy nhất (thực thu, thực chi, dòng tiền khác/tài chính và chuyển nội bộ)."
+    },
+    "/receipt_allocations/{allocationId}": {
+      "schema": { "$ref": "#/entities/ReceiptAllocation" },
+      "description": "Bảng phân bổ tiền thực nhận vào hợp đồng và đợt thu (N-N), không cộng lại vào tiền thực."
+    },
+    "/investments/{investmentId}": {
+      "schema": { "$ref": "#/entities/Investment" },
+      "description": "Danh mục đầu tư tài chính K Capital."
+    },
+    "/feedback_items/{feedbackId}": {
+      "schema": { "$ref": "#/entities/FeedbackItem" },
+      "description": "Danh sách phản hồi sai lệch số liệu và góp ý của cộng sự."
+    },
+    "/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/Submission" },
+      "description": "Lịch sử hồ sơ đề xuất cũ (tương thích ngược)."
+    },
+    "/sync_batches/{batchId}": {
+      "schema": { "$ref": "#/entities/SyncBatch" },
+      "description": "Nhật ký đồng bộ Google Sheets thời gian thực (bao gồm cả lô thất bại giữa chừng)."
+    },
+    "/sync_state/{stateId}": {
+      "schema": { "$ref": "#/entities/SyncState" },
+      "description": "Trạng thái điều phối đồng bộ, khóa lease chống chạy trùng và phiên bản công bố (sync_state/live_sheet)."
+    },
+    "/report_aggregates/{aggregateId}": {
+      "schema": { "$ref": "#/entities/ReportAggregate" },
+      "description": "Bản chụp tổng hợp KPI tài chính và báo cáo độ đầy đủ 5 tab bắt buộc (report_aggregates/kna-main)."
+    }
+  }
+}
