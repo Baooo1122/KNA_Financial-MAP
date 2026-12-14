@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Calendar,
   CheckCircle2,
   Clock,
   Database,
   ExternalLink,
   History,
+  Lock,
+  LockOpen,
   Plus,
   RefreshCw,
   Save,
@@ -16,13 +19,18 @@ import {
 import { useFinance } from '../context/FinanceContext.tsx';
 import { BOOTSTRAP_ADMIN_EMAIL, KNA_DEFAULT_DRIVE_FOLDER } from '../domain/demoData.ts';
 import {
+  addMonthsISO,
+  buildGoogleSheetTabUrl,
+  DATA_EDIT_GOVERNANCE_RULES,
   formatDateVN,
   formatVND,
   parseAndValidateCalendarDate,
   parseGoogleSheetUrl,
 } from '../domain/engine.ts';
 import type {
+  AuditLogAction,
   PaginatedLedgerCollection,
+  RecurringDateConvention,
   RequiredSheetTabKey,
   SyncBatchRecord,
   SyncFailureStage,
@@ -61,12 +69,27 @@ function formatDateTimeVN(iso: string | null | undefined): string {
   return d.toLocaleString('vi-VN');
 }
 
+const AUDIT_ACTION_LABELS: Record<AuditLogAction, { label: string; toneClass: string }> = {
+  lock_period: { label: 'Khóa sổ kỳ', toneClass: 'bg-[#EEF2FA] text-[#142554]' },
+  unlock_period: { label: 'Mở khóa kỳ', toneClass: 'bg-[#FEF2F2] text-[#B91C1C]' },
+  relock_period: { label: 'Khóa lại kỳ', toneClass: 'bg-[#EEFBF9] text-[#176B5C]' },
+  create_adjustment_transaction: { label: 'Bút toán điều chỉnh', toneClass: 'bg-[#FFFBEB] text-[#B45309]' },
+  update_locked_transaction: { label: 'Sửa GD kỳ khóa', toneClass: 'bg-[#FEF2F2] text-[#991B1B]' },
+  sync_preserved_app_enrichment: { label: 'Bảo toàn phần Web (Sync)', toneClass: 'bg-[#FFFBEB] text-[#B45309]' },
+  acknowledge_sync_review: { label: 'Xác nhận rà soát Sync', toneClass: 'bg-[#EEFBF9] text-[#176B5C]' },
+  update_investment_app_policy: { label: 'Chính sách Web Đầu tư', toneClass: 'bg-[#EEF2FA] text-[#142554]' },
+  retire_legacy_manual_investment: { label: 'Gỡ ĐT nội bộ cũ', toneClass: 'bg-[#FEF2F2] text-[#991B1B]' },
+};
+
 export default function AdminView() {
   const {
     mode,
     workspace,
     currentUser,
     allowedEmails,
+    transactions,
+    investments,
+    auditLogs,
     suspectedDuplicates,
     syncBatches,
     syncState,
@@ -84,6 +107,10 @@ export default function AdminView() {
     reloadFullLiveLedgers,
     refreshServerSyncCapabilities,
     saveWorkspaceSettings,
+    updateClosedThroughDateWithAudit,
+    openPeriodUnlockWindow,
+    closePeriodUnlockWindow,
+    acknowledgeSyncReview,
     syncLiveGoogleSheetNow,
     upsertAllowedEmail,
     removeAllowedEmail,
@@ -95,7 +122,26 @@ export default function AdminView() {
   const [autoSyncIntervalSec, setAutoSyncIntervalSec] = useState(
     workspace.autoSyncIntervalSec ?? 30,
   );
+  const [recurringDateConvention, setRecurringDateConvention] = useState<RecurringDateConvention>(
+    workspace.recurringDateConvention ?? 'last_friday_of_month',
+  );
   const [closedThroughDate, setClosedThroughDate] = useState(workspace.closedThroughDate || '');
+  const [closedDateReason, setClosedDateReason] = useState('');
+  const [closedDateError, setClosedDateError] = useState<string | null>(null);
+  const [savingClosedDate, setSavingClosedDate] = useState(false);
+
+  // Mở khóa tạm thời kỳ đã khóa sổ
+  const [unlockFromDate, setUnlockFromDate] = useState(
+    workspace.closedThroughDate ? `${workspace.closedThroughDate.slice(0, 7)}-01` : '2026-11-01',
+  );
+  const [unlockThroughDate, setUnlockThroughDate] = useState(
+    workspace.closedThroughDate || '2026-11-30',
+  );
+  const [unlockDurationMin, setUnlockDurationMin] = useState(30);
+  const [unlockReason, setUnlockReason] = useState('');
+  const [unlockError, setUnlockError] = useState<string | null>(null);
+  const [savingUnlock, setSavingUnlock] = useState(false);
+
   const [tabContracts, setTabContracts] = useState(
     workspace.sheetTabNames?.contracts || 'Danh mục hợp đồng',
   );
@@ -126,12 +172,18 @@ export default function AdminView() {
   const [issueSeverityFilter, setIssueSeverityFilter] = useState<'ALL' | 'error' | 'warning'>('ALL');
   const [batchStatusFilter, setBatchStatusFilter] = useState<'ALL' | SyncBatchRecord['status']>('ALL');
   const [checkingCapabilities, setCheckingCapabilities] = useState(false);
+  const [acknowledgingReviewKey, setAcknowledgingReviewKey] = useState<string | null>(null);
 
   useEffect(() => {
     setLiveSheetUrl(workspace.liveSheetUrl || '');
     setAutoSyncEnabled(workspace.autoSyncEnabled ?? true);
     setAutoSyncIntervalSec(workspace.autoSyncIntervalSec ?? 30);
+    setRecurringDateConvention(workspace.recurringDateConvention ?? 'last_friday_of_month');
     setClosedThroughDate(workspace.closedThroughDate || '');
+    if (workspace.closedThroughDate) {
+      setUnlockFromDate(`${workspace.closedThroughDate.slice(0, 7)}-01`);
+      setUnlockThroughDate(workspace.closedThroughDate);
+    }
     setTabContracts(workspace.sheetTabNames?.contracts || 'Danh mục hợp đồng');
     setTabReceipts(workspace.sheetTabNames?.receipts || 'Tiền thực nhận');
     setTabExpenses(workspace.sheetTabNames?.expenses || 'Chi phí');
@@ -163,16 +215,6 @@ export default function AdminView() {
       return;
     }
 
-    let validClosed = '';
-    if (closedThroughDate.trim()) {
-      const parsed = parseAndValidateCalendarDate(closedThroughDate);
-      if (!parsed) {
-        setConfigError('Ngày khóa sổ không hợp lệ (dùng YYYY-MM-DD hoặc DD/MM/YYYY).');
-        return;
-      }
-      validClosed = parsed;
-    }
-
     setSavingConfig(true);
     try {
       await saveWorkspaceSettings({
@@ -180,7 +222,7 @@ export default function AdminView() {
         liveSheetUrl: liveSheetUrl.trim(),
         autoSyncEnabled,
         autoSyncIntervalSec,
-        closedThroughDate: validClosed,
+        recurringDateConvention,
         sheetTabNames: {
           contracts: tabContracts.trim() || 'Danh mục hợp đồng',
           receipts: tabReceipts.trim() || 'Tiền thực nhận',
@@ -195,6 +237,53 @@ export default function AdminView() {
       setSavingConfig(false);
     }
   };
+
+  const handleApplyClosedDateWithAudit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setClosedDateError(null);
+    let validClosed = '';
+    if (closedThroughDate.trim()) {
+      const parsed = parseAndValidateCalendarDate(closedThroughDate);
+      if (!parsed) {
+        setClosedDateError('Ngày khóa sổ không hợp lệ (dùng YYYY-MM-DD hoặc DD/MM/YYYY).');
+        return;
+      }
+      validClosed = parsed;
+    }
+    setSavingClosedDate(true);
+    try {
+      await updateClosedThroughDateWithAudit(validClosed, closedDateReason);
+      setClosedDateReason('');
+    } catch (err) {
+      setClosedDateError(err instanceof Error ? err.message : 'Không thể cập nhật mốc khóa sổ.');
+    } finally {
+      setSavingClosedDate(false);
+    }
+  };
+
+  const handleOpenUnlockWindow = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setUnlockError(null);
+    setSavingUnlock(true);
+    try {
+      await openPeriodUnlockWindow({
+        fromDate: unlockFromDate.trim(),
+        throughDate: unlockThroughDate.trim(),
+        durationMinutes: unlockDurationMin,
+        reason: unlockReason,
+      });
+      setUnlockReason('');
+    } catch (err) {
+      setUnlockError(err instanceof Error ? err.message : 'Không thể mở khóa tạm thời.');
+    } finally {
+      setSavingUnlock(false);
+    }
+  };
+
+  const activeUnlockWindow =
+    workspace.periodUnlockWindow && Date.now() <= workspace.periodUnlockWindow.expiresAtMs
+      ? workspace.periodUnlockWindow
+      : null;
 
   const handleAddEmail = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -355,17 +444,34 @@ export default function AdminView() {
             </div>
 
             <div>
-              <label htmlFor="closed-date" className="block font-medium text-[#374151] mb-1">
-                Ngày khóa sổ kế toán (YYYY-MM-DD)
+              <label htmlFor="recurring-date-conv" className="block font-medium text-[#374151] mb-1">
+                Quy ước cộng tháng ngày định kỳ
               </label>
-              <input
-                id="closed-date"
-                type="text"
-                value={closedThroughDate}
-                onChange={(e) => setClosedThroughDate(e.target.value)}
-                placeholder="2026-11-30"
-                className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] font-mono focus:outline-none focus:border-[#208D79]"
-              />
+              <select
+                id="recurring-date-conv"
+                value={recurringDateConvention}
+                onChange={(e) =>
+                  setRecurringDateConvention(e.target.value as RecurringDateConvention)
+                }
+                className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] bg-white focus:outline-none focus:border-[#208D79]"
+              >
+                <option value="last_friday_of_month">
+                  Thứ Sáu cuối cùng mỗi tháng (Mặc định KNA)
+                </option>
+                <option value="end_of_month_clamp">
+                  Chốt ngày cuối tháng không tràn ngày
+                </option>
+              </select>
+              <p className="text-[11px] text-[#6B7280] mt-1 font-mono">
+                VD 31/01/2027 +1T →{' '}
+                <strong className="text-[#142554]">
+                  {formatDateVN(addMonthsISO('2027-01-31', 1, recurringDateConvention))}
+                </strong>
+                , +2T →{' '}
+                <strong className="text-[#142554]">
+                  {formatDateVN(addMonthsISO('2027-01-31', 2, recurringDateConvention))}
+                </strong>
+              </p>
             </div>
           </div>
 
@@ -429,10 +535,492 @@ export default function AdminView() {
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[7px] bg-[#142554] hover:bg-[#1C3475] text-white font-medium disabled:opacity-60 cursor-pointer"
             >
               <Save className="w-3.5 h-3.5" />
-              {savingConfig ? 'Đang lưu...' : 'Lưu cấu hình Sheet'}
+              {savingConfig ? 'Đang lưu...' : 'Lưu cấu hình Sheet & Ngày định kỳ'}
             </button>
           </div>
         </form>
+      </section>
+
+      {/* Phần 1.2: Quản trị nguồn sửa dữ liệu (Sheet vs Web), Liên kết thẳng từng tab #gid & Hàng đợi rà soát sau đồng bộ */}
+      {(() => {
+        const sheetBaseUrl = workspace.liveSheetUrl || workspace.masterSheetUrl;
+        const tabQuickLinks: Array<{
+          key: RequiredSheetTabKey;
+          label: string;
+          tabName: string;
+        }> = [
+          { key: 'contracts', label: 'Hợp đồng & Lịch thu', tabName: tabContracts },
+          { key: 'receipts', label: 'Tiền thực nhận (Phân bổ)', tabName: tabReceipts },
+          { key: 'expenses', label: 'Chi phí', tabName: tabExpenses },
+          { key: 'transactions', label: 'Giao dịch thu chi', tabName: tabTransactions },
+          { key: 'investments', label: 'Đầu tư tài chính', tabName: tabInvestments },
+        ];
+
+        const reviewQueue: Array<{
+          key: string;
+          recordType: 'transaction' | 'investment';
+          recordId: string;
+          tabKey: RequiredSheetTabKey;
+          codeLabel: string;
+          entityId: string;
+          summary: string;
+          detectedAt?: string;
+        }> = [
+          ...transactions
+            .filter((t) => Boolean(t.syncReviewRequired))
+            .map((t) => ({
+              key: `transaction:${t.id}`,
+              recordType: 'transaction' as const,
+              recordId: t.id,
+              tabKey: 'transactions' as const,
+              codeLabel: `${t.knaRowId || t.id} · ${formatDateVN(t.date)}`,
+              entityId: t.entityId,
+              summary:
+                t.syncReviewSummary ||
+                'Sổ gốc Google Sheet thay đổi trên giao dịch đã có xác nhận/bổ sung từ Web.',
+              detectedAt: t.syncReviewDetectedAt,
+            })),
+          ...investments
+            .filter((i) => Boolean(i.syncReviewRequired))
+            .map((i) => ({
+              key: `investment:${i.id}`,
+              recordType: 'investment' as const,
+              recordId: i.id,
+              tabKey: 'investments' as const,
+              codeLabel: `${i.code} · ${i.name}`,
+              entityId: i.entityId,
+              summary:
+                i.syncReviewSummary ||
+                'Sổ gốc Google Sheet thay đổi trên vị thế đầu tư đã có chính sách vận hành từ Web.',
+              detectedAt: i.syncReviewDetectedAt,
+            })),
+        ].sort((a, b) => (b.detectedAt || '').localeCompare(a.detectedAt || ''));
+
+        return (
+          <section className="bg-white rounded-xl border border-[#DFE6F7] p-6 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#E5ECF8]">
+              <div>
+                <h2 className="text-sm font-semibold text-[#0F1C3F]">
+                  Thống nhất nguồn sửa dữ liệu (Sheet giữ sổ gốc · Web giữ phần bổ sung)
+                </h2>
+                <p className="text-xs text-[#6B7280] mt-1">
+                  Toàn bộ dữ liệu sổ cái tài chính được nhập và sửa trực tiếp tại đúng tab nguồn trên Google Sheet. Phần bổ sung vận hành trên Web luôn được bảo toàn khi đồng bộ và gắn cờ rà soát nếu phát hiện thay đổi trên sổ gốc.
+                </p>
+              </div>
+              <span
+                className={`text-xs font-semibold ${
+                  reviewQueue.length > 0 ? 'text-[#B45309]' : 'text-[#208D79]'
+                }`}
+              >
+                {reviewQueue.length > 0
+                  ? `${reviewQueue.length} dòng chờ rà soát sau đồng bộ`
+                  : '0 dòng chờ rà soát'}
+              </span>
+            </div>
+
+            {/* Liên kết mở thẳng 5 tab nguồn Google Sheet kèm trạng thái #gid */}
+            <div className="space-y-2">
+              <h3 className="text-xs font-semibold text-[#0F1C3F]">
+                1. Liên kết mở đúng tab nguồn trên Google Sheet (tự động định vị #gid khi đồng bộ)
+              </h3>
+              <div className="overflow-x-auto border border-[#DFE6F7] rounded-lg">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-[#4B5563]">
+                      <th className="px-3.5 py-2 text-left font-medium">Phân hệ</th>
+                      <th className="px-3 py-2 text-left font-medium">Tên tab nguồn</th>
+                      <th className="px-3 py-2 text-left font-medium">Trạng thái định vị #gid</th>
+                      <th className="px-3.5 py-2 text-right font-medium">Mở sửa sổ gốc</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E5ECF8]">
+                    {tabQuickLinks.map((item) => {
+                      const link = buildGoogleSheetTabUrl({
+                        sheetUrl: sheetBaseUrl,
+                        tabKey: item.key,
+                        tabGids: workspace.sheetTabGids,
+                        fallbackUrl: KNA_DEFAULT_DRIVE_FOLDER,
+                      });
+                      return (
+                        <tr key={item.key} className="hover:bg-[#F6F8FC]">
+                          <td className="px-3.5 py-2 font-medium text-[#0F1C3F]">{item.label}</td>
+                          <td className="px-3 py-2 text-[#374151]">{item.tabName}</td>
+                          <td className="px-3 py-2 font-mono text-[11px]">
+                            {link.isExactTab ? (
+                              <span className="text-[#208D79] font-semibold">
+                                Đã khóa #gid={link.gid}
+                              </span>
+                            ) : (
+                              <span className="text-[#6B7280]">
+                                Chờ đồng bộ để tự nhận #gid
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3.5 py-2 text-right">
+                            {link.url ? (
+                              <a
+                                href={link.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 font-medium text-[#208D79] hover:text-[#176B5C]"
+                              >
+                                {link.isExactTab ? 'Mở đúng tab' : 'Mở Sheet'}
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            ) : (
+                              <span className="text-[#9CA3AF]">Chưa dán link Sheet</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Hàng đợi rà soát thay đổi sau đồng bộ (giao dịch + đầu tư) */}
+            <div className="space-y-2">
+              <h3 className="text-xs font-semibold text-[#0F1C3F] flex items-center gap-1.5">
+                <AlertTriangle
+                  className={`w-3.5 h-3.5 ${
+                    reviewQueue.length > 0 ? 'text-[#D97706]' : 'text-[#208D79]'
+                  }`}
+                />
+                2. Hàng đợi rà soát thay đổi trên dòng đã có xác nhận / bổ sung từ Web ({reviewQueue.length})
+              </h3>
+              {reviewQueue.length === 0 ? (
+                <div className="p-3.5 rounded-lg bg-[#EEFBF9] border border-[#208D79]/25 text-xs text-[#0F1C3F] flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-[#208D79] shrink-0" />
+                  <span>
+                    Không có bản ghi nào đang chờ rà soát sau đồng bộ. Mọi xác nhận đối chiếu và chính sách bổ sung trên Web đều đang khớp ổn định.
+                  </span>
+                </div>
+              ) : (
+                <div className="overflow-x-auto border border-[#D97706]/35 rounded-lg">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="bg-[#FFFBEB] border-b border-[#D97706]/25 text-[#92400E]">
+                        <th className="px-3.5 py-2 text-left font-medium">Loại &amp; Bản ghi</th>
+                        <th className="px-3 py-2 text-left font-medium">Phát hiện lúc</th>
+                        <th className="px-3 py-2 text-left font-medium">Nội dung thay đổi từ Google Sheet (đã giữ phần Web)</th>
+                        <th className="px-3.5 py-2 text-right font-medium">Thao tác</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E5ECF8] bg-white">
+                      {reviewQueue.map((item) => {
+                        const tabLink = buildGoogleSheetTabUrl({
+                          sheetUrl: sheetBaseUrl,
+                          tabKey: item.tabKey,
+                          tabGids: workspace.sheetTabGids,
+                          fallbackUrl: KNA_DEFAULT_DRIVE_FOLDER,
+                        });
+                        return (
+                          <tr key={item.key} className="hover:bg-[#FFFBEB]/40 align-top">
+                            <td className="px-3.5 py-2.5">
+                              <p className="font-semibold text-[#0F1C3F]">
+                                {item.recordType === 'transaction' ? 'Giao dịch thu chi' : 'Đầu tư tài chính'}
+                              </p>
+                              <p className="font-mono text-[11px] text-[#4B5563] mt-0.5">
+                                {item.codeLabel} · {item.entityId}
+                              </p>
+                            </td>
+                            <td className="px-3 py-2.5 font-mono text-[11px] text-[#6B7280] whitespace-nowrap">
+                              {formatDateTimeVN(item.detectedAt)}
+                            </td>
+                            <td className="px-3 py-2.5 text-[#111827] max-w-md leading-relaxed">
+                              {item.summary}
+                            </td>
+                            <td className="px-3.5 py-2.5 text-right whitespace-nowrap space-y-1.5">
+                              <div className="flex flex-col items-end gap-1.5">
+                                {tabLink.url && (
+                                  <a
+                                    href={tabLink.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#208D79] hover:text-[#176B5C]"
+                                  >
+                                    Mở tab nguồn
+                                    <ExternalLink className="w-3 h-3" />
+                                  </a>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={acknowledgingReviewKey === item.key}
+                                  onClick={async () => {
+                                    setAcknowledgingReviewKey(item.key);
+                                    try {
+                                      await acknowledgeSyncReview({
+                                        recordType: item.recordType,
+                                        recordId: item.recordId,
+                                      });
+                                    } finally {
+                                      setAcknowledgingReviewKey(null);
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#142554] hover:bg-[#1C3475] text-white text-[11px] font-medium disabled:opacity-50 cursor-pointer"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  {acknowledgingReviewKey === item.key ? 'Đang xử lý...' : 'Xác nhận đã rà soát'}
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* Ma trận phân định quyền ưu tiên dữ liệu (Google Sheet vs Web) */}
+            <div className="space-y-2">
+              <h3 className="text-xs font-semibold text-[#0F1C3F]">
+                3. Quy tắc ưu tiên &amp; chống ghi đè âm thầm khi đồng bộ
+              </h3>
+              <div className="overflow-x-auto border border-[#DFE6F7] rounded-lg">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-[#4B5563]">
+                      <th className="px-3.5 py-2 text-left font-medium">Phân hệ</th>
+                      <th className="px-3 py-2 text-left font-medium">Sổ gốc do Google Sheet quản lý</th>
+                      <th className="px-3 py-2 text-left font-medium">Phần bổ sung do Web giữ lại</th>
+                      <th className="px-3.5 py-2 text-left font-medium">Khi đồng bộ phát hiện Sheet đổi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E5ECF8] text-[#111827]">
+                    {DATA_EDIT_GOVERNANCE_RULES.map((rule) => (
+                      <tr key={rule.id} className="align-top hover:bg-[#F6F8FC]">
+                        <td className="px-3.5 py-2.5 font-semibold text-[#0F1C3F] whitespace-nowrap">
+                          {rule.domainLabel}
+                        </td>
+                        <td className="px-3 py-2.5 text-[#374151]">{rule.sheetOwnedFields}</td>
+                        <td className="px-3 py-2.5 text-[#142554]">{rule.webOwnedFields}</td>
+                        <td className="px-3.5 py-2.5 text-[#4B5563]">{rule.syncConflictPolicy}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        );
+      })()}
+
+      {/* Phần 1.5: Kiểm soát kỳ đã khóa sổ, Mở khóa tạm thời & Nhật ký kiểm toán (Audit Log) */}
+      <section className="bg-white rounded-xl border border-[#DFE6F7] p-6 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#E5ECF8]">
+          <div>
+            <h2 className="text-sm font-semibold text-[#0F1C3F] flex items-center gap-2">
+              <Lock className="w-4 h-4 text-[#142554]" />
+              Kiểm soát khóa sổ kỳ, Mở khóa tạm thời &amp; Nhật ký kiểm toán (Audit Log)
+            </h2>
+            <p className="text-xs text-[#6B7280] mt-1">
+              Mọi thay đổi mốc khóa sổ, mở khóa tạm thời hoặc bút toán điều chỉnh đều bắt buộc lý do rõ ràng (≥ 10 ký tự) và được lưu vào nhật ký kiểm toán bất biến (<span className="font-mono">audit_logs</span>). Không cho phép sửa âm thầm kỳ đã khóa.
+            </p>
+          </div>
+          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#EEF2FA] text-[#142554] text-xs font-mono font-semibold">
+            <Calendar className="w-3.5 h-3.5" />
+            Đang khóa đến: {workspace.closedThroughDate ? formatDateVN(workspace.closedThroughDate) : 'Chưa khóa'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs">
+          {/* Cột trái: Thay đổi mốc khóa sổ (kèm lý do) */}
+          <form
+            onSubmit={handleApplyClosedDateWithAudit}
+            className="p-4 rounded-xl border border-[#DFE6F7] bg-[#F6F8FC]/60 space-y-3"
+          >
+            <h3 className="font-semibold text-[#0F1C3F]">1. Cập nhật mốc ngày khóa sổ kế toán</h3>
+            {closedDateError && (
+              <p className="p-2.5 rounded bg-[#FEF2F2] text-[#DC2626] border border-[#DC2626]/20">
+                {closedDateError}
+              </p>
+            )}
+            <div>
+              <label htmlFor="audit-closed-date" className="block font-medium text-[#374151] mb-1">
+                Ngày khóa sổ mới (YYYY-MM-DD, để trống để gỡ khóa)
+              </label>
+              <input
+                id="audit-closed-date"
+                type="text"
+                value={closedThroughDate}
+                onChange={(e) => setClosedThroughDate(e.target.value)}
+                placeholder="2026-11-30"
+                className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] bg-white font-mono focus:outline-none focus:border-[#208D79]"
+              />
+            </div>
+            <div>
+              <label htmlFor="audit-closed-reason" className="block font-medium text-[#374151] mb-1">
+                Lý do khóa / điều chỉnh mốc khóa sổ (bắt buộc ≥ 10 ký tự) *
+              </label>
+              <textarea
+                id="audit-closed-reason"
+                rows={2}
+                value={closedDateReason}
+                onChange={(e) => setClosedDateReason(e.target.value)}
+                placeholder="VD: Hoàn tất đối chiếu sao kê ngân hàng và chốt báo cáo tháng 12/2026..."
+                className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] bg-white focus:outline-none focus:border-[#208D79]"
+                required
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={savingClosedDate}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[7px] bg-[#142554] hover:bg-[#1C3475] text-white font-medium disabled:opacity-60 cursor-pointer"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              {savingClosedDate ? 'Đang ghi nhận...' : 'Cập nhật mốc khóa sổ & Ghi Audit Log'}
+            </button>
+          </form>
+
+          {/* Cột phải: Mở khóa tạm thời có thời hạn */}
+          <div className="p-4 rounded-xl border border-[#DFE6F7] bg-[#F6F8FC]/60 space-y-3">
+            <h3 className="font-semibold text-[#0F1C3F]">2. Mở khóa tạm thời có thời hạn (cho Admin)</h3>
+            {activeUnlockWindow ? (
+              <div className="p-3.5 rounded-lg bg-[#FEF2F2] border border-[#DC2626]/30 space-y-2">
+                <p className="font-semibold text-[#991B1B] flex items-center gap-1.5">
+                  <LockOpen className="w-4 h-4" />
+                  Đang mở khóa tạm thời: {formatDateVN(activeUnlockWindow.unlockedFromDate)} →{' '}
+                  {formatDateVN(activeUnlockWindow.unlockedThroughDate)}
+                </p>
+                <p className="text-[#7F1D1D]">
+                  Lý do: <strong>{activeUnlockWindow.reason}</strong>
+                </p>
+                <p className="text-[11px] text-[#7F1D1D] font-mono">
+                  Hết hạn tự động lúc: {new Date(activeUnlockWindow.expiresAt).toLocaleString('vi-VN')} · Người mở: {activeUnlockWindow.unlockedByEmail}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => closePeriodUnlockWindow()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[7px] bg-[#DC2626] hover:bg-[#B91C1C] text-white font-medium cursor-pointer"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  Đóng cửa sổ mở khóa &amp; Khóa lại ngay
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleOpenUnlockWindow} className="space-y-3">
+                {unlockError && (
+                  <p className="p-2.5 rounded bg-[#FEF2F2] text-[#DC2626] border border-[#DC2626]/20">
+                    {unlockError}
+                  </p>
+                )}
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block font-medium text-[#374151] mb-1">Từ ngày</label>
+                    <input
+                      type="date"
+                      value={unlockFromDate}
+                      onChange={(e) => setUnlockFromDate(e.target.value)}
+                      className="w-full px-2.5 py-1.5 border border-[#DFE6F7] rounded-[7px] bg-white font-mono"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-[#374151] mb-1">Đến ngày</label>
+                    <input
+                      type="date"
+                      value={unlockThroughDate}
+                      onChange={(e) => setUnlockThroughDate(e.target.value)}
+                      className="w-full px-2.5 py-1.5 border border-[#DFE6F7] rounded-[7px] bg-white font-mono"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-[#374151] mb-1">Thời hạn</label>
+                    <select
+                      value={unlockDurationMin}
+                      onChange={(e) => setUnlockDurationMin(Number(e.target.value))}
+                      className="w-full px-2.5 py-1.5 border border-[#DFE6F7] rounded-[7px] bg-white"
+                    >
+                      <option value={15}>15 phút</option>
+                      <option value={30}>30 phút</option>
+                      <option value={60}>60 phút</option>
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label className="block font-medium text-[#374151] mb-1">
+                    Lý do mở khóa tạm thời (bắt buộc ≥ 10 ký tự) *
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={unlockReason}
+                    onChange={(e) => setUnlockReason(e.target.value)}
+                    placeholder="VD: Rà soát chứng từ đối chiếu sao kê giấy đợt kiểm toán nội bộ tháng 11..."
+                    className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] bg-white focus:outline-none focus:border-[#DC2626]"
+                    required
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingUnlock || !workspace.closedThroughDate}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[7px] bg-[#DC2626] hover:bg-[#B91C1C] text-white font-medium disabled:opacity-50 cursor-pointer"
+                >
+                  <LockOpen className="w-3.5 h-3.5" />
+                  {savingUnlock ? 'Đang mở khóa...' : 'Mở khóa tạm thời (Có Audit Log)'}
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+
+        {/* Bảng Nhật ký kiểm toán bất biến */}
+        <div className="space-y-2">
+          <h3 className="text-xs font-semibold text-[#0F1C3F] flex items-center gap-1.5">
+            <History className="w-3.5 h-3.5 text-[#208D79]" />
+            Nhật ký kiểm toán khóa sổ &amp; điều chỉnh ({auditLogs.length} bản ghi bất biến)
+          </h3>
+          {auditLogs.length === 0 ? (
+            <p className="text-xs text-[#6B7280] py-3">Chưa có bản ghi kiểm toán nào.</p>
+          ) : (
+            <div className="overflow-x-auto border border-[#DFE6F7] rounded-lg">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-[#4B5563]">
+                    <th className="px-3.5 py-2 text-left font-medium">Thời gian</th>
+                    <th className="px-3 py-2 text-left font-medium">Hành động</th>
+                    <th className="px-3 py-2 text-left font-medium">Người thực hiện</th>
+                    <th className="px-3 py-2 text-left font-medium">Lý do bắt buộc</th>
+                    <th className="px-3.5 py-2 text-left font-medium">Thay đổi (Trước → Sau)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E5ECF8]">
+                  {auditLogs.slice(0, 30).map((log) => {
+                    const meta = AUDIT_ACTION_LABELS[log.action] || {
+                      label: log.action,
+                      toneClass: 'bg-[#F1F5F9] text-[#374151]',
+                    };
+                    return (
+                      <tr key={log.id} className="hover:bg-[#F6F8FC]">
+                        <td className="px-3.5 py-2 font-mono text-[11px] text-[#4B5563] whitespace-nowrap">
+                          {formatDateTimeVN(log.createdAt)}
+                        </td>
+                        <td className="px-3 py-2 whitespace-nowrap">
+                          <span className={`px-2 py-0.5 rounded font-semibold text-[11px] ${meta.toneClass}`}>
+                            {meta.label}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2">
+                          <p className="font-medium text-[#0F1C3F]">{log.actorName}</p>
+                          <p className="text-[11px] font-mono text-[#6B7280]">{log.actorEmail}</p>
+                        </td>
+                        <td className="px-3 py-2 text-[#111827] max-w-xs">{log.reason}</td>
+                        <td className="px-3.5 py-2 text-[11px] text-[#4B5563] max-w-sm">
+                          {log.summary && <p className="text-[#0F1C3F] font-medium">{log.summary}</p>}
+                          {log.beforeSnapshot && <p>Trước: {log.beforeSnapshot}</p>}
+                          {log.afterSnapshot && <p className="text-[#176B5C]">Sau: {log.afterSnapshot}</p>}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       </section>
 
       {/* Phần 1A: 4 chỉ số đồng bộ tách biệt & Trạng thái sẵn sàng đầu mối máy chủ */}
@@ -1158,8 +1746,19 @@ export default function AdminView() {
                             </div>
                           </td>
                           <td className="px-3 py-2.5 whitespace-nowrap">
-                            <div className="font-medium text-[#0F1C3F]">
-                              {batch.trigger ? TRIGGER_LABELS[batch.trigger] : 'Đồng bộ chuẩn'}
+                            <div className="font-medium text-[#0F1C3F] flex items-center gap-1.5">
+                              {batch.source === 'demo_sample' ? (
+                                <>
+                                  <span className="text-[10px] font-semibold uppercase tracking-wide text-[#92400E] bg-[#FEF3C7] px-1.5 py-0.5 rounded">
+                                    Dữ liệu mẫu
+                                  </span>
+                                  <span>Khởi tạo bộ dữ liệu mẫu</span>
+                                </>
+                              ) : (
+                                <span>
+                                  {batch.trigger ? TRIGGER_LABELS[batch.trigger] : 'Đồng bộ Sheet chuẩn'}
+                                </span>
+                              )}
                             </div>
                             <div className="text-[11px] font-mono text-[#6B7280]">
                               {batch.actorEmail || batch.createdByUid}
@@ -1512,7 +2111,7 @@ export default function AdminView() {
                 <td className="px-4 py-2.5 font-medium">{tabInvestments}</td>
                 <td className="px-4 py-2.5 font-mono text-[#208D79]">KNA_ROW_ID</td>
                 <td className="px-4 py-2.5 font-mono">KNA-DT-xxxxxxxx</td>
-                <td className="px-4 py-2.5 text-[#4B5563]">Vị thế nhập tay trực tiếp trên app không bị ghi đè hay vô hiệu bởi Sheet.</td>
+                <td className="px-4 py-2.5 text-[#4B5563]">Sổ gốc vị thế (vốn gốc, NAV, lợi suất, ngày) quản lý tập trung tại Google Sheet; trên Web chỉ bổ sung chính sách đáo hạn, thuế/phí % và lịch dòng tiền. Nếu Sheet thay đổi dòng đã bổ sung Web sẽ giữ phần Web, ghi lịch sử và gắn cờ rà soát.</td>
               </tr>
             </tbody>
           </table>

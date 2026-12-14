@@ -5,6 +5,7 @@ import type {
   ExpenseRecord,
   InvestmentRecord,
   ReceiptAllocationRecord,
+  SyncPreservedChangeEvent,
   TransactionRecord,
 } from './types.ts';
 import type { SheetTabSnapshots, TabSnapshotStatus } from '../lib/googleSheetsSync.ts';
@@ -62,6 +63,306 @@ function stripRemovedHistoryFields<
   return copy;
 }
 
+function formatMoneyCompact(val: number): string {
+  return `${Math.round(val).toLocaleString('vi-VN')}đ`;
+}
+
+function isTransactionWebEnriched(prev: TransactionRecord): boolean {
+  return Boolean(prev.confirmedByAccounting || prev.appEnrichedAt || prev.appEnrichmentNote);
+}
+
+function isInvestmentWebEnriched(prev: InvestmentRecord): boolean {
+  return Boolean(
+    prev.appEnrichedAt ||
+      prev.appEnrichmentNote ||
+      prev.maturityAction !== undefined ||
+      prev.estimatedTaxFeePct !== undefined,
+  );
+}
+
+/**
+ * Hợp nhất Giao dịch thu chi theo quy tắc ưu tiên:
+ * - Google Sheet làm chủ sổ gốc (ngày, chiều thu/chi, số tiền, tài khoản, pháp nhân, diễn giải, nhóm dòng tiền, mã chuyển nội bộ, mã sao kê gốc).
+ * - Web làm chủ phần bổ sung (xác nhận đối chiếu kế toán `confirmedByAccounting`, mã sao kê gắn bổ sung khi Sheet trống, ghi chú/dấu vết bổ sung).
+ * - Nếu Sheet thay đổi sổ gốc trên dòng đã có xác nhận/bổ sung từ Web -> giữ nguyên phần Web, gắn cờ `syncReviewRequired = true` và trả về sự kiện lịch sử.
+ */
+function mergeTransactionWithWebPrecedence(params: {
+  incoming: TransactionRecord;
+  prev: TransactionRecord;
+  syncBatchId: string;
+  nowISO: string;
+}): {
+  merged: TransactionRecord;
+  changeEvent: SyncPreservedChangeEvent | null;
+} {
+  const { incoming, prev, syncBatchId, nowISO } = params;
+  const hasWebEnrichment = isTransactionWebEnriched(prev);
+  const preservedFields: string[] = [];
+
+  // Bảo toàn xác nhận đối chiếu từ Web (parser Sheet luôn đặt false)
+  const merged: TransactionRecord = {
+    ...incoming,
+    confirmedByAccounting: prev.confirmedByAccounting,
+  };
+  if (prev.confirmedByAccounting) {
+    preservedFields.push('confirmedByAccounting=true');
+  }
+
+  // Bảo toàn mã sao kê gắn bổ sung trên Web nếu ô trên Google Sheet đang trống
+  const incomingStmt = incoming.statementCode?.trim() || '';
+  const prevStmt = prev.statementCode?.trim() || '';
+  if (!incomingStmt && prevStmt) {
+    merged.statementCode = prevStmt;
+    preservedFields.push(`statementCode=${prevStmt}`);
+  }
+
+  // Bảo toàn siêu dữ liệu bổ sung & lịch sử rà soát của Web
+  if (prev.appEnrichedAt) merged.appEnrichedAt = prev.appEnrichedAt;
+  if (prev.appEnrichedByEmail) merged.appEnrichedByEmail = prev.appEnrichedByEmail;
+  if (prev.appEnrichmentNote) {
+    merged.appEnrichmentNote = prev.appEnrichmentNote;
+    preservedFields.push('appEnrichmentNote');
+  }
+  if (prev.adjustmentOfId) merged.adjustmentOfId = prev.adjustmentOfId;
+  if (prev.adjustmentReason) merged.adjustmentReason = prev.adjustmentReason;
+  if (prev.syncReviewedAt) merged.syncReviewedAt = prev.syncReviewedAt;
+  if (prev.syncReviewedByEmail) merged.syncReviewedByEmail = prev.syncReviewedByEmail;
+  if (prev.syncReviewRequired) {
+    merged.syncReviewRequired = true;
+    if (prev.syncReviewSummary) merged.syncReviewSummary = prev.syncReviewSummary;
+    if (prev.syncReviewBatchId) merged.syncReviewBatchId = prev.syncReviewBatchId;
+    if (prev.syncReviewDetectedAt) merged.syncReviewDetectedAt = prev.syncReviewDetectedAt;
+  }
+
+  // So sánh các trường Sổ gốc do Google Sheet quản lý
+  const diffs: string[] = [];
+  const beforeParts: string[] = [];
+  const afterParts: string[] = [];
+
+  if (prev.date !== merged.date) {
+    diffs.push(`Ngày: ${prev.date} → ${merged.date}`);
+    beforeParts.push(`ngày=${prev.date}`);
+    afterParts.push(`ngày=${merged.date}`);
+  }
+  if (prev.direction !== merged.direction) {
+    const prevDir = prev.direction === 'inflow' ? 'Thu' : 'Chi';
+    const nextDir = merged.direction === 'inflow' ? 'Thu' : 'Chi';
+    diffs.push(`Chiều: ${prevDir} → ${nextDir}`);
+    beforeParts.push(`chiều=${prevDir}`);
+    afterParts.push(`chiều=${nextDir}`);
+  }
+  if (prev.amount !== merged.amount) {
+    diffs.push(`Số tiền: ${formatMoneyCompact(prev.amount)} → ${formatMoneyCompact(merged.amount)}`);
+    beforeParts.push(`tiền=${formatMoneyCompact(prev.amount)}`);
+    afterParts.push(`tiền=${formatMoneyCompact(merged.amount)}`);
+  }
+  if (prev.accountCode !== merged.accountCode || prev.accountId !== merged.accountId) {
+    diffs.push(`Tài khoản: ${prev.accountCode || prev.accountId} → ${merged.accountCode || merged.accountId}`);
+    beforeParts.push(`tk=${prev.accountCode || prev.accountId}`);
+    afterParts.push(`tk=${merged.accountCode || merged.accountId}`);
+  }
+  if (prev.entityId !== merged.entityId) {
+    diffs.push(`Pháp nhân: ${prev.entityId} → ${merged.entityId}`);
+    beforeParts.push(`pn=${prev.entityId}`);
+    afterParts.push(`pn=${merged.entityId}`);
+  }
+  if ((prev.flowGroup || 'operating') !== (merged.flowGroup || 'operating')) {
+    diffs.push(`Nhóm dòng tiền: ${prev.flowGroup || 'operating'} → ${merged.flowGroup || 'operating'}`);
+    beforeParts.push(`nhóm=${prev.flowGroup || 'operating'}`);
+    afterParts.push(`nhóm=${merged.flowGroup || 'operating'}`);
+  }
+  if ((prev.transferGroupCode || '') !== (merged.transferGroupCode || '')) {
+    diffs.push(`Mã chuyển NB: ${prev.transferGroupCode || '(trống)'} → ${merged.transferGroupCode || '(trống)'}`);
+    beforeParts.push(`mãCNB=${prev.transferGroupCode || '(trống)'}`);
+    afterParts.push(`mãCNB=${merged.transferGroupCode || '(trống)'}`);
+  }
+  if (incomingStmt && prevStmt && incomingStmt !== prevStmt) {
+    diffs.push(`Mã sao kê: ${prevStmt} → ${incomingStmt}`);
+    beforeParts.push(`saoKê=${prevStmt}`);
+    afterParts.push(`saoKê=${incomingStmt}`);
+  }
+  if (prev.description !== merged.description) {
+    diffs.push('Diễn giải đã đổi');
+    beforeParts.push(`diễnGiải="${prev.description.slice(0, 60)}"`);
+    afterParts.push(`diễnGiải="${merged.description.slice(0, 60)}"`);
+  }
+
+  if (hasWebEnrichment && (diffs.length > 0 || prev.syncStatus === 'source_removed')) {
+    const summaryText = (
+      diffs.length > 0
+        ? `Sheet thay đổi trên dòng đã đối chiếu/bổ sung: ${diffs.join('; ')}`
+        : 'Dòng đã đối chiếu/bổ sung được khôi phục lại trên Google Sheet.'
+    ).slice(0, 480);
+
+    merged.syncReviewRequired = true;
+    merged.syncReviewSummary = summaryText;
+    merged.syncReviewBatchId = syncBatchId.slice(0, 128);
+    merged.syncReviewDetectedAt = nowISO;
+
+    const changeEvent: SyncPreservedChangeEvent = {
+      recordType: 'transaction',
+      recordId: merged.id,
+      recordCode: merged.statementCode || merged.knaRowId || merged.id,
+      entityId: merged.entityId,
+      changeKind: 'sheet_updated_enriched_record',
+      summary: summaryText,
+      beforeSnapshot: (
+        beforeParts.length > 0 ? beforeParts.join(', ') : `status=${prev.syncStatus || 'active'}`
+      ).slice(0, 1000),
+      afterSnapshot: (
+        `${afterParts.length > 0 ? afterParts.join(', ') : 'khôi phục từ Sheet'} | Giữ phần Web: ${
+          preservedFields.join(', ') || 'dấu vết Web'
+        }`
+      ).slice(0, 1000),
+      preservedFields,
+      syncBatchId,
+      detectedAt: nowISO,
+    };
+    return { merged, changeEvent };
+  }
+
+  return { merged, changeEvent: null };
+}
+
+/**
+ * Hợp nhất Danh mục Đầu tư theo quy tắc ưu tiên:
+ * - Google Sheet làm chủ sổ gốc (mã, pháp nhân, loại tài sản, tên, tổ chức, vốn gốc, NAV, lợi suất, lãi thực nhận, ngày giải ngân, ngày đáo hạn, trạng thái).
+ * - Web làm chủ phần bổ sung vận hành (hướng đáo hạn `maturityAction`, thuế/phí ước tính `estimatedTaxFeePct`, ghi chú vận hành `appEnrichmentNote`).
+ * - Nếu Sheet thay đổi sổ gốc trên vị thế đã có thiết lập bổ sung từ Web -> giữ nguyên thiết lập Web, gắn cờ `syncReviewRequired = true` và ghi nhận lịch sử thay đổi.
+ */
+function mergeInvestmentWithWebPrecedence(params: {
+  incoming: InvestmentRecord;
+  prev: InvestmentRecord;
+  syncBatchId: string;
+  nowISO: string;
+}): {
+  merged: InvestmentRecord;
+  changeEvent: SyncPreservedChangeEvent | null;
+} {
+  const { incoming, prev, syncBatchId, nowISO } = params;
+  const hasWebEnrichment = isInvestmentWebEnriched(prev);
+  const preservedFields: string[] = [];
+
+  const merged: InvestmentRecord = {
+    ...incoming,
+  };
+
+  // Bảo toàn chính sách thanh khoản & thuế/phí đã cấu hình trên Web
+  if (prev.maturityAction !== undefined) {
+    merged.maturityAction = prev.maturityAction;
+    preservedFields.push(`maturityAction=${prev.maturityAction}`);
+  }
+  if (prev.estimatedTaxFeePct !== undefined) {
+    merged.estimatedTaxFeePct = prev.estimatedTaxFeePct;
+    preservedFields.push(`taxFee=${prev.estimatedTaxFeePct}%`);
+  }
+  if (prev.appEnrichedAt) merged.appEnrichedAt = prev.appEnrichedAt;
+  if (prev.appEnrichedByEmail) merged.appEnrichedByEmail = prev.appEnrichedByEmail;
+  if (prev.appEnrichmentNote) {
+    merged.appEnrichmentNote = prev.appEnrichmentNote;
+    preservedFields.push('appEnrichmentNote');
+  }
+  if (prev.syncReviewedAt) merged.syncReviewedAt = prev.syncReviewedAt;
+  if (prev.syncReviewedByEmail) merged.syncReviewedByEmail = prev.syncReviewedByEmail;
+  if (prev.syncReviewRequired) {
+    merged.syncReviewRequired = true;
+    if (prev.syncReviewSummary) merged.syncReviewSummary = prev.syncReviewSummary;
+    if (prev.syncReviewBatchId) merged.syncReviewBatchId = prev.syncReviewBatchId;
+    if (prev.syncReviewDetectedAt) merged.syncReviewDetectedAt = prev.syncReviewDetectedAt;
+  }
+
+  const diffs: string[] = [];
+  const beforeParts: string[] = [];
+  const afterParts: string[] = [];
+
+  if (prev.principalAmount !== merged.principalAmount) {
+    diffs.push(`Vốn gốc: ${formatMoneyCompact(prev.principalAmount)} → ${formatMoneyCompact(merged.principalAmount)}`);
+    beforeParts.push(`vốnGốc=${formatMoneyCompact(prev.principalAmount)}`);
+    afterParts.push(`vốnGốc=${formatMoneyCompact(merged.principalAmount)}`);
+  }
+  if (prev.currentValue !== merged.currentValue) {
+    diffs.push(`NAV: ${formatMoneyCompact(prev.currentValue)} → ${formatMoneyCompact(merged.currentValue)}`);
+    beforeParts.push(`NAV=${formatMoneyCompact(prev.currentValue)}`);
+    afterParts.push(`NAV=${formatMoneyCompact(merged.currentValue)}`);
+  }
+  if (prev.expectedYieldPct !== merged.expectedYieldPct) {
+    diffs.push(`Lợi suất: ${prev.expectedYieldPct}% → ${merged.expectedYieldPct}%`);
+    beforeParts.push(`lợiSuất=${prev.expectedYieldPct}%`);
+    afterParts.push(`lợiSuất=${merged.expectedYieldPct}%`);
+  }
+  if (prev.realizedIncome !== merged.realizedIncome) {
+    diffs.push(`Lãi thực nhận: ${formatMoneyCompact(prev.realizedIncome)} → ${formatMoneyCompact(merged.realizedIncome)}`);
+    beforeParts.push(`lãiThực=${formatMoneyCompact(prev.realizedIncome)}`);
+    afterParts.push(`lãiThực=${formatMoneyCompact(merged.realizedIncome)}`);
+  }
+  if (prev.startDate !== merged.startDate) {
+    diffs.push(`Ngày giải ngân: ${prev.startDate} → ${merged.startDate}`);
+    beforeParts.push(`giảiNgân=${prev.startDate}`);
+    afterParts.push(`giảiNgân=${merged.startDate}`);
+  }
+  if ((prev.maturityDate || '') !== (merged.maturityDate || '')) {
+    diffs.push(`Ngày đáo hạn: ${prev.maturityDate || 'Mở'} → ${merged.maturityDate || 'Mở'}`);
+    beforeParts.push(`đáoHạn=${prev.maturityDate || 'Mở'}`);
+    afterParts.push(`đáoHạn=${merged.maturityDate || 'Mở'}`);
+  }
+  if (prev.assetClass !== merged.assetClass) {
+    diffs.push(`Loại tài sản: ${prev.assetClass} → ${merged.assetClass}`);
+    beforeParts.push(`loại=${prev.assetClass}`);
+    afterParts.push(`loại=${merged.assetClass}`);
+  }
+  if (prev.entityId !== merged.entityId) {
+    diffs.push(`Pháp nhân: ${prev.entityId} → ${merged.entityId}`);
+    beforeParts.push(`pn=${prev.entityId}`);
+    afterParts.push(`pn=${merged.entityId}`);
+  }
+  if (prev.status !== merged.status) {
+    diffs.push(`Trạng thái: ${prev.status} → ${merged.status}`);
+    beforeParts.push(`tt=${prev.status}`);
+    afterParts.push(`tt=${merged.status}`);
+  }
+  if (prev.name !== merged.name || prev.institution !== merged.institution || prev.code !== merged.code) {
+    diffs.push(`Thông tin mô tả (${prev.code} → ${merged.code})`);
+    beforeParts.push(`${prev.code} / ${prev.name.slice(0, 40)}`);
+    afterParts.push(`${merged.code} / ${merged.name.slice(0, 40)}`);
+  }
+
+  if (hasWebEnrichment && (diffs.length > 0 || prev.syncStatus === 'source_removed')) {
+    const summaryText = (
+      diffs.length > 0
+        ? `Sheet cập nhật vị thế đã cài chính sách Web: ${diffs.join('; ')}`
+        : 'Vị thế đầu tư có chính sách Web được khôi phục lại trên Google Sheet.'
+    ).slice(0, 480);
+
+    merged.syncReviewRequired = true;
+    merged.syncReviewSummary = summaryText;
+    merged.syncReviewBatchId = syncBatchId.slice(0, 128);
+    merged.syncReviewDetectedAt = nowISO;
+
+    const changeEvent: SyncPreservedChangeEvent = {
+      recordType: 'investment',
+      recordId: merged.id,
+      recordCode: merged.code,
+      entityId: merged.entityId,
+      changeKind: 'sheet_updated_enriched_record',
+      summary: summaryText,
+      beforeSnapshot: (
+        beforeParts.length > 0 ? beforeParts.join(', ') : `status=${prev.syncStatus || 'active'}`
+      ).slice(0, 1000),
+      afterSnapshot: (
+        `${afterParts.length > 0 ? afterParts.join(', ') : 'khôi phục từ Sheet'} | Giữ phần Web: ${
+          preservedFields.join(', ') || 'chính sách Web'
+        }`
+      ).slice(0, 1000),
+      preservedFields,
+      syncBatchId,
+      detectedAt: nowISO,
+    };
+    return { merged, changeEvent };
+  }
+
+  return { merged, changeEvent: null };
+}
+
 export interface SheetSyncPlan {
   contractsToUpsert: Array<{ record: ContractRecord; prev?: ContractRecord; changeType: 'added' | 'updated' | 'restored' }>;
   contractsToDeactivate: ContractRecord[];
@@ -74,6 +375,8 @@ export interface SheetSyncPlan {
   investmentsToUpsert: Array<{ record: InvestmentRecord; changeType: 'added' | 'updated' | 'restored' }>;
   investmentsToDeactivate: InvestmentRecord[];
   bankAccountsToCreate: BankAccountRecord[];
+  preservedChangeEvents: SyncPreservedChangeEvent[];
+  reviewFlaggedCount: number;
   addedCount: number;
   updatedCount: number;
   restoredCount: number;
@@ -85,9 +388,9 @@ export interface SheetSyncPlan {
 /**
  * Thuần hàm lập kế hoạch đồng bộ từ Google Sheet dựa trên KNA_ROW_ID bất biến (dùng chung cho cả đầu mối server và client):
  * - Phân biệt rõ Thêm mới (`added`), Cập nhật (`updated`), Khôi phục (`restored`), Vô hiệu mất nguồn (`source_removed`) và Không đổi (`skipped`).
- * - KHÔNG xóa cứng dữ liệu tài chính; chỉ chuyển trạng thái `source_removed` có lịch sử KHI tab xác nhận đọc snapshot đầy đủ (`complete === true`).
- * - Bảo toàn tuyệt đối giao dịch thuộc kỳ đã khóa sổ và các khoản đầu tư nhập tay trên web.
- * - Tách riêng `transactions` (sổ tiền thực duy nhất) và `receipt_allocations` (phân bổ Tiền thực nhận).
+ * - Áp dụng quy tắc ưu tiên nguồn dữ liệu: Google Sheet làm chủ sổ gốc; Web làm chủ phần bổ sung (xác nhận đối chiếu sao kê, chính sách đáo hạn/thuế phí).
+ * - Khi Sheet thay đổi hoặc gỡ dòng đã có xác nhận/bổ sung từ Web: KHÔNG ghi đè âm thầm — tự động bảo toàn phần Web, gắn cờ `syncReviewRequired = true` và sinh `preservedChangeEvents` để ghi lịch sử.
+ * - KHÔNG xóa cứng dữ liệu tài chính; bảo toàn tuyệt đối giao dịch thuộc kỳ đã khóa sổ và bản ghi không thuộc nguồn Sheet.
  */
 export function computeSheetSyncPlan(params: {
   sourceSpreadsheetId: string;
@@ -153,6 +456,7 @@ export function computeSheetSyncPlan(params: {
   let removedCount = 0;
   let skippedCount = 0;
   let lockedSkippedCount = 0;
+  const preservedChangeEvents: SyncPreservedChangeEvent[] = [];
 
   // 1. Contracts
   const contractsToUpsert: SheetSyncPlan['contractsToUpsert'] = [];
@@ -266,36 +570,62 @@ export function computeSheetSyncPlan(params: {
     }
   }
 
-  // 3. Transactions (tôn trọng kỳ khóa sổ)
+  // 3. Transactions (tôn trọng kỳ khóa sổ & bảo toàn phần bổ sung Web + chống ghi đè âm thầm)
   const transactionsToUpsert: SheetSyncPlan['transactionsToUpsert'] = [];
   const existingTxMap = new Map(existingTransactions.map((t) => [t.id, t]));
   const incomingTxIds = new Set<string>();
   for (const raw of incomingTransactions) {
-    const t = stripRemovedHistoryFields({ ...raw, syncStatus: 'active' as const, syncVersion });
-    incomingTxIds.add(t.id);
-    const prev = existingTxMap.get(t.id);
-    if (prev && prev.syncStatus !== 'source_removed' && stableComparableString(prev) === stableComparableString(t)) {
-      skippedCount += 1;
+    const incomingTx = stripRemovedHistoryFields({ ...raw, syncStatus: 'active' as const, syncVersion });
+    incomingTxIds.add(incomingTx.id);
+    const prev = existingTxMap.get(incomingTx.id);
+
+    if (prev) {
+      const { merged, changeEvent } = mergeTransactionWithWebPrecedence({
+        incoming: incomingTx,
+        prev,
+        syncBatchId,
+        nowISO,
+      });
+
+      if (
+        prev.syncStatus !== 'source_removed' &&
+        !changeEvent &&
+        stableComparableString(prev) === stableComparableString(merged)
+      ) {
+        skippedCount += 1;
+        continue;
+      }
+
+      if (
+        isDateLocked(merged.date, closedThroughDate) ||
+        isDateLocked(prev.date, closedThroughDate)
+      ) {
+        lockedSkippedCount += 1;
+        continue;
+      }
+
+      if (changeEvent) {
+        preservedChangeEvents.push(changeEvent);
+      }
+
+      if (prev.syncStatus === 'source_removed') {
+        transactionsToUpsert.push({ record: merged, changeType: 'restored' });
+        restoredCount += 1;
+      } else {
+        transactionsToUpsert.push({ record: merged, changeType: 'updated' });
+        updatedCount += 1;
+      }
       continue;
     }
-    if (
-      isDateLocked(t.date, closedThroughDate) ||
-      (prev && isDateLocked(prev.date, closedThroughDate))
-    ) {
+
+    if (isDateLocked(incomingTx.date, closedThroughDate)) {
       lockedSkippedCount += 1;
       continue;
     }
-    if (!prev) {
-      transactionsToUpsert.push({ record: t, changeType: 'added' });
-      addedCount += 1;
-    } else if (prev.syncStatus === 'source_removed') {
-      transactionsToUpsert.push({ record: t, changeType: 'restored' });
-      restoredCount += 1;
-    } else {
-      transactionsToUpsert.push({ record: t, changeType: 'updated' });
-      updatedCount += 1;
-    }
+    transactionsToUpsert.push({ record: incomingTx, changeType: 'added' });
+    addedCount += 1;
   }
+
   const transactionsToDeactivate: TransactionRecord[] = [];
   for (const prev of existingTransactions) {
     if (incomingTxIds.has(prev.id)) continue;
@@ -318,15 +648,42 @@ export function computeSheetSyncPlan(params: {
       lockedSkippedCount += 1;
       continue;
     }
-    transactionsToDeactivate.push({
+    const wasEnriched = isTransactionWebEnriched(prev);
+    const removedSummary =
+      'Dòng giao dịch đã bị gỡ khỏi Google Sheet sau khi đã có xác nhận/bổ sung trên Web (đã bảo toàn lịch sử).';
+    const deactivated: TransactionRecord = {
       ...prev,
       syncStatus: 'source_removed',
       sourceRemovedAt: nowISO,
       sourceRemovedBatchId: syncBatchId,
       syncVersion,
       updatedAt: nowISO,
-    });
+      ...(wasEnriched
+        ? {
+            syncReviewRequired: true,
+            syncReviewSummary: removedSummary,
+            syncReviewBatchId: syncBatchId.slice(0, 128),
+            syncReviewDetectedAt: nowISO,
+          }
+        : {}),
+    };
+    transactionsToDeactivate.push(deactivated);
     removedCount += 1;
+    if (wasEnriched) {
+      preservedChangeEvents.push({
+        recordType: 'transaction',
+        recordId: prev.id,
+        recordCode: prev.statementCode || prev.knaRowId || prev.id,
+        entityId: prev.entityId,
+        changeKind: 'sheet_removed_enriched_record',
+        summary: removedSummary,
+        beforeSnapshot: `active, ngày=${prev.date}, tiền=${formatMoneyCompact(prev.amount)}, confirmed=${prev.confirmedByAccounting}`,
+        afterSnapshot: `source_removed (bảo toàn dấu vết đối chiếu Web)`,
+        preservedFields: prev.confirmedByAccounting ? ['confirmedByAccounting=true'] : ['appEnrichedAt'],
+        syncBatchId,
+        detectedAt: nowISO,
+      });
+    }
   }
 
   // 3B. Receipt Allocations
@@ -382,31 +739,45 @@ export function computeSheetSyncPlan(params: {
     }
   }
 
-  // 4. Investments (chỉ vô hiệu nguồn Sheet `inv-sh-`, giữ nguyên khoản nhập tay `inv-...`)
+  // 4. Investments (Sheet giữ sổ gốc, Web giữ chính sách đáo hạn/thuế phí; chống ghi đè âm thầm)
   const investmentsToUpsert: SheetSyncPlan['investmentsToUpsert'] = [];
   const existingInvMap = new Map(existingInvestments.map((i) => [i.id, i]));
   const incomingInvIds = new Set<string>();
   for (const raw of incomingInvestments) {
-    const inv = stripRemovedHistoryFields({ ...raw, syncStatus: 'active' as const, syncVersion });
-    incomingInvIds.add(inv.id);
-    const prev = existingInvMap.get(inv.id);
+    const incomingInv = stripRemovedHistoryFields({ ...raw, syncStatus: 'active' as const, syncVersion });
+    incomingInvIds.add(incomingInv.id);
+    const prev = existingInvMap.get(incomingInv.id);
     if (!prev) {
-      investmentsToUpsert.push({ record: inv, changeType: 'added' });
+      investmentsToUpsert.push({ record: incomingInv, changeType: 'added' });
       addedCount += 1;
       continue;
     }
+
+    const { merged, changeEvent } = mergeInvestmentWithWebPrecedence({
+      incoming: incomingInv,
+      prev,
+      syncBatchId,
+      nowISO,
+    });
+
     const wasRemoved = prev.syncStatus === 'source_removed';
-    if (!wasRemoved && stableComparableString(prev) === stableComparableString(inv)) {
+    if (!wasRemoved && !changeEvent && stableComparableString(prev) === stableComparableString(merged)) {
       skippedCount += 1;
       continue;
     }
+
+    if (changeEvent) {
+      preservedChangeEvents.push(changeEvent);
+    }
+
     investmentsToUpsert.push({
-      record: inv,
+      record: merged,
       changeType: wasRemoved ? 'restored' : 'updated',
     });
     if (wasRemoved) restoredCount += 1;
     else updatedCount += 1;
   }
+
   const investmentsToDeactivate: InvestmentRecord[] = [];
   if (tabSnapshots.investments.complete) {
     for (const prev of existingInvestments) {
@@ -423,15 +794,45 @@ export function computeSheetSyncPlan(params: {
       ) {
         continue;
       }
-      investmentsToDeactivate.push({
+      const wasEnriched = isInvestmentWebEnriched(prev);
+      const removedSummary =
+        'Vị thế đầu tư đã bị gỡ khỏi Google Sheet sau khi đã có thiết lập chính sách bổ sung trên Web.';
+      const deactivated: InvestmentRecord = {
         ...prev,
         syncStatus: 'source_removed',
         sourceRemovedAt: nowISO,
         sourceRemovedBatchId: syncBatchId,
         syncVersion,
         updatedAt: nowISO,
-      });
+        ...(wasEnriched
+          ? {
+              syncReviewRequired: true,
+              syncReviewSummary: removedSummary,
+              syncReviewBatchId: syncBatchId.slice(0, 128),
+              syncReviewDetectedAt: nowISO,
+            }
+          : {}),
+      };
+      investmentsToDeactivate.push(deactivated);
       removedCount += 1;
+      if (wasEnriched) {
+        preservedChangeEvents.push({
+          recordType: 'investment',
+          recordId: prev.id,
+          recordCode: prev.code,
+          entityId: prev.entityId,
+          changeKind: 'sheet_removed_enriched_record',
+          summary: removedSummary,
+          beforeSnapshot: `active, mã=${prev.code}, vốnGốc=${formatMoneyCompact(prev.principalAmount)}, NAV=${formatMoneyCompact(prev.currentValue)}`,
+          afterSnapshot: 'source_removed (bảo toàn chính sách Web)',
+          preservedFields: [
+            ...(prev.maturityAction ? [`maturityAction=${prev.maturityAction}`] : []),
+            ...(prev.estimatedTaxFeePct !== undefined ? [`taxFee=${prev.estimatedTaxFeePct}%`] : []),
+          ],
+          syncBatchId,
+          detectedAt: nowISO,
+        });
+      }
     }
   }
 
@@ -458,6 +859,8 @@ export function computeSheetSyncPlan(params: {
     investmentsToUpsert,
     investmentsToDeactivate,
     bankAccountsToCreate,
+    preservedChangeEvents,
+    reviewFlaggedCount: preservedChangeEvents.length,
     addedCount,
     updatedCount,
     restoredCount,
@@ -466,3 +869,4 @@ export function computeSheetSyncPlan(params: {
     lockedSkippedCount,
   };
 }
+

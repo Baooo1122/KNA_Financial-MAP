@@ -1,4 +1,5 @@
 import type {
+  AccountCutoffBalance,
   AccountMonthlyReconciliation,
   AllocationCandidateSuggestion,
   AllocationResolutionStatus,
@@ -12,14 +13,21 @@ import type {
   ComputedInstallmentState,
   ContractRecord,
   ExpenseRecord,
+  ForecastScenarioPreset,
   InternalTransferGroupStatus,
   InternalTransferStatus,
+  InvestmentCashflowEvent,
+  InvestmentForecastItemDetail,
+  InvestmentRecord,
   LedgerCategory,
   MonthlyReconciliationRow,
+  OverdueForecastItemDetail,
+  OverdueReceivableAssessment,
   ReceiptAllocationAnalysis,
   ReceiptAllocationRecord,
   ReceiptTimelinessRow,
   ReconciliationStatus,
+  RecurringDateConvention,
   ResolvedReceiptAllocation,
   SheetValidationIssue,
   StrictDateCellResult,
@@ -30,8 +38,10 @@ import type {
   TransactionAllocationSummary,
   TransactionRecord,
   UnmatchedInstallmentWarning,
+  UnscheduledForecastItem,
   UserProfile,
   WeeklyForecastBucket,
+  WorkspaceConfig,
 } from './types.ts';
 
 /**
@@ -73,19 +83,103 @@ export function isActiveRecord(record?: { syncStatus?: SyncRecordStatus } | null
   return Boolean(record && record.syncStatus !== 'source_removed');
 }
 
+function resolveAccountForTransaction(
+  tx: TransactionRecord,
+  accountsById: Map<string, BankAccountRecord>,
+  accountsByEntityCode: Map<string, BankAccountRecord>,
+): BankAccountRecord | undefined {
+  const byId = accountsById.get(tx.accountId);
+  if (byId) return byId;
+  if (tx.accountCode) {
+    return accountsByEntityCode.get(`${tx.entityId}::${normalizeCodeValue(tx.accountCode)}`);
+  }
+  return undefined;
+}
+
 function resolveAccountOpeningDate(
   tx: TransactionRecord,
   accountsById: Map<string, BankAccountRecord>,
   accountsByEntityCode: Map<string, BankAccountRecord>,
   fallbackDate: string,
 ): string {
-  const byId = accountsById.get(tx.accountId);
-  if (byId?.openingBalanceDate) return byId.openingBalanceDate;
-  if (tx.accountCode) {
-    const byCode = accountsByEntityCode.get(`${tx.entityId}::${normalizeCodeValue(tx.accountCode)}`);
-    if (byCode?.openingBalanceDate) return byCode.openingBalanceDate;
-  }
+  const acc = resolveAccountForTransaction(tx, accountsById, accountsByEntityCode);
+  if (acc?.openingBalanceDate) return acc.openingBalanceDate;
   return fallbackDate;
+}
+
+/**
+ * Tạo ID tài liệu tất định cho đánh giá khoản quá hạn theo hợp đồng & mã đợt.
+ */
+export function buildOverdueAssessmentKey(contractId: string, installmentCode: string): string {
+  const safeContract = contractId.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 110);
+  const safeInst = normalizeCodeValue(installmentCode).replace(/[^A-Z0-9_-]/g, '_').slice(0, 60);
+  return `${safeContract}__${safeInst}`;
+}
+
+/**
+ * Số ngày cuối cùng của một tháng (xử lý chính xác tháng 28/29/30/31 và năm nhuận).
+ */
+export function getLastDayOfMonth(year: number, month1Based: number): number {
+  return new Date(Date.UTC(year, month1Based, 0)).getUTCDate();
+}
+
+/**
+ * Trả về ngày Thứ Sáu cuối cùng của tháng theo định dạng YYYY-MM-DD (UTC, không lệch múi giờ).
+ */
+export function getLastFridayOfMonthISO(year: number, month1Based: number): string {
+  const lastDay = getLastDayOfMonth(year, month1Based);
+  const dow = new Date(Date.UTC(year, month1Based - 1, lastDay)).getUTCDay(); // 0=CN..5=T6, 6=T7
+  const offset = (dow - 5 + 7) % 7;
+  const fridayDay = lastDay - offset;
+  return `${String(year).padStart(4, '0')}-${String(month1Based).padStart(2, '0')}-${String(fridayDay).padStart(2, '0')}`;
+}
+
+/**
+ * Cộng tháng an toàn không bao giờ tràn ngày sang tháng sau (ví dụ 31/01/2027 + 1 tháng KHÔNG tràn thành 03/03/2027).
+ * Hỗ trợ 2 quy ước minh bạch:
+ * - `last_friday_of_month` (mặc định KNA): chốt Thứ Sáu cuối cùng của tháng đích (31/01/2027 + 1 tháng -> 26/02/2027).
+ * - `end_of_month_clamp`: kẹp đúng ngày cuối tháng thực tế và giữ ngày gốc (31/01/2027 + 1 tháng -> 28/02/2027, + 2 tháng -> 31/03/2027).
+ */
+export function addMonthsISO(
+  baseISO: string,
+  monthsToAdd: number,
+  convention: RecurringDateConvention = 'last_friday_of_month',
+): string {
+  if (!isValidCalendarDate(baseISO)) return '';
+  const [y, m, d] = baseISO.split('-').map(Number);
+  if (monthsToAdd === 0) return baseISO;
+
+  const totalMonths = y * 12 + (m - 1) + monthsToAdd;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonth = (((totalMonths % 12) + 12) % 12) + 1;
+
+  if (convention === 'last_friday_of_month') {
+    return getLastFridayOfMonthISO(targetYear, targetMonth);
+  }
+
+  const targetLastDay = getLastDayOfMonth(targetYear, targetMonth);
+  const clampedDay = Math.min(d, targetLastDay);
+  return `${String(targetYear).padStart(4, '0')}-${String(targetMonth).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+}
+
+/**
+ * Kiểm tra một ngày giao dịch có nằm trong cửa sổ mở khóa kỳ tạm thời còn hiệu lực hay không.
+ */
+export function isDateWithinActiveUnlockWindow(
+  dateISO: string,
+  workspace: Pick<WorkspaceConfig, 'periodUnlockWindow'>,
+  actorUid?: string,
+  nowMs: number = Date.now(),
+): boolean {
+  const win = workspace.periodUnlockWindow;
+  if (!win) return false;
+  if (actorUid && win.unlockedByUid !== actorUid) return false;
+  if (!win.reason || win.reason.trim().length < 10) return false;
+  if (!isValidCalendarDate(win.unlockedFromDate) || !isValidCalendarDate(win.unlockedThroughDate)) {
+    return false;
+  }
+  if (typeof win.expiresAtMs !== 'number' || nowMs > win.expiresAtMs) return false;
+  return dateISO >= win.unlockedFromDate && dateISO <= win.unlockedThroughDate;
 }
 
 /**
@@ -118,7 +212,8 @@ export function isExcludedUnverifiedInternalInflow(tx: TransactionRecord): boole
 
 /**
  * Tính số dư tiền mặt thực tế khả dụng của một pháp nhân tính đến trước mốc `referenceDateISO`:
- * - Tổng số dư đầu kỳ các tài khoản thuộc pháp nhân + biến động thu/chi hiệu lực tính từ `openingBalanceDate` riêng của từng tài khoản đến < referenceDateISO.
+ * - Tính riêng từng tài khoản theo ĐÚNG `openingBalanceDate` của chính tài khoản đó trước khi cộng gộp.
+ * - KHÔNG dùng `openingBalanceDate` của tài khoản đầu tiên áp cho tài khoản khác.
  * - KHÔNG tính vế THU chuyển nội bộ chưa có chứng từ vào tiền đang khả dụng.
  */
 export function computeEntityCurrentCash(params: {
@@ -130,32 +225,39 @@ export function computeEntityCurrentCash(params: {
 }): number {
   const { entityId, bankAccounts, transactions, referenceDateISO, fallbackOpeningDate } = params;
   const entityAccounts = bankAccounts.filter((a) => a.entityId === entityId);
-  const openingBalance = entityAccounts.reduce((sum, acc) => sum + acc.openingBalance, 0);
-  const defaultOpeningDate = entityAccounts[0]?.openingBalanceDate || fallbackOpeningDate;
 
   const accountsById = new Map<string, BankAccountRecord>();
   const accountsByEntityCode = new Map<string, BankAccountRecord>();
+  const balanceByAccountId = new Map<string, number>();
+
   for (const acc of entityAccounts) {
     accountsById.set(acc.id, acc);
     accountsByEntityCode.set(`${acc.entityId}::${normalizeCodeValue(acc.accountCode)}`, acc);
+    balanceByAccountId.set(acc.id, acc.openingBalance);
   }
 
-  let currentCash = openingBalance;
+  let unassignedActivity = 0;
   for (const tx of transactions) {
     if (!isActiveRecord(tx)) continue;
     if (tx.entityId !== entityId) continue;
     if (isExcludedUnverifiedInternalInflow(tx)) continue;
-    const txOpeningDate = resolveAccountOpeningDate(
-      tx,
-      accountsById,
-      accountsByEntityCode,
-      defaultOpeningDate,
-    );
+    const matchedAcc = resolveAccountForTransaction(tx, accountsById, accountsByEntityCode);
+    const txOpeningDate = matchedAcc?.openingBalanceDate || fallbackOpeningDate;
     if (tx.date >= txOpeningDate && tx.date < referenceDateISO) {
-      currentCash += tx.direction === 'inflow' ? tx.amount : -tx.amount;
+      const signed = tx.direction === 'inflow' ? tx.amount : -tx.amount;
+      if (matchedAcc) {
+        balanceByAccountId.set(matchedAcc.id, (balanceByAccountId.get(matchedAcc.id) ?? 0) + signed);
+      } else {
+        unassignedActivity += signed;
+      }
     }
   }
-  return currentCash;
+
+  let total = unassignedActivity;
+  for (const bal of balanceByAccountId.values()) {
+    total += bal;
+  }
+  return total;
 }
 
 /**
@@ -545,16 +647,26 @@ export function analyzeReceiptAllocations(params: {
   allocations: ReceiptAllocationRecord[];
   contracts: ContractRecord[];
   entityFilter?: string;
+  asOfDateISO?: string;
 }): ReceiptAllocationAnalysis {
-  const { transactions, allocations, contracts, entityFilter } = params;
+  const { transactions, allocations, contracts, entityFilter, asOfDateISO } = params;
   const isAll = !entityFilter || entityFilter === 'ALL';
+  const hasCutoff = Boolean(asOfDateISO && isValidCalendarDate(asOfDateISO));
 
   const activeTxs = transactions.filter(
-    (t) => isActiveRecord(t) && (isAll || t.entityId === entityFilter),
+    (t) =>
+      isActiveRecord(t) &&
+      (isAll || t.entityId === entityFilter) &&
+      (!hasCutoff || t.date <= asOfDateISO!),
   );
-  const activeAllTxs = transactions.filter(isActiveRecord);
+  const activeAllTxs = transactions.filter(
+    (t) => isActiveRecord(t) && (!hasCutoff || t.date <= asOfDateISO!),
+  );
   const activeAllocations = allocations.filter(
-    (a) => isActiveRecord(a) && (isAll || a.entityId === entityFilter),
+    (a) =>
+      isActiveRecord(a) &&
+      (isAll || a.entityId === entityFilter) &&
+      (!hasCutoff || !a.receiptDate || !isValidCalendarDate(a.receiptDate) || a.receiptDate <= asOfDateISO!),
   );
   const activeContracts = contracts.filter(isActiveRecord);
 
@@ -1064,6 +1176,8 @@ export function computeContractSummary(
       (receiptAllocations.length > 0 ||
         !allTransactions.some((t) => isActiveRecord(t) && t.contractId === contract.id)));
 
+  const hasCutoff = Boolean(referenceDateISO && isValidCalendarDate(referenceDateISO));
+
   if (useAllocationModel) {
     const analysis =
       precomputedAnalysis ??
@@ -1071,13 +1185,16 @@ export function computeContractSummary(
         transactions: allTransactions,
         allocations: receiptAllocations ?? [],
         contracts: [contract],
+        asOfDateISO: hasCutoff ? referenceDateISO : undefined,
       });
 
+    // Áp dụng ngày chốt rõ ràng: khoản thu sau ngày chốt KHÔNG được trừ ngược công nợ tại ngày chốt
     const contractApplied = analysis.appliedAllocations.filter(
       (r) =>
         r.matchedContract?.id === contract.id &&
         r.allocation.entityId === contract.entityId &&
-        r.appliedAmount > 0,
+        r.appliedAmount > 0 &&
+        (!hasCutoff || !r.effectiveDate || r.effectiveDate <= referenceDateISO),
     );
 
     for (const item of contractApplied) {
@@ -1108,7 +1225,8 @@ export function computeContractSummary(
         tx.direction === 'inflow' &&
         tx.contractId === contract.id &&
         tx.entityId === contract.entityId &&
-        tx.amount > 0,
+        tx.amount > 0 &&
+        (!hasCutoff || tx.date <= referenceDateISO),
     );
 
     for (const tx of contractReceipts) {
@@ -1931,8 +2049,9 @@ function isTransferGroupEliminatedInWindow(
 }
 
 /**
- * Cầu nối số dư giải thích từng đồng giữa Báo cáo tháng / Sổ quỹ tài khoản và Số dư đầu Dự báo 13 tuần:
- * - Tách riêng biến động trước mốc openingBalanceDate (đã nằm trong số dư đầu kỳ) khỏi biến động trong kỳ.
+ * Cầu nối số dư giải thích từng đồng giữa Báo cáo tháng / Sổ quỹ từng tài khoản và Số dư đầu Dự báo 13 tuần:
+ * - Mỗi tài khoản tính riêng từ ĐÚNG `openingBalanceDate` của chính tài khoản đó trước khi hợp nhất (KHÔNG dùng ngày của TK đầu tiên áp cho tất cả).
+ * - Tách riêng biến động trước mốc openingBalanceDate (đã nằm trong số dư đầu kỳ) khỏi biến động trong cửa sổ [accountOpeningDate, referenceDateISO).
  * - Áp dụng cùng quy tắc chuyển nội bộ: triệt tiêu cặp đã khớp đủ chứng từ trong cùng cửa sổ, trình bày riêng
  *   ngoại lệ chuyển nội bộ và loại trừ vế thu nội bộ chưa có chứng từ khỏi tiền đang khả dụng.
  */
@@ -1965,29 +2084,42 @@ export function computeCashBalanceBridge(params: {
   const cashbookOpeningTotal = filteredAccounts.reduce((s, a) => s + a.openingBalance, 0);
   const forecastBaseOpening = isConsolidated ? openingBalanceAmount : cashbookOpeningTotal;
   const workspaceOpeningAdjustment = forecastBaseOpening - cashbookOpeningTotal;
-  const effectiveOpeningDate = isConsolidated
-    ? openingBalanceDate
-    : filteredAccounts[0]?.openingBalanceDate || openingBalanceDate;
+
+  // Tổng hợp danh sách mốc ngày đầu kỳ thực tế của các tài khoản (không mượn ngày TK đầu tiên gán cho TK khác)
+  const accountDates = Array.from(
+    new Set(filteredAccounts.map((a) => a.openingBalanceDate).filter(Boolean)),
+  ).sort();
+  const effectiveOpeningDate = accountDates[0] || openingBalanceDate;
+  const accountOpeningDateSummary =
+    accountDates.length === 0
+      ? formatDateVN(openingBalanceDate)
+      : accountDates.length === 1
+        ? formatDateVN(accountDates[0])
+        : `Đa mốc theo TK (${formatDateVN(accountDates[0])} → ${formatDateVN(accountDates[accountDates.length - 1])})`;
 
   const accountsById = new Map<string, BankAccountRecord>();
   const accountsByEntityCode = new Map<string, BankAccountRecord>();
+  const perAccountState = new Map<string, AccountCutoffBalance>();
   for (const acc of filteredAccounts) {
     accountsById.set(acc.id, acc);
     accountsByEntityCode.set(`${acc.entityId}::${normalizeCodeValue(acc.accountCode)}`, acc);
+    perAccountState.set(acc.id, {
+      accountId: acc.id,
+      accountCode: acc.accountCode,
+      entityId: acc.entityId,
+      bankName: acc.bankName,
+      openingBalanceDate: acc.openingBalanceDate || openingBalanceDate,
+      openingBalance: acc.openingBalance,
+      netActivityToCutoff: 0,
+      excludedUnverifiedInternalInflow: 0,
+      closingBalanceAtCutoff: acc.openingBalance,
+      transactionCount: 0,
+    });
   }
 
-  const getTxCutoffDate = (tx: TransactionRecord): string => {
-    const accDate = resolveAccountOpeningDate(
-      tx,
-      accountsById,
-      accountsByEntityCode,
-      effectiveOpeningDate,
-    );
-    if (isConsolidated) {
-      return accDate > effectiveOpeningDate ? accDate : effectiveOpeningDate;
-    }
-    return accDate;
-  };
+  // Mỗi tài khoản dùng ĐÚNG openingBalanceDate của riêng mình trước khi hợp nhất
+  const getTxCutoffDate = (tx: TransactionRecord): string =>
+    resolveAccountOpeningDate(tx, accountsById, accountsByEntityCode, openingBalanceDate);
 
   const transferGroups = computeInternalTransferGroups(activeTransactions);
   const groupByTxId = new Map<string, InternalTransferGroupStatus>();
@@ -2017,14 +2149,15 @@ export function computeCashBalanceBridge(params: {
   let excludedUnverifiedInternalInflow = 0;
   let inTransitInternalOutflow = 0;
   let sameOrFutureDayNet = 0;
+  let unassignedAccountTxCount = 0;
 
   for (const tx of filteredTx) {
-    const cutoff = getTxCutoffDate(tx);
+    const matchedAcc = resolveAccountForTransaction(tx, accountsById, accountsByEntityCode);
+    const cutoff = matchedAcc?.openingBalanceDate || openingBalanceDate;
     const signed = tx.direction === 'inflow' ? tx.amount : -tx.amount;
     const flowGroup = resolveTransactionFlowGroup(tx);
 
     if (tx.date < cutoff) {
-      // Đã nằm trong số dư đầu kỳ (trước mốc openingBalanceDate)
       if (!isConsolidated || flowGroup !== 'internal_transfer') {
         priorMonthsNetBeforeOpeningDate += signed;
       } else {
@@ -2043,7 +2176,22 @@ export function computeCashBalanceBridge(params: {
       continue;
     }
 
-    // Trong cửa sổ [cutoff, referenceDateISO)
+    // Trong cửa sổ [accountOpeningDate, referenceDateISO)
+    // 1) Cập nhật sổ từng tài khoản độc lập trước khi hợp nhất
+    if (matchedAcc) {
+      const accRow = perAccountState.get(matchedAcc.id)!;
+      accRow.transactionCount += 1;
+      if (isExcludedUnverifiedInternalInflow(tx)) {
+        accRow.excludedUnverifiedInternalInflow += tx.amount;
+      } else {
+        accRow.netActivityToCutoff += signed;
+        accRow.closingBalanceAtCutoff += signed;
+      }
+    } else {
+      unassignedAccountTxCount += 1;
+    }
+
+    // 2) Phân loại hợp nhất cho cầu nối dòng tiền
     if (flowGroup === 'operating') {
       operatingNetInWindow += signed;
     } else if (flowGroup === 'other_finance') {
@@ -2077,6 +2225,9 @@ export function computeCashBalanceBridge(params: {
     entityFilter,
     referenceDateISO,
     effectiveOpeningDate,
+    accountOpeningDateSummary,
+    accountBalances: Array.from(perAccountState.values()),
+    unassignedAccountTxCount,
     cashbookOpeningTotal,
     workspaceOpeningAdjustment,
     forecastBaseOpening,
@@ -2094,11 +2245,14 @@ export function computeCashBalanceBridge(params: {
 }
 
 /**
- * Tính dự báo dòng tiền kỳ 13 tuần (hỗ trợ tùy chọn What-if scenario không làm biến đổi dữ liệu gốc):
- * - Tôn trọng `openingBalanceDate` riêng từng tài khoản.
- * - Không tạo dự báo thu từ `contractOverpayment`.
- * - Áp dụng cùng quy tắc chuyển nội bộ thống nhất: chỉ loại trừ cặp đã khớp đủ chứng từ trong cùng cửa sổ;
- *   KHÔNG tự coi vế thu chuyển nội bộ chưa có chứng từ là tiền đang khả dụng.
+ * Tính dự báo dòng tiền kỳ 13 tuần (chuẩn KNA — Mục 9):
+ * - Áp dụng ngày chốt rõ ràng (`cutoffDateISO`, mặc định `referenceDateISO`) cho mọi số thực tế & công nợ:
+ *   khoản thu/chi sau ngày chốt không trừ ngược công nợ tại ngày chốt và không cộng làm số thực tế.
+ * - Tính riêng từng tài khoản theo ĐÚNG `openingBalanceDate` của chính tài khoản đó trước khi hợp nhất.
+ * - Khoản quá hạn: KHÔNG mặc định thu 100% ở Tuần 1; áp dụng đánh giá 3 trường hợp trên web (Thu đủ / Giảm nợ X% / Mất tiền)
+ *   kết hợp kịch bản Cơ sở / Thận trọng và tách riêng danh sách + tổng các khoản chưa có ngày.
+ * - Đầu tư: phân biệt rạch ròi NAV với tiền khả dụng; kết nối cổ tức/rút vốn/đáo hạn sau thuế phí; mặc định tái tục gốc nếu không chọn rút;
+ *   tự động loại trừ khoản đã có giao dịch thực để chống cộng trùng.
  */
 export function compute13WeekForecast(params: {
   openingBalanceAmount: number;
@@ -2112,19 +2266,47 @@ export function compute13WeekForecast(params: {
   allocationAnalysis?: ReceiptAllocationAnalysis;
   bankAccounts: BankAccountRecord[];
   referenceDateISO: string;
+  cutoffDateISO?: string;
+  overdueAssessments?: OverdueReceivableAssessment[];
+  investments?: InvestmentRecord[];
+  investmentCashflows?: InvestmentCashflowEvent[];
   scenario?: {
-    overdueCollectionPct?: number; // 0..100, default 100
+    preset?: ForecastScenarioPreset;
+    overdueCollectionPct?: number; // 0..100 áp dụng cho khoản quá hạn CHƯA đánh giá
+    unassessedOverdueDelayWeeks?: number; // Số tuần dời cho khoản chưa đánh giá (mặc định 1 = từ Tuần 2..4)
+    conservativeAssessedDelayWeeks?: number; // Số tuần dời an toàn cho khoản đã đánh giá ở kịch bản Thận trọng (mặc định 1)
     expenseShiftWeeks?: number; // 0..4, default 0
   };
 }): {
+  cutoffDateISO: string;
   effectiveOpeningBalance: number;
   effectiveOpeningDate: string;
+  accountOpeningDateSummary: string;
+  accountBalances: AccountCutoffBalance[];
+  scenarioPreset: ForecastScenarioPreset;
+  unassessedOverdueAssumptionPct: number;
+  unassessedOverdueSpreadLabel: string;
   buckets: WeeklyForecastBucket[];
   totalForecastInflow: number;
+  totalForecastOperatingInflow: number;
+  totalForecastOverdueInflow: number;
+  totalForecastInvestmentInflow: number;
   totalForecastOutflow: number;
+  totalForecastInvestmentOutflow: number;
   totalContractOverpayment: number;
   unscheduledReceivableTotal: number;
   unscheduledExpenseTotal: number;
+  unscheduledItems: UnscheduledForecastItem[];
+  overdueDetails: OverdueForecastItemDetail[];
+  overdueTotalRemaining: number;
+  overdueProjectedCashTotal: number;
+  overdueProjectedLossOrDiscountTotal: number;
+  overdueUnassessedTotal: number;
+  overdueAssessedCount: number;
+  overdueUnassessedCount: number;
+  investmentNavTotal: number;
+  investmentPrincipalTotal: number;
+  investmentDetails: InvestmentForecastItemDetail[];
   excludedUnverifiedInternalInflow: number;
 } {
   const {
@@ -2139,18 +2321,39 @@ export function compute13WeekForecast(params: {
     allocationAnalysis,
     bankAccounts,
     referenceDateISO,
+    cutoffDateISO,
+    overdueAssessments = [],
+    investments = [],
+    investmentCashflows = [],
     scenario,
   } = params;
 
-  const overdueFactor =
+  const effectiveCutoffISO =
+    cutoffDateISO && isValidCalendarDate(cutoffDateISO) ? cutoffDateISO : referenceDateISO;
+  const scenarioPreset: ForecastScenarioPreset = scenario?.preset ?? 'base';
+  const unassessedOverdueAssumptionPct =
     scenario?.overdueCollectionPct !== undefined
-      ? Math.max(0, Math.min(100, scenario.overdueCollectionPct)) / 100
-      : 1;
+      ? Math.max(0, Math.min(100, scenario.overdueCollectionPct))
+      : scenarioPreset === 'conservative'
+        ? 0
+        : 50;
+  const unassessedStartWeekOffset = Math.max(
+    0,
+    Math.min(6, Math.round(scenario?.unassessedOverdueDelayWeeks ?? 1)),
+  );
+  const conservativeAssessedDelayDays =
+    scenarioPreset === 'conservative'
+      ? Math.max(0, Math.round(scenario?.conservativeAssessedDelayWeeks ?? 1)) * 7
+      : 0;
   const expenseShiftDays = Math.max(0, Math.round(scenario?.expenseShiftWeeks ?? 0)) * 7;
 
   const activeContracts = contracts.filter(isActiveRecord);
   const activeExpenses = expenses.filter(isActiveRecord);
-  const activeTransactions = transactions.filter(isActiveRecord);
+  // Chỉ lấy giao dịch thực đến HẾT ngày chốt `effectiveCutoffISO`
+  const activeTransactionsToCutoff = transactions.filter(
+    (tx) => isActiveRecord(tx) && tx.date <= effectiveCutoffISO,
+  );
+  const activeInvestments = investments.filter(isActiveRecord);
 
   const isConsolidated = entityFilter === 'ALL';
   const filteredAccounts = isConsolidated
@@ -2162,18 +2365,32 @@ export function compute13WeekForecast(params: {
   const filteredExpenses = isConsolidated
     ? activeExpenses
     : activeExpenses.filter((e) => e.entityId === entityFilter);
-  const filteredTx = isConsolidated
-    ? activeTransactions
-    : activeTransactions.filter((t) => t.entityId === entityFilter);
+  const filteredTxToCutoff = isConsolidated
+    ? activeTransactionsToCutoff
+    : activeTransactionsToCutoff.filter((t) => t.entityId === entityFilter);
+  const filteredInvestments = isConsolidated
+    ? activeInvestments
+    : activeInvestments.filter((inv) => inv.entityId === entityFilter);
+  const filteredInvCashflows = isConsolidated
+    ? investmentCashflows
+    : investmentCashflows.filter((ev) => ev.entityId === entityFilter);
 
   const effectiveOpeningBalance = isConsolidated
     ? openingBalanceAmount
     : filteredAccounts.reduce((sum, acc) => sum + acc.openingBalance, 0);
-  const effectiveOpeningDate = isConsolidated
-    ? openingBalanceDate
-    : filteredAccounts[0]?.openingBalanceDate || openingBalanceDate;
 
-  const transferGroups = computeInternalTransferGroups(activeTransactions);
+  const accountDates = Array.from(
+    new Set(filteredAccounts.map((a) => a.openingBalanceDate).filter(Boolean)),
+  ).sort();
+  const effectiveOpeningDate = accountDates[0] || openingBalanceDate;
+  const accountOpeningDateSummary =
+    accountDates.length === 0
+      ? formatDateVN(openingBalanceDate)
+      : accountDates.length === 1
+        ? formatDateVN(accountDates[0])
+        : `Đa mốc theo TK (${formatDateVN(accountDates[0])} → ${formatDateVN(accountDates[accountDates.length - 1])})`;
+
+  const transferGroups = computeInternalTransferGroups(activeTransactionsToCutoff);
   const groupByTxId = new Map<string, InternalTransferGroupStatus>();
   for (const g of transferGroups) {
     for (const leg of [...g.outflows, ...g.inflows]) {
@@ -2183,22 +2400,27 @@ export function compute13WeekForecast(params: {
 
   const accountsById = new Map<string, BankAccountRecord>();
   const accountsByEntityCode = new Map<string, BankAccountRecord>();
+  const perAccountState = new Map<string, AccountCutoffBalance>();
   for (const acc of filteredAccounts) {
     accountsById.set(acc.id, acc);
     accountsByEntityCode.set(`${acc.entityId}::${normalizeCodeValue(acc.accountCode)}`, acc);
+    perAccountState.set(acc.id, {
+      accountId: acc.id,
+      accountCode: acc.accountCode,
+      entityId: acc.entityId,
+      bankName: acc.bankName,
+      openingBalanceDate: acc.openingBalanceDate || openingBalanceDate,
+      openingBalance: acc.openingBalance,
+      netActivityToCutoff: 0,
+      excludedUnverifiedInternalInflow: 0,
+      closingBalanceAtCutoff: acc.openingBalance,
+      transactionCount: 0,
+    });
   }
-  const getTxCutoffDate = (tx: TransactionRecord): string => {
-    const accDate = resolveAccountOpeningDate(
-      tx,
-      accountsById,
-      accountsByEntityCode,
-      effectiveOpeningDate,
-    );
-    if (isConsolidated) {
-      return accDate > effectiveOpeningDate ? accDate : effectiveOpeningDate;
-    }
-    return accDate;
-  };
+
+  // Mỗi tài khoản dùng ĐÚNG openingBalanceDate của riêng mình (KHÔNG ép bằng workspace hay TK đầu tiên)
+  const getTxCutoffDate = (tx: TransactionRecord): string =>
+    resolveAccountOpeningDate(tx, accountsById, accountsByEntityCode, openingBalanceDate);
 
   const eliminatedInPreWindow = new Set<string>();
   if (isConsolidated) {
@@ -2217,35 +2439,86 @@ export function compute13WeekForecast(params: {
 
   let excludedUnverifiedInternalInflow = 0;
   let runningBalance = effectiveOpeningBalance;
-  for (const tx of filteredTx) {
-    const cutoff = getTxCutoffDate(tx);
+  for (const tx of filteredTxToCutoff) {
+    const matchedAcc = resolveAccountForTransaction(tx, accountsById, accountsByEntityCode);
+    const cutoff = matchedAcc?.openingBalanceDate || openingBalanceDate;
     if (tx.date < cutoff || tx.date >= startDateISO) continue;
+    const signed = tx.direction === 'inflow' ? tx.amount : -tx.amount;
+
+    if (matchedAcc) {
+      const accRow = perAccountState.get(matchedAcc.id)!;
+      accRow.transactionCount += 1;
+      if (isExcludedUnverifiedInternalInflow(tx)) {
+        accRow.excludedUnverifiedInternalInflow += tx.amount;
+      } else {
+        accRow.netActivityToCutoff += signed;
+        accRow.closingBalanceAtCutoff += signed;
+      }
+    }
+
     const tg = groupByTxId.get(tx.id);
     if (isConsolidated && tg && eliminatedInPreWindow.has(tg.groupCode)) continue;
     if (isExcludedUnverifiedInternalInflow(tx)) {
       excludedUnverifiedInternalInflow += tx.amount;
       continue;
     }
-    runningBalance += tx.direction === 'inflow' ? tx.amount : -tx.amount;
+    runningBalance += signed;
   }
 
+  // Nếu có allocationAnalysis truyền sẵn nhưng cutoffDateISO khác referenceDateISO hoặc có giao dịch sau cutoff,
+  // tự tính lại theo đúng ngày chốt để chặn khoản thu sau ngày chốt làm giảm công nợ.
+  const hasPostCutoffTx = transactions.some(
+    (tx) => isActiveRecord(tx) && tx.date > effectiveCutoffISO,
+  );
   const globalAnalysis =
-    allocationAnalysis ??
-    (Array.isArray(receiptAllocations)
-      ? analyzeReceiptAllocations({
-          transactions,
-          allocations: receiptAllocations,
-          contracts,
-        })
-      : undefined);
+    !hasPostCutoffTx && allocationAnalysis
+      ? allocationAnalysis
+      : Array.isArray(receiptAllocations)
+        ? analyzeReceiptAllocations({
+            transactions: activeTransactionsToCutoff,
+            allocations: receiptAllocations,
+            contracts,
+            asOfDateISO: effectiveCutoffISO,
+          })
+        : undefined;
 
   const summaries = filteredContracts.map((c) =>
-    computeContractSummary(c, transactions, referenceDateISO, receiptAllocations, globalAnalysis),
+    computeContractSummary(
+      c,
+      activeTransactionsToCutoff,
+      effectiveCutoffISO,
+      receiptAllocations,
+      globalAnalysis,
+    ),
   );
   const totalContractOverpayment = summaries.reduce((s, c) => s + c.contractOverpayment, 0);
 
+  const assessmentMap = new Map<string, OverdueReceivableAssessment>();
+  for (const a of overdueAssessments) {
+    assessmentMap.set(a.id, a);
+    assessmentMap.set(buildOverdueAssessmentKey(a.contractId, a.installmentCode), a);
+  }
+
+  const unassessedSpreadLabel =
+    unassessedOverdueAssumptionPct === 0
+      ? '0% (loại trừ đến khi có đánh giá)'
+      : `${unassessedOverdueAssumptionPct}% giãn đều Tuần ${unassessedStartWeekOffset + 1}–${Math.min(13, unassessedStartWeekOffset + 3)}`;
+
   let unscheduledReceivableTotal = 0;
-  const scheduledReceivables: { date: string; amount: number }[] = [];
+  const unscheduledItems: UnscheduledForecastItem[] = [];
+  const scheduledOperatingReceivables: { date: string; amount: number }[] = [];
+  const scheduledOverdueReceivables: { date: string; amount: number }[] = [];
+  const overdueDetails: OverdueForecastItemDetail[] = [];
+
+  let overdueTotalRemaining = 0;
+  let overdueProjectedCashTotal = 0;
+  let overdueProjectedLossOrDiscountTotal = 0;
+  let overdueUnassessedTotal = 0;
+  let overdueAssessedCount = 0;
+  let overdueUnassessedCount = 0;
+
+  const endOfWeek13 = addDaysISO(startDateISO, 13 * 7 - 1);
+
   for (const sum of summaries) {
     let scheduledRem = 0;
     for (const inst of sum.installmentStates) {
@@ -2253,18 +2526,203 @@ export function compute13WeekForecast(params: {
       scheduledRem += inst.remaining;
       if (!inst.dueDate || !isValidCalendarDate(inst.dueDate)) {
         unscheduledReceivableTotal += inst.remaining;
+        unscheduledItems.push({
+          id: `unsched-rc-${sum.contract.id}-${inst.code}`,
+          kind: 'receivable_missing_date',
+          entityId: sum.contract.entityId,
+          code: sum.contract.code,
+          subCode: inst.code,
+          party: sum.contract.counterparty,
+          amount: inst.remaining,
+          reason: 'Đợt thu hợp đồng chưa có ngày dự kiến thu',
+        });
         continue;
       }
-      const adjustedAmount = inst.isOverdue
-        ? Math.round(inst.remaining * overdueFactor)
-        : inst.remaining;
-      if (adjustedAmount > 0) {
-        scheduledReceivables.push({ date: inst.dueDate, amount: adjustedAmount });
+
+      if (!inst.isOverdue) {
+        scheduledOperatingReceivables.push({ date: inst.dueDate, amount: inst.remaining });
+        continue;
+      }
+
+      // Xử lý khoản quá hạn theo đánh giá 3 trường hợp + Kịch bản Cơ sở / Thận trọng
+      overdueTotalRemaining += inst.remaining;
+      const assessmentKey = buildOverdueAssessmentKey(sum.contract.id, inst.code);
+      const assessment = assessmentMap.get(assessmentKey);
+
+      if (assessment) {
+        overdueAssessedCount += 1;
+        if (assessment.outcome === 'written_off') {
+          overdueProjectedLossOrDiscountTotal += inst.remaining;
+          overdueDetails.push({
+            assessmentKey,
+            contractId: sum.contract.id,
+            contractCode: sum.contract.code,
+            entityId: sum.contract.entityId,
+            counterparty: sum.contract.counterparty,
+            owner: sum.contract.owner,
+            installmentCode: inst.code,
+            originalDueDate: inst.dueDate,
+            remainingAmount: inst.remaining,
+            assessment,
+            effectiveOutcome: 'written_off',
+            assumedRecoveryPct: 0,
+            projectedCashAmount: 0,
+            projectedLossOrDiscountAmount: inst.remaining,
+            projectedDate: '',
+            assumptionLabel: 'Đánh giá: Mất tiền (0% vào dự báo)',
+            includedIn13Week: false,
+          });
+          continue;
+        }
+
+        const recoveryPct =
+          assessment.outcome === 'full_collection'
+            ? 100
+            : Math.max(0, Math.min(100, 100 - assessment.discountPct));
+        const projectedCash = Math.round((inst.remaining * recoveryPct) / 100);
+        const discountLoss = inst.remaining - projectedCash;
+        overdueProjectedLossOrDiscountTotal += discountLoss;
+
+        if (!assessment.expectedDate || !isValidCalendarDate(assessment.expectedDate)) {
+          // Đã đánh giá thu được nhưng chưa chốt ngày hẹn mới -> TÁCH RIÊNG sang danh sách chưa có ngày!
+          unscheduledReceivableTotal += projectedCash;
+          unscheduledItems.push({
+            id: `unsched-od-${assessmentKey}`,
+            kind: 'overdue_missing_expected_date',
+            entityId: sum.contract.entityId,
+            code: sum.contract.code,
+            subCode: inst.code,
+            party: sum.contract.counterparty,
+            amount: projectedCash,
+            reason: `Quá hạn đã đánh giá thu ${recoveryPct}% nhưng chưa nhập ngày dự kiến thu mới`,
+          });
+          overdueDetails.push({
+            assessmentKey,
+            contractId: sum.contract.id,
+            contractCode: sum.contract.code,
+            entityId: sum.contract.entityId,
+            counterparty: sum.contract.counterparty,
+            owner: sum.contract.owner,
+            installmentCode: inst.code,
+            originalDueDate: inst.dueDate,
+            remainingAmount: inst.remaining,
+            assessment,
+            effectiveOutcome: assessment.outcome,
+            assumedRecoveryPct: recoveryPct,
+            projectedCashAmount: projectedCash,
+            projectedLossOrDiscountAmount: discountLoss,
+            projectedDate: '',
+            assumptionLabel:
+              assessment.outcome === 'full_collection'
+                ? 'Thu đủ 100% · Thiếu ngày hẹn mới (tách ngoài 13 tuần)'
+                : `Giảm nợ ${assessment.discountPct}% (thu ${recoveryPct}%) · Thiếu ngày hẹn mới`,
+            includedIn13Week: false,
+          });
+          continue;
+        }
+
+        const rawTargetDate =
+          conservativeAssessedDelayDays > 0
+            ? addDaysISO(assessment.expectedDate, conservativeAssessedDelayDays)
+            : assessment.expectedDate;
+        const effectiveDate = rawTargetDate < startDateISO ? startDateISO : rawTargetDate;
+        const in13W = effectiveDate >= startDateISO && effectiveDate <= endOfWeek13;
+        if (in13W && projectedCash > 0) {
+          scheduledOverdueReceivables.push({ date: effectiveDate, amount: projectedCash });
+          overdueProjectedCashTotal += projectedCash;
+        }
+
+        const outcomeText =
+          assessment.outcome === 'full_collection'
+            ? 'Thu đủ 100%'
+            : `Giảm nợ ${assessment.discountPct}% (thu ${recoveryPct}%)`;
+        const delayNote =
+          conservativeAssessedDelayDays > 0
+            ? ` · Thận trọng lùi +${Math.round(conservativeAssessedDelayDays / 7)} tuần`
+            : '';
+
+        overdueDetails.push({
+          assessmentKey,
+          contractId: sum.contract.id,
+          contractCode: sum.contract.code,
+          entityId: sum.contract.entityId,
+          counterparty: sum.contract.counterparty,
+          owner: sum.contract.owner,
+          installmentCode: inst.code,
+          originalDueDate: inst.dueDate,
+          remainingAmount: inst.remaining,
+          assessment,
+          effectiveOutcome: assessment.outcome,
+          assumedRecoveryPct: recoveryPct,
+          projectedCashAmount: projectedCash,
+          projectedLossOrDiscountAmount: discountLoss,
+          projectedDate: effectiveDate,
+          assumptionLabel: `${outcomeText} · Dự kiến ${formatDateVN(effectiveDate)}${delayNote}`,
+          includedIn13Week: in13W && projectedCash > 0,
+        });
+      } else {
+        // CHƯA ĐƯỢC NGƯỜI PHỤ TRÁCH ĐÁNH GIÁ TRÊN WEB -> Không mặc định thu 100% ở Tuần 1!
+        overdueUnassessedCount += 1;
+        overdueUnassessedTotal += inst.remaining;
+        const projectedCash = Math.round((inst.remaining * unassessedOverdueAssumptionPct) / 100);
+        const haircut = inst.remaining - projectedCash;
+        overdueProjectedLossOrDiscountTotal += haircut;
+
+        const targetStartDate = addDaysISO(startDateISO, unassessedStartWeekOffset * 7);
+        if (projectedCash > 0) {
+          // Phân bổ đều sang 3 tuần (mặc định Tuần 2, Tuần 3, Tuần 4) thay vì dồn 100% vào Tuần 1
+          const trancheDates = [
+            targetStartDate,
+            addDaysISO(targetStartDate, 7),
+            addDaysISO(targetStartDate, 14),
+          ];
+          const basePart = Math.floor(projectedCash / 3);
+          const remainder = projectedCash - basePart * 3;
+          trancheDates.forEach((d, idx) => {
+            const amt = basePart + (idx === 0 ? remainder : 0);
+            if (amt > 0 && d <= endOfWeek13) {
+              scheduledOverdueReceivables.push({ date: d, amount: amt });
+            }
+          });
+          overdueProjectedCashTotal += projectedCash;
+        }
+
+        overdueDetails.push({
+          assessmentKey,
+          contractId: sum.contract.id,
+          contractCode: sum.contract.code,
+          entityId: sum.contract.entityId,
+          counterparty: sum.contract.counterparty,
+          owner: sum.contract.owner,
+          installmentCode: inst.code,
+          originalDueDate: inst.dueDate,
+          remainingAmount: inst.remaining,
+          effectiveOutcome: 'unassessed',
+          assumedRecoveryPct: unassessedOverdueAssumptionPct,
+          projectedCashAmount: projectedCash,
+          projectedLossOrDiscountAmount: haircut,
+          projectedDate: projectedCash > 0 ? targetStartDate : '',
+          assumptionLabel:
+            unassessedOverdueAssumptionPct === 0
+              ? 'Chưa đánh giá · Kịch bản Thận trọng: 0% (chờ người phụ trách xác nhận)'
+              : `Chưa đánh giá · Giả định ${scenarioPreset === 'conservative' ? 'Thận trọng' : 'Cơ sở'}: ${unassessedSpreadLabel}`,
+          includedIn13Week: projectedCash > 0,
+        });
       }
     }
+
     const unscheduledGap = Math.max(0, sum.totalRemaining - scheduledRem);
     if (unscheduledGap > 0) {
       unscheduledReceivableTotal += unscheduledGap;
+      unscheduledItems.push({
+        id: `unsched-gap-${sum.contract.id}`,
+        kind: 'contract_unallocated_gap',
+        entityId: sum.contract.entityId,
+        code: sum.contract.code,
+        party: sum.contract.counterparty,
+        amount: unscheduledGap,
+        reason: 'Giá trị hợp đồng còn lại chưa phân bổ vào các đợt lịch thu',
+      });
     }
   }
 
@@ -2272,10 +2730,19 @@ export function compute13WeekForecast(params: {
   const scheduledExpenses: { date: string; amount: number }[] = [];
   for (const exp of filteredExpenses) {
     if (exp.status === 'rejected') continue;
-    const metrics = computeExpenseMetrics(exp, referenceDateISO);
+    const metrics = computeExpenseMetrics(exp, effectiveCutoffISO);
     if (metrics.remainingExpected <= 0) continue;
     if (!exp.dueDate || !isValidCalendarDate(exp.dueDate)) {
       unscheduledExpenseTotal += metrics.remainingExpected;
+      unscheduledItems.push({
+        id: `unsched-exp-${exp.id}`,
+        kind: 'expense_missing_date',
+        entityId: exp.entityId,
+        code: exp.code,
+        party: exp.vendor,
+        amount: metrics.remainingExpected,
+        reason: 'Khoản chi dự kiến chưa có ngày dự kiến chi',
+      });
       continue;
     }
     const effectiveDue =
@@ -2283,9 +2750,186 @@ export function compute13WeekForecast(params: {
     scheduledExpenses.push({ date: effectiveDue, amount: metrics.remainingExpected });
   }
 
+  // ==================== ĐẦU TƯ -> DỰ BÁO 13 TUẦN (TÁCH NAV KHỎI TIỀN KHẢ DỤNG) ====================
+  const investmentNavTotal = filteredInvestments.reduce((s, i) => s + i.currentValue, 0);
+  const investmentPrincipalTotal = filteredInvestments.reduce((s, i) => s + i.principalAmount, 0);
+  const invById = new Map(filteredInvestments.map((i) => [i.id, i]));
+  const txByIdToCutoff = new Map(activeTransactionsToCutoff.map((t) => [t.id, t]));
+
+  const scheduledInvestmentInflows: { date: string; amount: number }[] = [];
+  const scheduledInvestmentOutflows: { date: string; amount: number }[] = [];
+  const investmentDetails: InvestmentForecastItemDetail[] = [];
+  const investmentsWithExplicitMaturityEvent = new Set<string>();
+
+  for (const ev of filteredInvCashflows) {
+    if (ev.status === 'cancelled') continue;
+    const inv = invById.get(ev.investmentId);
+    if (ev.eventType === 'principal_maturity') {
+      investmentsWithExplicitMaturityEvent.add(ev.investmentId);
+    }
+
+    // Kiểm tra giao dịch thực đã ghi nhận đến ngày chốt để chống cộng trùng
+    let alreadySettled = 0;
+    if (ev.status === 'settled') {
+      alreadySettled =
+        typeof ev.settledAmount === 'number'
+          ? ev.settledAmount
+          : ev.eventType === 'tax_or_fee'
+            ? ev.taxAndFeeAmount || ev.grossAmount
+            : Math.max(0, ev.grossAmount - ev.taxAndFeeAmount);
+    } else {
+      if (ev.settledTransactionId) {
+        const linkedTx = txByIdToCutoff.get(ev.settledTransactionId);
+        if (linkedTx) {
+          alreadySettled += linkedTx.amount;
+        }
+      }
+      for (const tx of activeTransactionsToCutoff) {
+        if (
+          tx.investmentCashflowId === ev.id &&
+          tx.id !== ev.settledTransactionId
+        ) {
+          alreadySettled += tx.amount;
+        }
+      }
+    }
+
+    const isOutflowEvent = ev.eventType === 'tax_or_fee';
+    const netPlanned = isOutflowEvent
+      ? Math.max(0, ev.taxAndFeeAmount > 0 ? ev.taxAndFeeAmount : ev.grossAmount)
+      : Math.max(0, ev.grossAmount - ev.taxAndFeeAmount);
+
+    let forecastNetCash = 0;
+    let includedIn13Week = false;
+    let exclusionReason: string | undefined;
+
+    if (ev.handling === 'rollover') {
+      exclusionReason = 'Tái tục gốc/lãi — không rút tiền về số dư tiền theo sổ';
+    } else if (ev.handling === 'reinvest') {
+      exclusionReason = 'Tái đầu tư cổ tức/lãi — không rút về số dư tiền theo sổ';
+    } else {
+      forecastNetCash = Math.max(0, netPlanned - alreadySettled);
+      if (forecastNetCash <= 0) {
+        exclusionReason = 'Đã ghi nhận đủ giao dịch thực — loại trừ để chống cộng trùng';
+      } else if (ev.scheduledDate < startDateISO || ev.scheduledDate > endOfWeek13) {
+        exclusionReason =
+          ev.scheduledDate < startDateISO
+            ? 'Ngày dự kiến trước kỳ 13 tuần (cần kiểm tra hoặc cập nhật ngày mới)'
+            : 'Ngày dự kiến nằm sau cửa sổ 13 tuần';
+      } else {
+        includedIn13Week = true;
+        if (isOutflowEvent) {
+          scheduledInvestmentOutflows.push({ date: ev.scheduledDate, amount: forecastNetCash });
+        } else {
+          scheduledInvestmentInflows.push({ date: ev.scheduledDate, amount: forecastNetCash });
+        }
+      }
+    }
+
+    investmentDetails.push({
+      id: ev.id,
+      investmentId: ev.investmentId,
+      investmentCode: ev.investmentCode || inv?.code || ev.investmentId,
+      investmentName: inv?.name || ev.title,
+      assetClass: inv?.assetClass || 'equity_fund',
+      entityId: ev.entityId,
+      eventType: ev.eventType,
+      title: ev.title,
+      scheduledDate: ev.scheduledDate,
+      grossAmount: ev.grossAmount,
+      taxAndFeeAmount: ev.taxAndFeeAmount,
+      netPlannedAmount: netPlanned,
+      alreadySettledAmount: alreadySettled,
+      forecastNetCashAmount: forecastNetCash,
+      handling: ev.handling,
+      includedIn13Week,
+      exclusionReason,
+    });
+  }
+
+  // Các khoản đầu tư có ngày đáo hạn (kỳ hạn/trái phiếu) trong 13 tuần mà chưa khai báo sự kiện riêng:
+  // - Cổ phiếu & chứng chỉ quỹ (equity_fund) hoặc không có maturityDate: KHÔNG tự tạo đáo hạn rút tiền!
+  // - Khoản có maturityDate: MẶC ĐỊNH TÁI TỤC (`rollover`), CHỈ cộng rút tiền khi đánh dấu `maturityAction === 'withdraw'`!
+  for (const inv of filteredInvestments) {
+    if (inv.status !== 'active') continue;
+    if (inv.assetClass === 'equity_fund') continue;
+    if (!inv.maturityDate || !isValidCalendarDate(inv.maturityDate)) continue;
+    if (inv.maturityDate < startDateISO || inv.maturityDate > endOfWeek13) continue;
+    if (investmentsWithExplicitMaturityEvent.has(inv.id)) continue;
+
+    const action = inv.maturityAction || 'rollover';
+    const taxPct = Math.max(0, Math.min(50, inv.estimatedTaxFeePct ?? 0));
+    const estTaxFee = Math.round((inv.principalAmount * taxPct) / 100);
+    const netPlanned = Math.max(0, inv.principalAmount - estTaxFee);
+
+    // Chống cộng trùng với giao dịch thực rút gốc đã ghi nhận theo investmentId
+    const alreadySettled = activeTransactionsToCutoff
+      .filter(
+        (tx) =>
+          tx.direction === 'inflow' &&
+          tx.investmentId === inv.id &&
+          tx.date >= inv.startDate,
+      )
+      .reduce((s, tx) => s + tx.amount, 0);
+
+    if (action !== 'withdraw') {
+      investmentDetails.push({
+        id: `auto-mat-${inv.id}`,
+        investmentId: inv.id,
+        investmentCode: inv.code,
+        investmentName: inv.name,
+        assetClass: inv.assetClass,
+        entityId: inv.entityId,
+        eventType: 'principal_maturity',
+        title: `Đáo hạn ${inv.name} (Mặc định tái tục)`,
+        scheduledDate: inv.maturityDate,
+        grossAmount: inv.principalAmount,
+        taxAndFeeAmount: estTaxFee,
+        netPlannedAmount: netPlanned,
+        alreadySettledAmount: alreadySettled,
+        forecastNetCashAmount: 0,
+        handling: 'rollover',
+        includedIn13Week: false,
+        exclusionReason: 'Đáo hạn mặc định tái tục gốc — không tự cộng tiền rút về quỹ',
+      });
+      continue;
+    }
+
+    const forecastNetCash = Math.max(0, netPlanned - alreadySettled);
+    const included = forecastNetCash > 0;
+    if (included) {
+      scheduledInvestmentInflows.push({ date: inv.maturityDate, amount: forecastNetCash });
+    }
+    investmentDetails.push({
+      id: `auto-mat-${inv.id}`,
+      investmentId: inv.id,
+      investmentCode: inv.code,
+      investmentName: inv.name,
+      assetClass: inv.assetClass,
+      entityId: inv.entityId,
+      eventType: 'principal_maturity',
+      title: `Đáo hạn rút gốc ${inv.name}`,
+      scheduledDate: inv.maturityDate,
+      grossAmount: inv.principalAmount,
+      taxAndFeeAmount: estTaxFee,
+      netPlannedAmount: netPlanned,
+      alreadySettledAmount: alreadySettled,
+      forecastNetCashAmount: forecastNetCash,
+      handling: 'withdraw_to_cash',
+      includedIn13Week: included,
+      exclusionReason: included
+        ? undefined
+        : 'Đã ghi nhận giao dịch thực thu hồi vốn — loại trừ để chống cộng trùng',
+    });
+  }
+
   const buckets: WeeklyForecastBucket[] = [];
   let totalForecastInflow = 0;
+  let totalForecastOperatingInflow = 0;
+  let totalForecastOverdueInflow = 0;
+  let totalForecastInvestmentInflow = 0;
   let totalForecastOutflow = 0;
+  let totalForecastInvestmentOutflow = 0;
 
   for (let w = 0; w < 13; w += 1) {
     const startDate = addDaysISO(startDateISO, w * 7);
@@ -2309,7 +2953,7 @@ export function compute13WeekForecast(params: {
 
     let actualInflow = 0;
     let actualOutflow = 0;
-    for (const tx of filteredTx) {
+    for (const tx of filteredTxToCutoff) {
       if (tx.date < getTxCutoffDate(tx)) continue;
       if (tx.date < startDate || tx.date > endDate) continue;
       const tg = groupByTxId.get(tx.id);
@@ -2322,26 +2966,55 @@ export function compute13WeekForecast(params: {
       else actualOutflow += tx.amount;
     }
 
-    let forecastInflow = 0;
-    for (const r of scheduledReceivables) {
-      const bucketHit =
-        w === 0 ? r.date <= endDate : r.date >= startDate && r.date <= endDate;
-      if (bucketHit) forecastInflow += r.amount;
+    let forecastOperatingInflow = 0;
+    for (const r of scheduledOperatingReceivables) {
+      if (r.date >= startDate && r.date <= endDate) {
+        forecastOperatingInflow += r.amount;
+      }
     }
 
-    let forecastOutflow = 0;
+    let forecastOverdueInflow = 0;
+    for (const r of scheduledOverdueReceivables) {
+      if (r.date >= startDate && r.date <= endDate) {
+        forecastOverdueInflow += r.amount;
+      }
+    }
+
+    let forecastInvestmentInflow = 0;
+    for (const invIn of scheduledInvestmentInflows) {
+      if (invIn.date >= startDate && invIn.date <= endDate) {
+        forecastInvestmentInflow += invIn.amount;
+      }
+    }
+
+    let forecastExpenseOutflow = 0;
     for (const e of scheduledExpenses) {
       const bucketHit =
         w === 0 ? e.date <= endDate : e.date >= startDate && e.date <= endDate;
-      if (bucketHit) forecastOutflow += e.amount;
+      if (bucketHit) forecastExpenseOutflow += e.amount;
     }
+
+    let forecastInvestmentOutflow = 0;
+    for (const invOut of scheduledInvestmentOutflows) {
+      if (invOut.date >= startDate && invOut.date <= endDate) {
+        forecastInvestmentOutflow += invOut.amount;
+      }
+    }
+
+    const forecastInflow =
+      forecastOperatingInflow + forecastOverdueInflow + forecastInvestmentInflow;
+    const forecastOutflow = forecastExpenseOutflow + forecastInvestmentOutflow;
 
     const netFlow = actualInflow + forecastInflow - actualOutflow - forecastOutflow;
     const closingBalance = opening + netFlow;
     runningBalance = closingBalance;
 
     totalForecastInflow += forecastInflow;
+    totalForecastOperatingInflow += forecastOperatingInflow;
+    totalForecastOverdueInflow += forecastOverdueInflow;
+    totalForecastInvestmentInflow += forecastInvestmentInflow;
     totalForecastOutflow += forecastOutflow;
+    totalForecastInvestmentOutflow += forecastInvestmentOutflow;
 
     buckets.push({
       weekIndex: w + 1,
@@ -2352,21 +3025,46 @@ export function compute13WeekForecast(params: {
       actualInflow,
       actualOutflow,
       forecastInflow,
+      forecastOperatingInflow,
+      forecastOverdueInflow,
+      forecastInvestmentInflow,
       forecastOutflow,
+      forecastInvestmentOutflow,
       netFlow,
       closingBalance,
     });
   }
 
   return {
+    cutoffDateISO: effectiveCutoffISO,
     effectiveOpeningBalance,
     effectiveOpeningDate,
+    accountOpeningDateSummary,
+    accountBalances: Array.from(perAccountState.values()),
+    scenarioPreset,
+    unassessedOverdueAssumptionPct,
+    unassessedOverdueSpreadLabel: unassessedSpreadLabel,
     buckets,
     totalForecastInflow,
+    totalForecastOperatingInflow,
+    totalForecastOverdueInflow,
+    totalForecastInvestmentInflow,
     totalForecastOutflow,
+    totalForecastInvestmentOutflow,
     totalContractOverpayment,
     unscheduledReceivableTotal,
     unscheduledExpenseTotal,
+    unscheduledItems,
+    overdueDetails,
+    overdueTotalRemaining,
+    overdueProjectedCashTotal,
+    overdueProjectedLossOrDiscountTotal,
+    overdueUnassessedTotal,
+    overdueAssessedCount,
+    overdueUnassessedCount,
+    investmentNavTotal,
+    investmentPrincipalTotal,
+    investmentDetails,
     excludedUnverifiedInternalInflow,
   };
 }
@@ -2445,6 +3143,137 @@ export function parseGoogleSheetUrl(
     return null;
   }
 }
+
+/**
+ * Dựng đường dẫn mở thẳng đúng tab nguồn trên Google Sheet (`#gid=<sheetId>`).
+ * - Nếu đã nhận diện được `gid` cho tab mục tiêu: trả về URL trỏ chính xác tới tab đó (`isExactTab = true`).
+ * - Nếu chưa có `gid` nhưng có URL bảng tính hợp lệ: mở trang bảng tính gốc (`isExactTab = false`).
+ * - Tuyệt đối lọc giao thức an toàn, không cho phép javascript:/data:.
+ */
+export function buildGoogleSheetTabUrl(params: {
+  sheetUrl?: string;
+  tabKey: import('./types.ts').RequiredSheetTabKey;
+  tabGids?: import('./types.ts').SheetTabGidMap;
+  fallbackUrl?: string;
+}): {
+  url: string | null;
+  isExactTab: boolean;
+  gid?: string;
+  spreadsheetId?: string;
+} {
+  const parsed = params.sheetUrl ? parseGoogleSheetUrl(params.sheetUrl) : null;
+  const rawGid = params.tabGids?.[params.tabKey];
+  const cleanGid =
+    typeof rawGid === 'string' && /^\d{1,20}$/.test(rawGid.trim()) ? rawGid.trim() : undefined;
+
+  if (parsed) {
+    if (cleanGid) {
+      return {
+        url: `https://docs.google.com/spreadsheets/d/${parsed.spreadsheetId}/edit#gid=${cleanGid}`,
+        isExactTab: true,
+        gid: cleanGid,
+        spreadsheetId: parsed.spreadsheetId,
+      };
+    }
+    return {
+      url: `https://docs.google.com/spreadsheets/d/${parsed.spreadsheetId}/edit`,
+      isExactTab: false,
+      spreadsheetId: parsed.spreadsheetId,
+    };
+  }
+
+  const safeFallback = safeExternalUrl(params.fallbackUrl);
+  return {
+    url: safeFallback,
+    isExactTab: false,
+  };
+}
+
+/**
+ * Xác định một bản ghi có đang thuộc nguồn quản lý trực tiếp bởi Google Sheet hay là bản ghi tạo cục bộ trên web.
+ */
+export function isSheetManagedRecord(
+  record: { id: string; sourceSpreadsheetId?: string; knaRowId?: string },
+  legacyPrefix: 'hd-sh-' | 'cp-sh-' | 'rcpt-sh-' | 'tx-rcpt-' | 'tx-sh-' | 'inv-sh-',
+): boolean {
+  if (record.sourceSpreadsheetId && record.sourceSpreadsheetId.trim().length > 0) {
+    return true;
+  }
+  return record.id.startsWith(legacyPrefix);
+}
+
+export interface DataEditGovernanceRule {
+  id: string;
+  domainLabel: string;
+  tabKey?: import('./types.ts').RequiredSheetTabKey;
+  primarySource: 'google_sheet' | 'web_enrichment';
+  sheetOwnedFields: string;
+  webOwnedFields: string;
+  syncConflictPolicy: string;
+}
+
+/**
+ * Quy tắc quản trị nguồn sửa dữ liệu thống nhất trên toàn ứng dụng:
+ * Google Sheet giữ sổ gốc tài chính; Web giữ phần bổ sung vận hành và tự động bảo toàn + gắn cờ rà soát nếu sổ gốc đổi.
+ */
+export const DATA_EDIT_GOVERNANCE_RULES: DataEditGovernanceRule[] = [
+  {
+    id: 'investments',
+    domainLabel: 'Danh mục Đầu tư tài chính',
+    tabKey: 'investments',
+    primarySource: 'google_sheet',
+    sheetOwnedFields:
+      'Mã khoản, Pháp nhân, Loại tài sản, Tên khoản, Tổ chức, Vốn gốc, Giá trị NAV, Lợi suất, Lãi thực nhận, Ngày giải ngân, Ngày đáo hạn',
+    webOwnedFields:
+      'Chính sách đáo hạn (Tái tục / Rút tiền / Mở), Thuế & phí ước tính (%), Ghi chú vận hành Web & Lịch dòng tiền đầu tư dự kiến (cổ tức, rút vốn)',
+    syncConflictPolicy:
+      'Sửa số liệu gốc luôn mở thẳng tab Đầu tư trên Google Sheet. Nếu Sheet đổi vốn gốc/NAV/ngày trên dòng đã cài chính sách Web -> giữ phần Web, ghi lịch sử và gắn cờ Cần rà soát.',
+  },
+  {
+    id: 'transactions',
+    domainLabel: 'Sổ Giao dịch thu chi & Đối chiếu',
+    tabKey: 'transactions',
+    primarySource: 'google_sheet',
+    sheetOwnedFields:
+      'Ngày giao dịch, Chiều Thu/Chi, Số tiền, Tài khoản ngân hàng, Pháp nhân, Diễn giải, Nhóm dòng tiền, Mã chuyển nội bộ, Mã sao kê gốc',
+    webOwnedFields:
+      'Xác nhận đối chiếu kế toán, Mã sao kê gắn bổ sung (khi Sheet trống), Mốc số dư sao kê cuối tháng & Bút toán điều chỉnh kỳ khóa',
+    syncConflictPolicy:
+      'Bảo toàn xác nhận đối chiếu và mã sao kê bổ sung của Web trong mọi lần đồng bộ. Nếu Sheet thay đổi số tiền/ngày/tài khoản/diễn giải hoặc gỡ dòng đã đối chiếu -> giữ dấu vết Web, ghi audit log và gắn cờ Cần rà soát.',
+  },
+  {
+    id: 'contracts',
+    domainLabel: 'Danh mục Hợp đồng & Lịch thu',
+    tabKey: 'contracts',
+    primarySource: 'google_sheet',
+    sheetOwnedFields:
+      'Toàn bộ mã hợp đồng, pháp nhân, khách hàng, tổng phải thu, % thu trước, lịch đợt nghiệm thu và chu kỳ định kỳ',
+    webOwnedFields:
+      'Đánh giá thu hồi khoản quá hạn 3 trường hợp (Thu đủ / Giảm nợ X% / Mất tiền) trên Dự báo 13 tuần (lưu độc lập, không bị Sheet ghi đè)',
+    syncConflictPolicy:
+      'Mọi chỉnh sửa hợp đồng mở thẳng tab Danh mục hợp đồng trên Google Sheet. Đánh giá quá hạn tách bộ sưu tập riêng và luôn tự giữ nguyên khi đồng bộ.',
+  },
+  {
+    id: 'receipts',
+    domainLabel: 'Tiền thực nhận (Phân bổ công nợ)',
+    tabKey: 'receipts',
+    primarySource: 'google_sheet',
+    sheetOwnedFields:
+      'Toàn bộ liên kết ID giao dịch, mã sao kê, mã hợp đồng, mã đợt và số tiền phân bổ N-N',
+    webOwnedFields: 'Không tạo dữ liệu cạnh tranh trên Web (chỉ đối chiếu và cảnh báo dòng lệch)',
+    syncConflictPolicy: 'Mọi chỉnh sửa phân bổ mở thẳng tab Tiền thực nhận trên Google Sheet.',
+  },
+  {
+    id: 'expenses',
+    domainLabel: 'Chi phí dự kiến & phát sinh',
+    tabKey: 'expenses',
+    primarySource: 'google_sheet',
+    sheetOwnedFields:
+      'Toàn bộ mã khoản chi, nhà cung cấp, số dự kiến, số phát sinh hóa đơn, hạn chi và đã chi lũy kế',
+    webOwnedFields: 'Không tạo dữ liệu cạnh tranh trên Web',
+    syncConflictPolicy: 'Mọi chỉnh sửa chi phí mở thẳng tab Chi phí trên Google Sheet.',
+  },
+];
 
 /**
  * Kiểm tra cấu trúc hàng tiêu đề & từng dòng dữ liệu bảng tính nhập vào (bắt buộc có cột Pháp nhân).
@@ -2731,3 +3560,109 @@ export function detectSuspectedDuplicates(params: {
 
   return groups.sort((a, b) => (a.severity === b.severity ? 0 : a.severity === 'high' ? -1 : 1));
 }
+
+/** Ngưỡng cảnh báo dữ liệu cũ ở chế độ Sheet thực (phút). */
+export const LIVE_STALE_THRESHOLD_MINUTES = 30;
+
+/**
+ * Đánh giá trạng thái độ tươi dữ liệu hiện hành:
+ * - Chế độ mẫu -> 'demo'
+ * - Chế độ Sheet thực chưa gắn link Google Sheet và chưa có phiên bản đồng bộ -> 'unconnected'
+ * - Chế độ Sheet thực chưa có mốc thành công hoặc đã quá ngưỡng 30 phút -> 'stale'
+ * - Còn lại -> 'fresh'
+ */
+export function evaluateDataFreshness(params: {
+  mode: 'demo' | 'live';
+  liveSheetUrl?: string;
+  publishedSyncVersion: number;
+  lastSuccessAt?: string | null;
+  nowMs?: number;
+  staleThresholdMinutes?: number;
+}): import('./types.ts').DataFreshnessInfo {
+  const threshold = params.staleThresholdMinutes ?? LIVE_STALE_THRESHOLD_MINUTES;
+  if (params.mode === 'demo') {
+    return {
+      status: 'demo',
+      minutesSinceSuccess: null,
+      staleThresholdMinutes: threshold,
+      label: 'Đang xem Dữ liệu mẫu minh họa',
+    };
+  }
+
+  const hasSheetLink = Boolean(params.liveSheetUrl && params.liveSheetUrl.trim().length > 0);
+  if (!hasSheetLink && params.publishedSyncVersion <= 0) {
+    return {
+      status: 'unconnected',
+      minutesSinceSuccess: null,
+      staleThresholdMinutes: threshold,
+      label: 'Chưa kết nối Google Sheet nguồn',
+    };
+  }
+
+  if (!params.lastSuccessAt) {
+    return {
+      status: 'stale',
+      minutesSinceSuccess: null,
+      staleThresholdMinutes: threshold,
+      label: 'Chưa có lần đồng bộ thành công — cần đồng bộ ngay',
+    };
+  }
+
+  const parsedMs = Date.parse(params.lastSuccessAt);
+  if (Number.isNaN(parsedMs)) {
+    return {
+      status: 'stale',
+      minutesSinceSuccess: null,
+      staleThresholdMinutes: threshold,
+      label: 'Không xác định thời điểm đồng bộ gần nhất',
+    };
+  }
+
+  const nowMs = params.nowMs ?? Date.now();
+  const diffMin = Math.max(0, Math.floor((nowMs - parsedMs) / 60_000));
+  if (diffMin >= threshold) {
+    const durationText =
+      diffMin >= 1440
+        ? `${Math.floor(diffMin / 1440)} ngày`
+        : diffMin >= 60
+          ? `${Math.floor(diffMin / 60)} giờ ${diffMin % 60 > 0 ? `${diffMin % 60} phút` : ''}`.trim()
+          : `${diffMin} phút`;
+    return {
+      status: 'stale',
+      minutesSinceSuccess: diffMin,
+      staleThresholdMinutes: threshold,
+      label: `Dữ liệu cũ (${durationText} chưa đồng bộ mới)`,
+    };
+  }
+
+  return {
+    status: 'fresh',
+    minutesSinceSuccess: diffMin,
+    staleThresholdMinutes: threshold,
+    label: diffMin === 0 ? 'Vừa đồng bộ' : `Cập nhật ${diffMin} phút trước`,
+  };
+}
+
+/**
+ * Xác định điểm số dư tiền theo sổ thấp nhất trong 13 tuần dự báo và tuần xảy ra.
+ * Nếu nhiều tuần có cùng mức đáy, ưu tiên tuần xảy ra sớm nhất để cảnh báo kịp thời.
+ */
+export function findLowest13WeekBalance(
+  buckets: import('./types.ts').WeeklyForecastBucket[],
+): import('./types.ts').LowestBalancePoint | null {
+  if (!buckets || buckets.length === 0) return null;
+  let lowest = buckets[0];
+  for (let i = 1; i < buckets.length; i += 1) {
+    if (buckets[i].closingBalance < lowest.closingBalance) {
+      lowest = buckets[i];
+    }
+  }
+  return {
+    amount: lowest.closingBalance,
+    weekIndex: lowest.weekIndex,
+    weekLabel: lowest.label,
+    startDate: lowest.startDate,
+    endDate: lowest.endDate,
+  };
+}
+

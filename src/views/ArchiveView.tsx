@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  CheckCircle2,
   ExternalLink,
+  FilePlus2,
+  Lock,
+  LockOpen,
   RefreshCw,
   Search,
   X,
@@ -11,6 +16,7 @@ import { useFinance, type ArchiveSubTab } from '../context/FinanceContext.tsx';
 import { KNA_DEFAULT_DRIVE_FOLDER } from '../domain/demoData.ts';
 import {
   analyzeReceiptAllocations,
+  buildGoogleSheetTabUrl,
   computeCashBalanceBridge,
   computeContractSummary,
   computeExpenseMetrics,
@@ -20,6 +26,7 @@ import {
   formatVND,
   hasTransactionVoucherEvidence,
   isActiveRecord,
+  isDateWithinActiveUnlockWindow,
   isExcludedUnverifiedInternalInflow,
   parseFinancialNumber,
   resolveTransactionFlowGroup,
@@ -29,6 +36,7 @@ import { paginateRows } from '../domain/reportAggregation.ts';
 import type {
   AccountMonthlyReconciliation,
   AllocationResolutionStatus,
+  CashflowDirection,
   ComputedContractSummary,
   ExpenseRecord,
   InternalTransferStatus,
@@ -36,6 +44,7 @@ import type {
   ReconciliationStatus,
   RequiredSheetTabKey,
   SyncRecordStatus,
+  TransactionRecord,
 } from '../domain/types.ts';
 
 function getAllocationStatusMeta(status: AllocationResolutionStatus): {
@@ -121,12 +130,17 @@ export default function ArchiveView() {
     currentUser,
     entityFilter,
     referenceDateISO,
+    selectedYear,
+    setSelectedYear,
     archiveDrilldown,
     clearArchiveDrilldown,
     syncLiveGoogleSheetNow,
     upsertBankStatementCheckpoint,
     removeBankStatementCheckpoint,
     updateTransactionConfirmation,
+    acknowledgeSyncReview,
+    createAdjustmentTransaction,
+    closePeriodUnlockWindow,
     setActiveTab,
     isSyncingSheet,
   } = useFinance();
@@ -134,10 +148,8 @@ export default function ArchiveView() {
   const [subTab, setSubTab] = useState<ArchiveSubTab>('contracts');
   const [searchTerm, setSearchTerm] = useState('');
   const [onlyNeedsAttention, setOnlyNeedsAttention] = useState(false);
+  const [onlySyncReview, setOnlySyncReview] = useState(false);
   const [showRemovedRecords, setShowRemovedRecords] = useState(false);
-  const [selectedYear, setSelectedYear] = useState<number>(
-    Number(referenceDateISO.slice(0, 4)) || 2026,
-  );
   const [selectedMonthKey, setSelectedMonthKey] = useState<string>(referenceDateISO.slice(0, 7));
   const [editingCheckpointAccountId, setEditingCheckpointAccountId] = useState<string | null>(null);
   const [cpBalanceInput, setCpBalanceInput] = useState('');
@@ -147,15 +159,33 @@ export default function ArchiveView() {
   const [cpError, setCpError] = useState<string | null>(null);
   const [cpSaving, setCpSaving] = useState(false);
   const [togglingTxId, setTogglingTxId] = useState<string | null>(null);
+  const [acknowledgingTxId, setAcknowledgingTxId] = useState<string | null>(null);
   const [selectedContractId, setSelectedContractId] = useState<string | null>(null);
   const [selectedExpense, setSelectedExpense] = useState<ExpenseRecord | null>(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [showTabValidationIssues, setShowTabValidationIssues] = useState(false);
 
+  // Modal lập bút toán điều chỉnh (ở kỳ mở) cho giao dịch kỳ đã khóa sổ
+  const [adjustingTx, setAdjustingTx] = useState<TransactionRecord | null>(null);
+  const [adjDate, setAdjDate] = useState(referenceDateISO);
+  const [adjDirection, setAdjDirection] = useState<CashflowDirection>('inflow');
+  const [adjAmountText, setAdjAmountText] = useState('');
+  const [adjDescription, setAdjDescription] = useState('');
+  const [adjStatementCode, setAdjStatementCode] = useState('');
+  const [adjReason, setAdjReason] = useState('');
+  const [adjError, setAdjError] = useState<string | null>(null);
+  const [savingAdj, setSavingAdj] = useState(false);
+
+  // Modal sửa xác nhận giao dịch trong cửa sổ mở khóa tạm thời (bắt buộc nhập lý do + audit log)
+  const [lockedEditTx, setLockedEditTx] = useState<TransactionRecord | null>(null);
+  const [lockedEditReason, setLockedEditReason] = useState('');
+  const [lockedEditError, setLockedEditError] = useState<string | null>(null);
+  const [savingLockedEdit, setSavingLockedEdit] = useState(false);
+
   useEffect(() => {
     setPage(1);
-  }, [subTab, entityFilter, searchTerm, onlyNeedsAttention, showRemovedRecords, selectedYear]);
+  }, [subTab, entityFilter, searchTerm, onlyNeedsAttention, onlySyncReview, showRemovedRecords, selectedYear]);
 
   // Nhận bộ lọc drill-down khi người dùng bấm từ Dashboard quản trị
   useEffect(() => {
@@ -388,19 +418,104 @@ export default function ArchiveView() {
     }
   };
 
+  const handleAcknowledgeTxReview = async (txId: string) => {
+    setAcknowledgingTxId(txId);
+    try {
+      await acknowledgeSyncReview({ recordType: 'transaction', recordId: txId });
+    } catch {
+      // Error surfaced via toast
+    } finally {
+      setAcknowledgingTxId(null);
+    }
+  };
+
+  const openAdjustmentModal = (tx: TransactionRecord) => {
+    setAdjustingTx(tx);
+    setAdjDate(
+      workspace.closedThroughDate && referenceDateISO <= workspace.closedThroughDate
+        ? `${workspace.closedThroughDate.slice(0, 8)}01`
+        : referenceDateISO,
+    );
+    setAdjDirection(tx.direction === 'inflow' ? 'outflow' : 'inflow');
+    setAdjAmountText(String(tx.amount));
+    setAdjDescription(`Điều chỉnh chênh lệch cho giao dịch ngày ${formatDateVN(tx.date)}`);
+    setAdjStatementCode('');
+    setAdjReason('');
+    setAdjError(null);
+  };
+
+  const handleSaveAdjustment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adjustingTx) return;
+    setAdjError(null);
+    const parsedAmount = parseFinancialNumber(adjAmountText);
+    if (parsedAmount === null || parsedAmount <= 0) {
+      setAdjError('Số tiền bút toán điều chỉnh phải lớn hơn 0.');
+      return;
+    }
+    setSavingAdj(true);
+    try {
+      await createAdjustmentTransaction({
+        originalTransactionId: adjustingTx.id,
+        date: adjDate.trim(),
+        direction: adjDirection,
+        amount: parsedAmount,
+        description: adjDescription,
+        statementCode: adjStatementCode.trim() || undefined,
+        reason: adjReason,
+      });
+      setAdjustingTx(null);
+    } catch (err) {
+      setAdjError(err instanceof Error ? err.message : 'Không thể tạo bút toán điều chỉnh.');
+    } finally {
+      setSavingAdj(false);
+    }
+  };
+
+  const handleSaveLockedEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!lockedEditTx) return;
+    setLockedEditError(null);
+    setSavingLockedEdit(true);
+    try {
+      await updateTransactionConfirmation({
+        transactionId: lockedEditTx.id,
+        confirmedByAccounting: !lockedEditTx.confirmedByAccounting,
+        reason: lockedEditReason,
+      });
+      setLockedEditTx(null);
+      setLockedEditReason('');
+    } catch (err) {
+      setLockedEditError(err instanceof Error ? err.message : 'Không thể sửa giao dịch kỳ khóa.');
+    } finally {
+      setSavingLockedEdit(false);
+    }
+  };
+
+  const activeUnlockWindow =
+    workspace.periodUnlockWindow && Date.now() <= workspace.periodUnlockWindow.expiresAtMs
+      ? workspace.periodUnlockWindow
+      : null;
+
+  const pendingSyncReviewTxs = useMemo(() => {
+    return transactions.filter(
+      (t) => (entityFilter === 'ALL' || t.entityId === entityFilter) && Boolean(t.syncReviewRequired),
+    );
+  }, [transactions, entityFilter]);
+
   const filteredTransactions = useMemo(() => {
     return transactions
-      .filter((t) => showRemovedRecords || isActiveRecord(t))
+      .filter((t) => (onlySyncReview ? Boolean(t.syncReviewRequired) : showRemovedRecords || isActiveRecord(t)))
       .filter((t) => entityFilter === 'ALL' || t.entityId === entityFilter)
-      .filter((t) => t.date.startsWith(`${selectedYear}-`))
+      .filter((t) => (onlySyncReview ? true : t.date.startsWith(`${selectedYear}-`)))
       .filter((t) => {
-        if (onlyNeedsAttention && hasTransactionVoucherEvidence(t)) return false;
+        if (onlyNeedsAttention && hasTransactionVoucherEvidence(t) && !t.syncReviewRequired) return false;
         if (!queryNorm) return true;
         const hay = `${t.statementCode || ''} ${t.knaRowId || ''} ${t.description} ${t.accountCode} ${t.transferGroupCode || ''} ${t.entityId}`.toLowerCase();
         return hay.includes(queryNorm);
       })
       .sort((a, b) => b.date.localeCompare(a.date));
-  }, [transactions, showRemovedRecords, entityFilter, selectedYear, onlyNeedsAttention, queryNorm]);
+  }, [transactions, onlySyncReview, showRemovedRecords, entityFilter, selectedYear, onlyNeedsAttention, queryNorm]);
 
   const paginatedContracts = useMemo(
     () => paginateRows(contractRows, page, pageSize),
@@ -422,14 +537,31 @@ export default function ArchiveView() {
   const activeFocusMeta: {
     tabKey: RequiredSheetTabKey;
     collection: PaginatedLedgerCollection;
+    tabLabel: string;
   } =
     subTab === 'contracts'
-      ? { tabKey: 'contracts', collection: 'contracts' }
+      ? {
+          tabKey: 'contracts',
+          collection: 'contracts',
+          tabLabel: workspace.sheetTabNames?.contracts || 'Danh mục hợp đồng',
+        }
       : subTab === 'receipts'
-        ? { tabKey: 'receipts', collection: 'receipt_allocations' }
+        ? {
+            tabKey: 'receipts',
+            collection: 'receipt_allocations',
+            tabLabel: workspace.sheetTabNames?.receipts || 'Tiền thực nhận',
+          }
         : subTab === 'expenses'
-          ? { tabKey: 'expenses', collection: 'expenses' }
-          : { tabKey: 'transactions', collection: 'transactions' };
+          ? {
+              tabKey: 'expenses',
+              collection: 'expenses',
+              tabLabel: workspace.sheetTabNames?.expenses || 'Chi phí',
+            }
+          : {
+              tabKey: 'transactions',
+              collection: 'transactions',
+              tabLabel: workspace.sheetTabNames?.transactions || 'Giao dịch thu chi',
+            };
 
   const activeTabValidationIssues = useMemo(() => {
     const sourceIssues =
@@ -439,10 +571,24 @@ export default function ArchiveView() {
     return sourceIssues.filter((item) => item.tabKey === activeFocusMeta.tabKey);
   }, [reportAggregate, activeFocusMeta.tabKey]);
 
-  const driveFolderUrl =
-    safeExternalUrl(workspace.liveSheetUrl) ||
-    safeExternalUrl(workspace.driveLinks.finance.url) ||
-    KNA_DEFAULT_DRIVE_FOLDER;
+  const activeSheetTabLink = useMemo(
+    () =>
+      buildGoogleSheetTabUrl({
+        sheetUrl: workspace.liveSheetUrl || workspace.masterSheetUrl,
+        tabKey: activeFocusMeta.tabKey,
+        tabGids: workspace.sheetTabGids,
+        fallbackUrl: workspace.driveLinks.finance.url || KNA_DEFAULT_DRIVE_FOLDER,
+      }),
+    [
+      workspace.liveSheetUrl,
+      workspace.masterSheetUrl,
+      activeFocusMeta.tabKey,
+      workspace.sheetTabGids,
+      workspace.driveLinks.finance.url,
+    ],
+  );
+
+  const driveFolderUrl = activeSheetTabLink.url || KNA_DEFAULT_DRIVE_FOLDER;
 
   const selectedContractFolderUrl = safeExternalUrl(selectedContractSummary?.contract.folderUrl);
 
@@ -455,7 +601,7 @@ export default function ArchiveView() {
             Lưu trữ <span className="italic text-[#208D79]">sổ sách</span> KNA
           </h1>
           <p className="mt-1 text-sm text-[#4B5563]">
-            Phản ánh trực tiếp toàn bộ dữ liệu nhập từ Google Sheet theo đúng cấu trúc Hợp đồng, Tiền thực nhận, Chi phí và Đối chiếu theo tháng.
+            Sổ gốc tài chính nhập và sửa trực tiếp trên từng tab Google Sheet; phần xác nhận đối chiếu và mốc sao kê trên Web được tự động bảo toàn khi đồng bộ.
           </p>
         </div>
 
@@ -464,9 +610,17 @@ export default function ArchiveView() {
             href={driveFolderUrl}
             target="_blank"
             rel="noopener noreferrer"
+            title={
+              activeSheetTabLink.isExactTab
+                ? `Mở đúng tab "${activeFocusMeta.tabLabel}" (#gid=${activeSheetTabLink.gid}) trên Google Sheet`
+                : `Mở Google Sheet để sửa tab "${activeFocusMeta.tabLabel}"`
+            }
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] border border-[#DFE6F7] bg-white text-[#0F1C3F] hover:bg-[#F6F8FC] transition-colors whitespace-nowrap shrink-0"
           >
-            Mở Google Sheet gốc
+            Mở tab {activeFocusMeta.tabLabel}
+            {activeSheetTabLink.isExactTab && (
+              <span className="font-mono text-[10px] text-[#6B7280]">#{activeSheetTabLink.gid}</span>
+            )}
             <ExternalLink className="w-3.5 h-3.5 text-[#208D79]" />
           </a>
           <button
@@ -1168,13 +1322,13 @@ export default function ArchiveView() {
             <table className="w-full text-sm">
               <thead>
                 <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-xs text-[#4B5563]">
-                  <th className="px-4 py-3 text-left font-medium">Mã khoản chi (B) & Nhóm (J)</th>
-                  <th className="px-4 py-3 text-left font-medium">Nội dung & NCC</th>
-                  <th className="px-4 py-3 text-left font-medium">Kế hoạch (G) · Hành vi (K)</th>
-                  <th className="px-4 py-3 text-right font-medium">Dự kiến (N) / Phát sinh (O)</th>
-                  <th className="px-4 py-3 text-right font-medium">Đã chi (V)</th>
-                  <th className="px-4 py-3 text-right font-medium">Còn dự kiến chi (Y)</th>
-                  <th className="px-4 py-3 text-left font-medium">Hạn chi (P)</th>
+                  <th className="px-4 py-3 text-left font-medium">Mã khoản chi &amp; Nhóm</th>
+                  <th className="px-4 py-3 text-left font-medium">Nội dung &amp; Nhà cung cấp</th>
+                  <th className="px-4 py-3 text-left font-medium">Kế hoạch · Hành vi chi phí</th>
+                  <th className="px-4 py-3 text-right font-medium">Dự kiến / Thực tế phát sinh</th>
+                  <th className="px-4 py-3 text-right font-medium">Đã thanh toán</th>
+                  <th className="px-4 py-3 text-right font-medium">Còn phải thanh toán</th>
+                  <th className="px-4 py-3 text-left font-medium">Hạn thanh toán</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5ECF8]">
@@ -1667,7 +1821,7 @@ export default function ArchiveView() {
                   Kiểm tra ghép cặp Chuyển nội bộ ({transferGroups.length} nhóm)
                 </h3>
                 <p className="text-xs text-[#6B7280] mt-0.5">
-                  Chỉ các cặp đủ 2 vế, khớp tiền, đủ chứng từ (xác nhận kế toán + có mã sao kê) và cùng kỳ mới được loại trừ khỏi dòng tiền hợp nhất. Vế thu chưa có chứng từ KHÔNG được tính là tiền đang khả dụng.
+                  Chỉ các cặp đủ 2 vế, khớp tiền, đủ chứng từ (xác nhận kế toán + có mã sao kê) và cùng kỳ mới được loại trừ khỏi dòng tiền hợp nhất. Vế thu chưa có chứng từ KHÔNG được cộng vào số dư tiền theo sổ.
                 </p>
               </div>
             </div>
@@ -1698,7 +1852,7 @@ export default function ArchiveView() {
                           ? 'Đầy đủ xác nhận kế toán và mã sao kê trên tất cả các vế.'
                           : `${g.unverifiedLegCount} vế thiếu xác nhận kế toán hoặc thiếu mã sao kê.`}
                         {g.unverifiedInflowAmount > 0
-                          ? ` Đã loại trừ ${formatVND(g.unverifiedInflowAmount, true)} vế thu chưa có chứng từ khỏi tiền đang khả dụng.`
+                          ? ` Đã loại trừ ${formatVND(g.unverifiedInflowAmount, true)} vế thu chưa có chứng từ khỏi số dư tiền theo sổ.`
                           : ''}
                         {g.inTransitOutflowAmount > 0
                           ? ` Tiền đang chuyển (chưa về vế thu): ${formatVND(g.inTransitOutflowAmount, true)}.`
@@ -1805,7 +1959,7 @@ export default function ArchiveView() {
               {cashBalanceBridge.excludedUnverifiedInternalInflow > 0 && (
                 <div className="px-5 py-2.5 flex items-center justify-between gap-4 bg-[#FEF2F2]/70">
                   <span className="text-[#991B1B] font-medium">
-                    Vế thu chuyển nội bộ CHƯA có chứng từ (không cộng vào tiền đang khả dụng)
+                    Vế thu chuyển nội bộ CHƯA có chứng từ (không cộng vào số dư tiền theo sổ)
                   </span>
                   <span className="font-mono tabular-nums font-semibold text-[#DC2626]">
                     Đã loại {formatVND(cashBalanceBridge.excludedUnverifiedInternalInflow)}
@@ -1814,7 +1968,7 @@ export default function ArchiveView() {
               )}
               <div className="px-5 py-3 flex items-center justify-between gap-4 bg-[#F6F8FC] font-semibold">
                 <span className="text-[#0F1C3F]">
-                  = Số dư đầu Tuần 1 trên Dự báo 13 tuần (Tiền đang khả dụng)
+                  = Số dư tiền theo sổ đầu Tuần 1 (Chưa trừ tiền hạn chế sử dụng)
                 </span>
                 <span className="font-mono tabular-nums text-sm text-[#0F1C3F]">
                   {formatVND(cashBalanceBridge.reconciledForecastOpeningCash)}
@@ -1836,13 +1990,63 @@ export default function ArchiveView() {
 
           {/* 5. Nhật ký giao dịch thu chi */}
           <div className="bg-white rounded-xl border border-[#DFE6F7] overflow-hidden">
+            {activeUnlockWindow && (
+              <div className="px-5 py-3 bg-[#FEF2F2] border-b border-[#DC2626]/25 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-start gap-2 text-[#991B1B]">
+                  <LockOpen className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold">
+                      Cửa sổ mở khóa tạm thời đang bật ({formatDateVN(activeUnlockWindow.unlockedFromDate)} →{' '}
+                      {formatDateVN(activeUnlockWindow.unlockedThroughDate)}) — Hết hạn lúc{' '}
+                      {new Date(activeUnlockWindow.expiresAt).toLocaleTimeString('vi-VN')}
+                    </p>
+                    <p className="text-[11px] text-[#7F1D1D]">
+                      Lý do: {activeUnlockWindow.reason} (Bởi {activeUnlockWindow.unlockedByEmail})
+                    </p>
+                  </div>
+                </div>
+                {currentUser.role === 'admin' && (
+                  <button
+                    type="button"
+                    onClick={() => closePeriodUnlockWindow()}
+                    className="px-3 py-1 rounded-[6px] bg-[#DC2626] hover:bg-[#B91C1C] text-white font-medium cursor-pointer shrink-0"
+                  >
+                    Khóa lại ngay
+                  </button>
+                )}
+              </div>
+            )}
+            {pendingSyncReviewTxs.length > 0 && (
+              <div className="px-5 py-3 bg-[#FFFBEB] border-b border-[#D97706]/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-start gap-2 text-[#92400E]">
+                  <AlertTriangle className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold">
+                      Có {pendingSyncReviewTxs.length} giao dịch đã xác nhận trên Web bị Google Sheet thay đổi sổ gốc
+                    </p>
+                    <p className="text-[11px] text-[#92400E]/90">
+                      Hệ thống đã tự động giữ nguyên xác nhận đối chiếu / mã sao kê bổ sung từ Web và ghi nhật ký kiểm toán. Hãy kiểm tra và xác nhận rà soát từng dòng bên dưới.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOnlySyncReview((v) => !v)}
+                  className="px-3 py-1 rounded-[6px] border border-[#D97706]/50 bg-white hover:bg-[#FEF3C7] text-[#92400E] font-semibold cursor-pointer shrink-0"
+                >
+                  {onlySyncReview
+                    ? 'Hiện tất cả giao dịch'
+                    : `Chỉ xem ${pendingSyncReviewTxs.length} dòng cần rà soát`}
+                </button>
+              </div>
+            )}
             <div className="px-5 py-3.5 border-b border-[#E5ECF8] flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-[#0F1C3F]">
                   Nhật ký giao dịch thu chi ({filteredTransactions.length} dòng)
                 </h3>
                 <p className="text-xs text-[#6B7280] mt-0.5">
-                  Dữ liệu mới nhập từ Google Sheet mặc định ở trạng thái Chưa xác nhận đối chiếu ngân hàng cho đến khi có cột xác nhận trên Sheet hoặc được kế toán xác nhận kèm mã sao kê.
+                  Sửa số tiền/ngày/diễn giải thực hiện trên tab Google Sheet; xác nhận đối chiếu trên Web được tự giữ khi đồng bộ. Kỳ đã khóa sổ ({workspace.closedThroughDate ? `≤ ${formatDateVN(workspace.closedThroughDate)}` : 'chưa thiết lập'}) bị chặn sửa âm thầm.
                 </p>
               </div>
             </div>
@@ -1854,7 +2058,7 @@ export default function ArchiveView() {
                     <th className="px-4 py-2.5 text-left font-medium">Pháp nhân · TK</th>
                     <th className="px-4 py-2.5 text-left font-medium">Nhóm dòng tiền</th>
                     <th className="px-4 py-2.5 text-left font-medium">Diễn giải</th>
-                    <th className="px-4 py-2.5 text-left font-medium">Chứng từ & Đối chiếu</th>
+                    <th className="px-4 py-2.5 text-left font-medium">Chứng từ & Kiểm soát khóa sổ</th>
                     <th className="px-4 py-2.5 text-right font-medium">Số tiền</th>
                   </tr>
                 </thead>
@@ -1873,11 +2077,32 @@ export default function ArchiveView() {
                     const isLocked = Boolean(
                       workspace.closedThroughDate && tx.date <= workspace.closedThroughDate,
                     );
-                    const canToggle = !isRemoved && (!isLocked || currentUser.role === 'admin');
+                    const canSilentToggle = !isRemoved && !isLocked;
+                    const canAdminUnlockedEdit =
+                      !isRemoved &&
+                      isLocked &&
+                      currentUser.role === 'admin' &&
+                      isDateWithinActiveUnlockWindow(tx.date, workspace, currentUser.uid);
                     return (
-                      <tr key={tx.id} className={`hover:bg-[#F6F8FC] ${isRemoved ? 'bg-[#F9FAFB] opacity-75' : ''}`}>
+                      <tr
+                        key={tx.id}
+                        className={`hover:bg-[#F6F8FC] ${
+                          tx.syncReviewRequired
+                            ? 'bg-[#FFFBEB]/55'
+                            : isRemoved
+                              ? 'bg-[#F9FAFB] opacity-75'
+                              : ''
+                        }`}
+                      >
                         <td className="px-4 py-2.5 font-mono tabular-nums text-[#0F1C3F]">
-                          <p>{formatDateVN(tx.date)}</p>
+                          <div className="flex items-center gap-1">
+                            <span>{formatDateVN(tx.date)}</span>
+                            {isLocked && (
+                              <span title={`Thuộc kỳ đã khóa sổ <= ${workspace.closedThroughDate}`}>
+                                <Lock className="w-3 h-3 text-[#6B7280]" />
+                              </span>
+                            )}
+                          </div>
                           <p className={tx.statementCode?.trim() ? 'text-[#6B7280]' : 'text-[#D97706]'}>
                             {tx.statementCode?.trim() || 'Thiếu mã sao kê'}
                           </p>
@@ -1890,7 +2115,7 @@ export default function ArchiveView() {
                           <p>{groupLabel}</p>
                           {excludedInternal && (
                             <p className="text-[11px] font-medium text-[#DC2626]">
-                              Không tính vào tiền khả dụng
+                              Không cộng vào số dư tiền theo sổ
                             </p>
                           )}
                           {isRemoved && (
@@ -1899,12 +2124,36 @@ export default function ArchiveView() {
                         </td>
                         <td className="px-4 py-2.5 text-[#111827] max-w-md">
                           <p>{tx.description}</p>
+                          {tx.adjustmentOfId && (
+                            <p className="text-[11px] font-medium text-[#142554] bg-[#EEF2FA] inline-block px-1.5 py-0.5 rounded mt-1">
+                              Bút toán điều chỉnh cho {tx.adjustmentOfId}
+                              {tx.adjustmentReason ? ` · ${tx.adjustmentReason}` : ''}
+                            </p>
+                          )}
                           {tx.knaRowId && (
                             <p className="text-[11px] font-mono text-[#6B7280] mt-0.5">
                               {tx.knaRowId}
                               {tx.sourceTabName ? ` · ${tx.sourceTabName}` : ''}
                               {tx.syncVersion ? ` · v${tx.syncVersion}` : ''}
                             </p>
+                          )}
+                          {tx.syncReviewRequired && (
+                            <div className="mt-2 p-2 rounded-lg bg-[#FFFBEB] border border-[#D97706]/40 text-[11px] text-[#92400E] space-y-1">
+                              <p className="font-semibold flex items-center gap-1">
+                                <AlertTriangle className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
+                                Cần rà soát sau đồng bộ · Đã giữ xác nhận Web
+                              </p>
+                              {tx.syncReviewSummary && <p>{tx.syncReviewSummary}</p>}
+                              <button
+                                type="button"
+                                disabled={acknowledgingTxId === tx.id}
+                                onClick={() => handleAcknowledgeTxReview(tx.id)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#142554] hover:bg-[#1C3475] text-white font-medium disabled:opacity-50 cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3 h-3" />
+                                {acknowledgingTxId === tx.id ? 'Đang xác nhận...' : 'Xác nhận đã rà soát'}
+                              </button>
+                            </div>
                           )}
                         </td>
                         <td className="px-4 py-2.5">
@@ -1923,7 +2172,17 @@ export default function ArchiveView() {
                                 ? 'Đã XN · Thiếu mã sao kê'
                                 : 'Chưa xác nhận đối chiếu'}
                           </p>
-                          {canToggle && (
+                          {tx.appEnrichedAt && (
+                            <p className="text-[10px] text-[#4B5563]">
+                              Bảo toàn phần Web{tx.appEnrichedByEmail ? ` · ${tx.appEnrichedByEmail}` : ''}
+                            </p>
+                          )}
+                          {!tx.syncReviewRequired && tx.syncReviewedAt && (
+                            <p className="text-[10px] text-[#208D79]">
+                              Đã rà soát{tx.syncReviewedByEmail ? ` · ${tx.syncReviewedByEmail}` : ''}
+                            </p>
+                          )}
+                          {canSilentToggle && (
                             <button
                               type="button"
                               disabled={togglingTxId === tx.id}
@@ -1936,6 +2195,36 @@ export default function ArchiveView() {
                                   ? 'Gỡ xác nhận'
                                   : 'Xác nhận đối chiếu'}
                             </button>
+                          )}
+                          {isLocked && !isRemoved && (
+                            <div className="mt-1 flex flex-wrap items-center gap-2">
+                              <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#4B5563] bg-[#F1F5F9] px-1.5 py-0.5 rounded">
+                                <Lock className="w-2.5 h-2.5" />
+                                Kỳ đã khóa
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => openAdjustmentModal(tx)}
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#142554] hover:text-[#208D79] cursor-pointer"
+                              >
+                                <FilePlus2 className="w-3 h-3" />
+                                Bút toán điều chỉnh
+                              </button>
+                              {canAdminUnlockedEdit && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setLockedEditTx(tx);
+                                    setLockedEditReason('');
+                                    setLockedEditError(null);
+                                  }}
+                                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[#DC2626] hover:underline cursor-pointer"
+                                >
+                                  <LockOpen className="w-3 h-3" />
+                                  Sửa trong cửa sổ mở khóa
+                                </button>
+                              )}
+                            </div>
                           )}
                         </td>
                         <td
@@ -1969,14 +2258,19 @@ export default function ArchiveView() {
         </div>
       )}
 
-      {/* Lịch sử đồng bộ Google Sheet gọn gàng */}
+      {/* Lịch sử đồng bộ gần nhất */}
       {syncBatches.length > 0 && (
         <section className="bg-white rounded-xl border border-[#DFE6F7] p-5">
-          <h3 className="text-sm font-semibold text-[#0F1C3F]">Lịch sử đồng bộ Google Sheet gần nhất</h3>
+          <h3 className="text-sm font-semibold text-[#0F1C3F]">Lịch sử đồng bộ dữ liệu gần nhất</h3>
           <div className="mt-3 divide-y divide-[#E5ECF8]">
             {syncBatches.slice(0, 4).map((b) => (
               <div key={b.id} className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="min-w-0">
+                <div className="min-w-0 flex flex-wrap items-center gap-2">
+                  {b.source === 'demo_sample' && (
+                    <span className="text-[10px] font-semibold uppercase tracking-wide text-[#92400E] bg-[#FEF3C7] px-1.5 py-0.5 rounded">
+                      Dữ liệu mẫu
+                    </span>
+                  )}
                   <p className="text-[#111827]">{b.summary || `Đồng bộ ${b.processedRows}/${b.totalRows} dòng`}</p>
                 </div>
                 <span className="font-mono tabular-nums text-[#6B7280] shrink-0">
@@ -2165,46 +2459,46 @@ export default function ArchiveView() {
             <div className="flex-1 overflow-y-auto p-6 space-y-4 text-xs">
               <dl className="divide-y divide-[#E5ECF8] border border-[#DFE6F7] rounded-lg">
                 <div className="p-3 flex justify-between gap-4">
-                  <dt className="text-[#6B7280]">Theo kế hoạch (G)</dt>
+                  <dt className="text-[#6B7280]">Phân loại kế hoạch</dt>
                   <dd className="font-semibold text-[#0F1C3F]">
                     {selectedExpense.planType === 'unplanned' ? 'Ngoài kế hoạch' : 'Trong kế hoạch'}
                   </dd>
                 </div>
                 <div className="p-3 flex justify-between gap-4">
-                  <dt className="text-[#6B7280]">Kiểu phát sinh (H) & Nhóm (J)</dt>
+                  <dt className="text-[#6B7280]">Kiểu phát sinh &amp; Nhóm định kỳ</dt>
                   <dd className="font-medium text-[#111827] text-right">
                     {selectedExpense.recurrenceType === 'recurring' ? 'Định kỳ' : 'Một lần'}
                     {selectedExpense.recurringGroupCode ? ` · ${selectedExpense.recurringGroupCode}` : ''}
                   </dd>
                 </div>
                 <div className="p-3 flex justify-between gap-4">
-                  <dt className="text-[#6B7280]">Hành vi chi phí (K)</dt>
+                  <dt className="text-[#6B7280]">Hành vi chi phí</dt>
                   <dd className="font-medium text-[#111827]">
                     {selectedExpense.costBehavior === 'fixed' ? 'Cố định' : 'Biến đổi'}
                   </dd>
                 </div>
                 <div className="p-3 flex justify-between gap-4">
-                  <dt className="text-[#6B7280]">Cơ sở tính / yếu tố phát sinh (L)</dt>
+                  <dt className="text-[#6B7280]">Cơ sở tính / yếu tố phát sinh</dt>
                   <dd className="text-[#111827] text-right max-w-xs">
                     {selectedExpense.calculationBasis || '—'}
                   </dd>
                 </div>
                 {selectedExpense.unplannedReason && (
                   <div className="p-3 flex justify-between gap-4 bg-[#FEF2F2]/60">
-                    <dt className="text-[#991B1B] font-medium">Lý do ngoài kế hoạch (M)</dt>
+                    <dt className="text-[#991B1B] font-medium">Lý do ngoài kế hoạch</dt>
                     <dd className="text-[#991B1B] text-right max-w-xs">
                       {selectedExpense.unplannedReason}
                     </dd>
                   </div>
                 )}
                 <div className="p-3 flex justify-between gap-4">
-                  <dt className="text-[#6B7280]">Ba mốc ngày (F / P / W)</dt>
+                  <dt className="text-[#6B7280]">Các mốc ngày chi phí</dt>
                   <dd className="font-mono tabular-nums text-[#0F1C3F] text-right">
                     Phát sinh: {formatDateVN(selectedExpense.incurredDate)} · Dự kiến: {formatDateVN(selectedExpense.dueDate)} · Chi gần nhất: {formatDateVN(selectedExpense.latestPaymentDate)}
                   </dd>
                 </div>
                 <div className="p-3 flex justify-between gap-4">
-                  <dt className="text-[#6B7280]">Xác nhận chưa chi (U)</dt>
+                  <dt className="text-[#6B7280]">Xác nhận chưa thanh toán</dt>
                   <dd className="font-medium text-[#111827]">
                     {selectedExpense.confirmedUnpaid ? 'Đã xác nhận chưa thanh toán' : 'Không đánh dấu'}
                   </dd>
@@ -2227,6 +2521,206 @@ export default function ArchiveView() {
                 )}
               </dl>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal lập Bút toán điều chỉnh ở kỳ mở cho giao dịch kỳ đã khóa sổ */}
+      {adjustingTx && (
+        <div
+          className="fixed inset-0 z-50 bg-[#0F1C3F]/55 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setAdjustingTx(null)}
+        >
+          <div
+            className="w-full max-w-lg bg-white rounded-xl border border-[#DFE6F7] overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 bg-[#0F1C3F] text-white flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-semibold">Lập Bút toán điều chỉnh (Kỳ đang mở)</h2>
+                <p className="text-xs text-[#BECCF0] mt-0.5">
+                  Giữ nguyên giao dịch gốc kỳ khóa ({adjustingTx.id} · {formatDateVN(adjustingTx.date)}) và ghi nhận bút toán mới kèm audit log.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAdjustingTx(null)}
+                className="p-1 rounded text-[#BECCF0] hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveAdjustment} className="p-6 space-y-4 text-xs">
+              {adjError && (
+                <div className="p-3 rounded-lg bg-[#FEF2F2] text-[#DC2626] border border-[#DC2626]/25">
+                  {adjError}
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-[#374151] mb-1">
+                    Ngày ghi nhận (phải &gt; {workspace.closedThroughDate || 'kỳ khóa'}) *
+                  </label>
+                  <input
+                    type="date"
+                    value={adjDate}
+                    onChange={(e) => setAdjDate(e.target.value)}
+                    className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] font-mono focus:outline-none focus:border-[#208D79]"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-[#374151] mb-1">Chiều bút toán *</label>
+                  <select
+                    value={adjDirection}
+                    onChange={(e) => setAdjDirection(e.target.value as CashflowDirection)}
+                    className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] bg-white focus:outline-none focus:border-[#208D79]"
+                  >
+                    <option value="inflow">Thu điều chỉnh (+)</option>
+                    <option value="outflow">Chi điều chỉnh (-)</option>
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-[#374151] mb-1">Số tiền điều chỉnh (VND) *</label>
+                  <input
+                    type="text"
+                    value={adjAmountText}
+                    onChange={(e) => setAdjAmountText(e.target.value)}
+                    className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] font-mono focus:outline-none focus:border-[#208D79]"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-[#374151] mb-1">Mã chứng từ / Sao kê</label>
+                  <input
+                    type="text"
+                    value={adjStatementCode}
+                    onChange={(e) => setAdjStatementCode(e.target.value)}
+                    placeholder="VD: BTDC-202612-01"
+                    className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] font-mono focus:outline-none focus:border-[#208D79]"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-medium text-[#374151] mb-1">Diễn giải bút toán *</label>
+                <input
+                  type="text"
+                  value={adjDescription}
+                  onChange={(e) => setAdjDescription(e.target.value)}
+                  className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] focus:outline-none focus:border-[#208D79]"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-[#374151] mb-1">
+                  Lý do điều chỉnh bắt buộc (tối thiểu 10 ký tự — lưu Audit Log) *
+                </label>
+                <textarea
+                  rows={2}
+                  value={adjReason}
+                  onChange={(e) => setAdjReason(e.target.value)}
+                  placeholder="VD: Điều chỉnh sai sót số tiền phí chuyển khoản ngân hàng tháng 11 sau khi nhận sao kê bổ sung..."
+                  className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] focus:outline-none focus:border-[#208D79]"
+                  required
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-[#E5ECF8]">
+                <button
+                  type="button"
+                  onClick={() => setAdjustingTx(null)}
+                  className="px-4 py-2 rounded-[7px] border border-[#DFE6F7] text-[#4B5563] hover:bg-[#F6F8FC] cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingAdj}
+                  className="px-4 py-2 rounded-[7px] bg-[#142554] hover:bg-[#1C3475] text-white font-medium disabled:opacity-60 cursor-pointer"
+                >
+                  {savingAdj ? 'Đang tạo...' : 'Ghi bút toán điều chỉnh'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal sửa giao dịch trong cửa sổ mở khóa tạm thời (Admin + bắt buộc lý do) */}
+      {lockedEditTx && (
+        <div
+          className="fixed inset-0 z-50 bg-[#0F1C3F]/55 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setLockedEditTx(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white rounded-xl border border-[#DFE6F7] overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 bg-[#991B1B] text-white flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-semibold">Sửa giao dịch kỳ đã khóa (Có Audit Log)</h2>
+                <p className="text-xs text-[#FECACA] mt-0.5">
+                  {lockedEditTx.id} · Ngày {formatDateVN(lockedEditTx.date)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLockedEditTx(null)}
+                className="p-1 rounded text-[#FECACA] hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveLockedEdit} className="p-5 space-y-4 text-xs">
+              {lockedEditError && (
+                <div className="p-3 rounded-lg bg-[#FEF2F2] text-[#DC2626] border border-[#DC2626]/25">
+                  {lockedEditError}
+                </div>
+              )}
+              <p className="text-[#374151]">
+                Thao tác: Chuyển trạng thái đối chiếu sang{' '}
+                <strong>
+                  {lockedEditTx.confirmedByAccounting
+                    ? 'Chưa xác nhận đối chiếu'
+                    : 'Đã xác nhận đối chiếu'}
+                </strong>
+                .
+              </p>
+              <div>
+                <label className="block font-medium text-[#374151] mb-1">
+                  Lý do sửa trực tiếp kỳ đã khóa (tối thiểu 10 ký tự) *
+                </label>
+                <textarea
+                  rows={2}
+                  value={lockedEditReason}
+                  onChange={(e) => setLockedEditReason(e.target.value)}
+                  placeholder="VD: Kế toán bổ sung xác nhận sao kê giấy đợt kiểm toán T11/2026..."
+                  className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] focus:outline-none focus:border-[#DC2626]"
+                  required
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setLockedEditTx(null)}
+                  className="px-3.5 py-2 rounded-[7px] border border-[#DFE6F7] text-[#4B5563] cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingLockedEdit}
+                  className="px-4 py-2 rounded-[7px] bg-[#DC2626] hover:bg-[#B91C1C] text-white font-medium disabled:opacity-60 cursor-pointer"
+                >
+                  {savingLockedEdit ? 'Đang lưu...' : 'Xác nhận & Ghi Audit Log'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

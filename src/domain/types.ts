@@ -24,11 +24,48 @@ export interface SourceProvenanceFields {
   sourceRemovedBatchId?: string;
 }
 
+export interface AppEnrichmentAndReviewFields {
+  /** Thời điểm gần nhất người dùng thực hiện bổ sung/xác nhận trên web (được tự động bảo toàn khi đồng bộ Sheet) */
+  appEnrichedAt?: string;
+  /** Email người thực hiện bổ sung/xác nhận trên web */
+  appEnrichedByEmail?: string;
+  /** Ghi chú vận hành bổ sung trên web (không ghi đè sổ gốc Google Sheet) */
+  appEnrichmentNote?: string;
+  /** Cờ báo lần đồng bộ sau phát hiện sổ gốc Google Sheet thay đổi trên dòng đã có xác nhận/bổ sung từ Web */
+  syncReviewRequired?: boolean;
+  /** Tóm tắt cụ thể các trường sổ gốc đã biến động (trước -> sau) để người dùng rà soát */
+  syncReviewSummary?: string;
+  /** Mã lô đồng bộ đã phát hiện biến động */
+  syncReviewBatchId?: string;
+  /** Thời điểm phát hiện biến động khi đồng bộ */
+  syncReviewDetectedAt?: string;
+  /** Thời điểm người dùng bấm Xác nhận đã rà soát */
+  syncReviewedAt?: string;
+  /** Email người đã xác nhận rà soát */
+  syncReviewedByEmail?: string;
+}
+
+export interface SyncPreservedChangeEvent {
+  recordType: 'transaction' | 'investment';
+  recordId: string;
+  recordCode: string;
+  entityId: string;
+  changeKind: 'sheet_updated_enriched_record' | 'sheet_removed_enriched_record';
+  summary: string;
+  beforeSnapshot: string;
+  afterSnapshot: string;
+  preservedFields: string[];
+  syncBatchId: string;
+  detectedAt: string;
+}
+
 export type ExpensePlanType = 'planned' | 'unplanned';
 
 export type ExpenseRecurrenceType = 'recurring' | 'one_off';
 
 export type ExpenseCostBehavior = 'fixed' | 'variable';
+
+export type CashflowDirection = 'inflow' | 'outflow';
 
 export type CashflowGroup = 'operating' | 'other_finance' | 'internal_transfer';
 
@@ -87,12 +124,35 @@ export interface SheetTabMapping {
   investments: string;
 }
 
+export interface SheetTabGidMap {
+  contracts?: string;
+  receipts?: string;
+  expenses?: string;
+  transactions?: string;
+  investments?: string;
+}
+
+export type RecurringDateConvention = 'last_friday_of_month' | 'end_of_month_clamp';
+
+export interface PeriodUnlockWindow {
+  unlockedFromDate: string; // YYYY-MM-DD
+  unlockedThroughDate: string; // YYYY-MM-DD
+  reason: string;
+  unlockedByUid: string;
+  unlockedByEmail: string;
+  unlockedAt: string; // ISO
+  expiresAt: string; // ISO
+  expiresAtMs: number; // Epoch ms for server-clock enforcement in Firestore Rules
+}
+
 export interface WorkspaceConfig {
   id: string;
   name: string;
   openingBalanceDate: string; // YYYY-MM-DD (balance at start of day)
   openingBalanceAmount: number;
   closedThroughDate: string; // YYYY-MM-DD or '' if open
+  recurringDateConvention?: RecurringDateConvention;
+  periodUnlockWindow?: PeriodUnlockWindow | null;
   lastSheetsSyncAt: string;
   masterTabTitle: string;
   masterSheetUrl: string;
@@ -101,6 +161,7 @@ export interface WorkspaceConfig {
   autoSyncIntervalSec?: number;
   sheetSyncVersion?: number;
   sheetTabNames?: SheetTabMapping;
+  sheetTabGids?: SheetTabGidMap;
   entities: LegalEntity[];
   driveLinks: Record<SheetSourceKey, DriveSourceConfig>;
   updatedAt: string;
@@ -212,7 +273,7 @@ export interface BankStatementCheckpoint {
   updatedAt: string;
 }
 
-export interface TransactionRecord extends SourceProvenanceFields {
+export interface TransactionRecord extends SourceProvenanceFields, AppEnrichmentAndReviewFields {
   id: string;
   statementCode?: string;
   accountId: string;
@@ -230,6 +291,9 @@ export interface TransactionRecord extends SourceProvenanceFields {
   expenseId?: string;
   transferGroupCode?: string; // Shared pairing code for internal transfers
   adjustmentOfId?: string; // Reference to original locked transaction
+  adjustmentReason?: string; // Mandatory reason for locked-period adjustment or unlocked edit
+  investmentId?: string; // Link to InvestmentRecord to prevent double-counting
+  investmentCashflowId?: string; // Link to specific InvestmentCashflowEvent
   confirmedByAccounting: boolean;
   updatedAt: string;
 }
@@ -323,7 +387,9 @@ export interface ReceiptAllocationAnalysis {
   totalUnmatchedDeclaredAmount: number;
 }
 
-export interface InvestmentRecord extends SourceProvenanceFields {
+export type InvestmentMaturityAction = 'rollover' | 'withdraw' | 'none';
+
+export interface InvestmentRecord extends SourceProvenanceFields, AppEnrichmentAndReviewFields {
   id: string;
   code: string;
   entityId: string;
@@ -335,10 +401,87 @@ export interface InvestmentRecord extends SourceProvenanceFields {
   expectedYieldPct: number;
   realizedIncome: number;
   startDate: string; // YYYY-MM-DD
-  maturityDate: string; // YYYY-MM-DD or '' (open-ended)
+  maturityDate: string; // YYYY-MM-DD or '' (open-ended, default for stocks & funds)
+  maturityAction?: InvestmentMaturityAction; // Default 'rollover' if fixed-term, 'none' if open-ended
+  estimatedTaxFeePct?: number; // % thuế/phí dự kiến khi nhận lãi/rút vốn
   status: 'active' | 'matured' | 'pending';
   note?: string;
   updatedAt: string;
+}
+
+export type InvestmentCashflowEventType =
+  | 'dividend_or_interest'
+  | 'planned_redemption'
+  | 'principal_maturity'
+  | 'tax_or_fee';
+
+export type InvestmentCashflowHandling = 'withdraw_to_cash' | 'rollover' | 'reinvest';
+
+export interface InvestmentCashflowEvent {
+  id: string;
+  investmentId: string;
+  investmentCode: string;
+  entityId: string;
+  eventType: InvestmentCashflowEventType;
+  title: string;
+  scheduledDate: string; // YYYY-MM-DD
+  grossAmount: number;
+  taxAndFeeAmount: number;
+  handling: InvestmentCashflowHandling;
+  status: 'planned' | 'settled' | 'cancelled';
+  settledTransactionId?: string;
+  settledAmount?: number;
+  note?: string;
+  createdByUid: string;
+  updatedAt: string;
+}
+
+export type OverdueOutcomeType =
+  | 'full_collection'
+  | 'discounted_settlement'
+  | 'written_off';
+
+export interface OverdueReceivableAssessment {
+  id: string; // Deterministic `${contractId}__${canonicalInstallmentCode}`
+  contractId: string;
+  contractCode: string;
+  entityId: string;
+  installmentCode: string;
+  outcome: OverdueOutcomeType;
+  discountPct: number; // 0 for full_collection, 1..99 for discounted_settlement, 100 for written_off
+  expectedDate: string; // YYYY-MM-DD or '' (if empty, placed in unscheduled list)
+  note?: string;
+  assessedByUid: string;
+  assessedByName: string;
+  assessedByEmail?: string;
+  updatedAt: string;
+}
+
+export type AuditLogAction =
+  | 'lock_period'
+  | 'unlock_period'
+  | 'relock_period'
+  | 'create_adjustment_transaction'
+  | 'update_locked_transaction'
+  | 'sync_preserved_app_enrichment'
+  | 'acknowledge_sync_review'
+  | 'update_investment_app_policy'
+  | 'retire_legacy_manual_investment';
+
+export interface AuditLogRecord {
+  id: string;
+  action: AuditLogAction;
+  targetType: 'workspace' | 'transaction' | 'investment';
+  targetId: string;
+  entityId?: string;
+  reason: string;
+  summary: string;
+  beforeSnapshot?: string;
+  afterSnapshot?: string;
+  actorUid: string;
+  actorEmail: string;
+  actorName: string;
+  createdAt: string;
 }
 
 export type FeedbackCategory = 'sheet_error' | 'metric_request' | 'ux_suggestion';
@@ -419,6 +562,7 @@ export interface TabDataQualityReport {
   tabKey: RequiredSheetTabKey;
   expectedLabel: string;
   matchedTabName: string;
+  tabGid?: string;
   exists: boolean;
   headerFound: boolean;
   structureValid: boolean;
@@ -546,9 +690,26 @@ export type SyncCompletenessStatus = 'complete' | 'incomplete' | 'error' | 'neve
 
 export type SyncExecutionMode = 'server_autonomous' | 'server_assisted_user_token';
 
+export type DataFreshnessStatus = 'fresh' | 'stale' | 'unconnected' | 'demo';
+
+export interface DataFreshnessInfo {
+  status: DataFreshnessStatus;
+  minutesSinceSuccess: number | null;
+  staleThresholdMinutes: number;
+  label: string;
+}
+
+export interface LowestBalancePoint {
+  amount: number;
+  weekIndex: number;
+  weekLabel: string;
+  startDate: string;
+  endDate: string;
+}
+
 export interface SyncBatchRecord {
   id: string;
-  source: SheetSourceKey | 'master_export' | 'live_sheet';
+  source: SheetSourceKey | 'master_export' | 'live_sheet' | 'demo_sample';
   status: 'preview' | 'in_progress' | 'completed' | 'partial_error' | 'failed';
   totalRows: number;
   processedRows: number;
@@ -761,6 +922,72 @@ export interface MonthlyReconciliationRow {
   accountReconciliations: AccountMonthlyReconciliation[];
 }
 
+export type ForecastScenarioPreset = 'base' | 'conservative';
+
+export interface AccountCutoffBalance {
+  accountId: string;
+  accountCode: string;
+  entityId: string;
+  bankName: string;
+  openingBalanceDate: string;
+  openingBalance: number;
+  netActivityToCutoff: number;
+  excludedUnverifiedInternalInflow: number;
+  closingBalanceAtCutoff: number;
+  transactionCount: number;
+}
+
+export interface UnscheduledForecastItem {
+  id: string;
+  kind: 'receivable_missing_date' | 'overdue_missing_expected_date' | 'contract_unallocated_gap' | 'expense_missing_date';
+  entityId: string;
+  code: string;
+  subCode?: string;
+  party: string;
+  amount: number;
+  reason: string;
+}
+
+export interface OverdueForecastItemDetail {
+  assessmentKey: string;
+  contractId: string;
+  contractCode: string;
+  entityId: string;
+  counterparty: string;
+  owner?: string;
+  installmentCode: string;
+  originalDueDate: string;
+  remainingAmount: number;
+  assessment?: OverdueReceivableAssessment;
+  effectiveOutcome: OverdueOutcomeType | 'unassessed';
+  assumedRecoveryPct: number; // 0..100
+  projectedCashAmount: number;
+  projectedLossOrDiscountAmount: number;
+  projectedDate: string; // '' if excluded or unscheduled
+  assumptionLabel: string;
+  includedIn13Week: boolean;
+}
+
+export interface InvestmentForecastItemDetail {
+  id: string;
+  investmentId: string;
+  investmentCode: string;
+  investmentName: string;
+  assetClass: InvestmentAssetClass;
+  entityId: string;
+  eventType: InvestmentCashflowEventType;
+  title: string;
+  scheduledDate: string;
+  grossAmount: number;
+  taxAndFeeAmount: number;
+  netPlannedAmount: number;
+  alreadySettledAmount: number;
+  forecastNetCashAmount: number;
+  handling: InvestmentCashflowHandling;
+  includedIn13Week: boolean;
+  exclusionReason?: string;
+}
+
 export interface WeeklyForecastBucket {
   weekIndex: number; // 1..13
   label: string; // Tuần 1..Tuần 13
@@ -770,7 +997,11 @@ export interface WeeklyForecastBucket {
   actualInflow: number;
   actualOutflow: number;
   forecastInflow: number;
+  forecastOperatingInflow: number;
+  forecastOverdueInflow: number;
+  forecastInvestmentInflow: number;
   forecastOutflow: number;
+  forecastInvestmentOutflow: number;
   netFlow: number;
   closingBalance: number;
 }
@@ -798,6 +1029,9 @@ export interface CashBalanceBridge {
   entityFilter: string;
   referenceDateISO: string;
   effectiveOpeningDate: string;
+  accountOpeningDateSummary: string;
+  accountBalances: AccountCutoffBalance[];
+  unassignedAccountTxCount: number;
   cashbookOpeningTotal: number;
   workspaceOpeningAdjustment: number;
   forecastBaseOpening: number;

@@ -1,5 +1,6 @@
 import {
   addDaysISO,
+  addMonthsISO,
   addPaymentTermToDate,
   normalizeCodeValue,
   parseAndValidateCalendarDate,
@@ -20,8 +21,10 @@ import type {
   InvestmentRecord,
   LegalEntity,
   ReceiptAllocationRecord,
+  RecurringDateConvention,
   RequiredSheetTabKey,
   SheetRowValidationIssue,
+  SheetTabGidMap,
   SheetTabMapping,
   TabDataQualityReport,
   TransactionRecord,
@@ -45,6 +48,7 @@ export interface PendingRowIdWrite {
 export interface TabSnapshotStatus {
   matched: boolean;
   tabName: string;
+  tabGid?: string;
   headerFound: boolean;
   structureValid?: boolean;
   truncated: boolean;
@@ -65,6 +69,7 @@ export interface LiveSheetSyncPayload {
   spreadsheetId: string;
   syncVersion: number;
   matchedTabs: string[];
+  resolvedTabGids: SheetTabGidMap;
   tabSnapshots: SheetTabSnapshots;
   tabReports: TabDataQualityReport[];
   allRequiredTabsValid: boolean;
@@ -96,6 +101,7 @@ export interface SheetParseOptions {
   sourceSpreadsheetId?: string;
   sourceTabName?: string;
   syncVersion?: number;
+  recurringDateConvention?: RecurringDateConvention;
   idGenerator?: (kind: KnaRowKind) => string;
 }
 
@@ -461,11 +467,7 @@ function pushValidationIssue(params: {
   );
 }
 
-function addMonthsISO(baseISO: string, monthsToAdd: number): string {
-  const [y, m, d] = baseISO.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1 + monthsToAdd, d));
-  return dt.toISOString().slice(0, 10);
-}
+// Phép cộng tháng an toàn (không tràn ngày 31/01 -> 03/03) được dùng thống nhất từ `../domain/engine.ts` (`addMonthsISO`).
 
 function formatA1Cell(tabName: string, colIndex: number, rowNumber1Based: number): string {
   const safeTab = tabName.replace(/'/g, "''");
@@ -764,11 +766,15 @@ export function parseContractsSheetRows(
         }
       }
 
+      const dateConvention: RecurringDateConvention =
+        options.recurringDateConvention ?? 'last_friday_of_month';
       if (periodCount > 0 && perPeriod > 0) {
         for (let p = 0; p < periodCount; p += 1) {
           const shiftCell = parseStrictDateCell(shiftedRaw[p]);
           const shiftDate = shiftCell.kind === 'valid' ? shiftCell.value! : '';
-          const computedDue = firstDue ? addMonthsISO(firstDue, p * monthStep) : '';
+          const computedDue = firstDue
+            ? addMonthsISO(firstDue, p * monthStep, dateConvention)
+            : '';
           installments.push({
             code: `D${String(p + 1).padStart(2, '0')}`,
             label: `Kỳ ${p + 1} (${cycleRaw || 'hằng tháng'})`,
@@ -2518,6 +2524,7 @@ export async function fetchAndParseLiveGoogleSheet(params: {
   tabMapping?: SheetTabMapping;
   defaultOpeningDate?: string;
   syncVersion?: number;
+  recurringDateConvention?: RecurringDateConvention;
 }): Promise<LiveSheetSyncPayload> {
   const {
     sheetUrl,
@@ -2527,6 +2534,7 @@ export async function fetchAndParseLiveGoogleSheet(params: {
     tabMapping,
     defaultOpeningDate,
     syncVersion = 1,
+    recurringDateConvention = 'last_friday_of_month',
   } = params;
   const parsed = parseGoogleSheetUrl(sheetUrl);
   if (!parsed) {
@@ -2571,15 +2579,21 @@ export async function fetchAndParseLiveGoogleSheet(params: {
     }>;
   };
 
-  const tabGridMeta = new Map<string, { rowCount: number; columnCount: number }>();
+  const tabGridMeta = new Map<string, { rowCount: number; columnCount: number; sheetId?: string }>();
   const availableTabs: string[] = [];
   for (const s of metaJson.sheets ?? []) {
     const title = s.properties?.title || '';
     if (!title) continue;
     availableTabs.push(title);
+    const rawSheetId = s.properties?.sheetId;
+    const sheetId =
+      typeof rawSheetId === 'number' && Number.isInteger(rawSheetId) && rawSheetId >= 0
+        ? String(rawSheetId)
+        : undefined;
     tabGridMeta.set(title, {
       rowCount: Math.max(1000, s.properties?.gridProperties?.rowCount ?? 1000),
       columnCount: Math.max(SHEET_MIN_COLUMN_COUNT, s.properties?.gridProperties?.columnCount ?? SHEET_MIN_COLUMN_COUNT),
+      sheetId,
     });
   }
 
@@ -2701,6 +2715,7 @@ export async function fetchAndParseLiveGoogleSheet(params: {
     sourceSpreadsheetId: parsed.spreadsheetId,
     sourceTabName: contractsTab || undefined,
     syncVersion,
+    recurringDateConvention,
   });
   warnings.push(...parsedContracts.warnings);
 
@@ -2808,6 +2823,17 @@ export async function fetchAndParseLiveGoogleSheet(params: {
         )
       : parsedInvestments.investments;
 
+  const getTabGid = (tabName: string | null): string | undefined =>
+    tabName ? tabGridMeta.get(tabName)?.sheetId : undefined;
+
+  const resolvedTabGids: SheetTabGidMap = {
+    ...(getTabGid(contractsTab) ? { contracts: getTabGid(contractsTab) } : {}),
+    ...(getTabGid(receiptsTab) ? { receipts: getTabGid(receiptsTab) } : {}),
+    ...(getTabGid(expensesTab) ? { expenses: getTabGid(expensesTab) } : {}),
+    ...(getTabGid(transactionsTab) ? { transactions: getTabGid(transactionsTab) } : {}),
+    ...(getTabGid(investmentsTab) ? { investments: getTabGid(investmentsTab) } : {}),
+  };
+
   const makeTabStatus = (
     tabName: string | null,
     headerFound: boolean,
@@ -2826,9 +2852,11 @@ export async function fetchAndParseLiveGoogleSheet(params: {
     }
     const truncated = truncatedTabs.has(tabName);
     const writeBackOk = !writeBackFailedTabs.has(tabName);
+    const tabGid = getTabGid(tabName);
     return {
       matched: true,
       tabName,
+      ...(tabGid ? { tabGid } : {}),
       headerFound,
       structureValid,
       truncated,
@@ -2851,6 +2879,7 @@ export async function fetchAndParseLiveGoogleSheet(params: {
   }): TabDataQualityReport => {
     const exists = Boolean(input.matchedTabName);
     const tabName = input.matchedTabName || '';
+    const tabGid = getTabGid(input.matchedTabName);
     const truncated = exists ? truncatedTabs.has(tabName) : false;
     const writeBackOk = exists ? !writeBackFailedTabs.has(tabName) : false;
     const complete = exists && input.headerFound && input.structureValid && !truncated && writeBackOk;
@@ -2867,6 +2896,7 @@ export async function fetchAndParseLiveGoogleSheet(params: {
       tabKey: input.tabKey,
       expectedLabel: input.expectedLabel,
       matchedTabName: tabName,
+      ...(tabGid ? { tabGid } : {}),
       exists,
       headerFound: input.headerFound,
       structureValid: input.structureValid,
@@ -2973,6 +3003,7 @@ export async function fetchAndParseLiveGoogleSheet(params: {
     spreadsheetId: parsed.spreadsheetId,
     syncVersion,
     matchedTabs: tabsToRead,
+    resolvedTabGids,
     tabSnapshots: {
       contracts: makeTabStatus(
         contractsTab,

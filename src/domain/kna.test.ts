@@ -11,6 +11,7 @@ import {
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   buildInitialDemoBusinessKeys,
+  DASHBOARD_PRESETS,
   DEMO_BANK_ACCOUNTS,
   DEMO_BANK_STATEMENT_CHECKPOINTS,
   DEMO_CONTRACTS,
@@ -18,16 +19,20 @@ import {
   DEMO_RECEIPT_ALLOCATIONS,
   DEMO_REFERENCE_DATE,
   DEMO_SUBMISSIONS,
+  DEMO_SYNC_BATCHES,
   DEMO_TRANSACTIONS,
   DEMO_USERS,
   DEMO_WORKSPACE,
 } from './demoData.ts';
 import {
+  addMonthsISO,
   addPaymentTermToDate,
   analyzeReceiptAllocations,
   buildBankStatementCheckpointId,
   buildBusinessKeyDocId,
   buildEmailDocId,
+  buildGoogleSheetTabUrl,
+  buildOverdueAssessmentKey,
   canonicalBusinessKeySegment,
   compute13WeekForecast,
   computeCashBalanceBridge,
@@ -37,12 +42,20 @@ import {
   computeInternalTransferGroups,
   computeMonthlyReconciliation,
   computeReceiptTimeliness,
+  DATA_EDIT_GOVERNANCE_RULES,
   detectSuspectedDuplicates,
+  evaluateDataFreshness,
   filterSubmissionsForUser,
+  findLowest13WeekBalance,
+  getLastDayOfMonth,
+  getLastFridayOfMonthISO,
   hasTransactionVoucherEvidence,
   isDateLocked,
+  isDateWithinActiveUnlockWindow,
   isExcludedUnverifiedInternalInflow,
+  isSheetManagedRecord,
   isValidCalendarDate,
+  LIVE_STALE_THRESHOLD_MINUTES,
   parseFinancialNumber,
   parseStrictDateCell,
   parseStrictFinancialCell,
@@ -98,7 +111,9 @@ import type {
   BankAccountRecord,
   ContractRecord,
   ExpenseRecord,
+  InvestmentCashflowEvent,
   InvestmentRecord,
+  OverdueReceivableAssessment,
   ReceiptAllocationRecord,
   SubmissionRecord,
   TransactionRecord,
@@ -3536,6 +3551,1098 @@ describe('Mục 8 — Sửa đối chiếu ngân hàng, chuyển nội bộ th�
     expect(rulesSource).toContain('isValidBankStatementCheckpoint(request.resource.data)');
     expect(rulesSource).toContain('request.resource.data.recordedByUid == request.auth.uid');
     expect(rulesSource).toContain('allow delete: if isValidCheckpointId(checkpointId) && isEffectiveAdmin();');
+  });
+});
+
+describe('Mục 9 — Sửa Dự báo 13 tuần, Quá hạn 3 trường hợp, Đầu tư NAV vs Tiền, Ngày Thứ Sáu cuối tháng & Khóa sổ Audit Log', () => {
+  it('Ngày chốt rõ ràng: khoản thu sau ngày chốt KHÔNG được trừ ngược công nợ hoặc cộng tiền thực tế tại ngày chốt trước đó', () => {
+    const acc: BankAccountRecord = {
+      id: 'acc-cutoff-1',
+      accountCode: 'VCB-CUT',
+      entityId: 'KNA-HOLDINGS',
+      bankName: 'Vietcombank',
+      accountNumber: '111222333',
+      openingBalance: 100_000_000,
+      openingBalanceDate: '2026-12-01',
+    };
+    const contract: ContractRecord = {
+      id: 'hd-cutoff-1',
+      code: 'HD-CUT-01',
+      entityId: 'KNA-HOLDINGS',
+      department: 'Kinh doanh',
+      counterparty: 'Khách hàng Chốt Kỳ',
+      title: 'HĐ kiểm thử ngày chốt',
+      totalValue: 100_000_000,
+      installments: [
+        { code: 'DOT-1', label: 'Đợt 1', dueDate: '2026-12-05', expectedAmount: 40_000_000 },
+        { code: 'DOT-2', label: 'Đợt 2', dueDate: '2026-12-20', expectedAmount: 60_000_000 },
+      ],
+      version: 1,
+      updatedAt: '2026-12-01',
+    };
+    const txs: TransactionRecord[] = [
+      {
+        id: 'tx-before-cutoff',
+        knaRowId: 'KNA-GD-CUT1',
+        accountId: acc.id,
+        accountCode: acc.accountCode,
+        entityId: 'KNA-HOLDINGS',
+        date: '2026-12-05',
+        direction: 'inflow',
+        amount: 40_000_000,
+        description: 'Thu đợt 1 trước ngày chốt',
+        flowGroup: 'operating',
+        contractId: contract.id,
+        installmentCode: 'DOT-1',
+        confirmedByAccounting: true,
+        updatedAt: '2026-12-05',
+      },
+      {
+        id: 'tx-after-cutoff',
+        knaRowId: 'KNA-GD-CUT2',
+        accountId: acc.id,
+        accountCode: acc.accountCode,
+        entityId: 'KNA-HOLDINGS',
+        date: '2026-12-18',
+        direction: 'inflow',
+        amount: 60_000_000,
+        description: 'Thu đợt 2 SAU ngày chốt 11/12',
+        flowGroup: 'operating',
+        contractId: contract.id,
+        installmentCode: 'DOT-2',
+        confirmedByAccounting: true,
+        updatedAt: '2026-12-18',
+      },
+    ];
+    const allocs: ReceiptAllocationRecord[] = [
+      {
+        id: 'rcpt-cut-1',
+        entityId: 'KNA-HOLDINGS',
+        linkedTransactionId: 'KNA-GD-CUT1',
+        contractCode: 'HD-CUT-01',
+        installmentCode: 'DOT-1',
+        allocatedAmount: 40_000_000,
+        receiptDate: '2026-12-05',
+        updatedAt: '2026-12-05',
+      },
+      {
+        id: 'rcpt-cut-2',
+        entityId: 'KNA-HOLDINGS',
+        linkedTransactionId: 'KNA-GD-CUT2',
+        contractCode: 'HD-CUT-01',
+        installmentCode: 'DOT-2',
+        allocatedAmount: 60_000_000,
+        receiptDate: '2026-12-18',
+        updatedAt: '2026-12-18',
+      },
+    ];
+
+    // Tại ngày chốt 2026-12-11: khoản thu ngày 18/12 KHÔNG được giảm công nợ 60tr và KHÔNG tính làm thực thu
+    const summaryAt11 = computeContractSummary(contract, txs, '2026-12-11', allocs);
+    expect(summaryAt11.totalDirectReceived).toBe(40_000_000);
+    expect(summaryAt11.totalRemaining).toBe(60_000_000);
+
+    const forecastAt11 = compute13WeekForecast({
+      openingBalanceAmount: 100_000_000,
+      openingBalanceDate: '2026-12-01',
+      startDateISO: '2026-12-11',
+      cutoffDateISO: '2026-12-11',
+      referenceDateISO: '2026-12-11',
+      entityFilter: 'KNA-HOLDINGS',
+      contracts: [contract],
+      expenses: [],
+      transactions: txs,
+      receiptAllocations: allocs,
+      bankAccounts: [acc],
+    });
+    expect(forecastAt11.cutoffDateISO).toBe('2026-12-11');
+    expect(forecastAt11.buckets[0].openingBalance).toBe(140_000_000);
+    expect(forecastAt11.totalForecastInflow).toBe(60_000_000);
+    // Tuần 2 (18/12) không được ghi nhận thực thu vì > ngày chốt 11/12
+    expect(forecastAt11.buckets.reduce((s, b) => s + b.actualInflow, 0)).toBe(0);
+
+    // Khi dời ngày chốt sang 2026-12-20: khoản thu 18/12 đã nằm <= cutoff -> công nợ còn 0
+    const summaryAt20 = computeContractSummary(contract, txs, '2026-12-20', allocs);
+    expect(summaryAt20.totalDirectReceived).toBe(100_000_000);
+    expect(summaryAt20.totalRemaining).toBe(0);
+  });
+
+  it('Mỗi tài khoản tính đúng theo ngày số dư đầu kỳ riêng trước khi hợp nhất (không dùng ngày TK đầu tiên cho toàn bộ)', () => {
+    const accounts: BankAccountRecord[] = [
+      {
+        id: 'acc-early',
+        accountCode: 'VCB-A',
+        entityId: 'KNA-HOLDINGS',
+        bankName: 'Vietcombank',
+        accountNumber: '001',
+        openingBalance: 200_000_000,
+        openingBalanceDate: '2026-11-15',
+      },
+      {
+        id: 'acc-late',
+        accountCode: 'TCB-B',
+        entityId: 'KNA-TRADING',
+        bankName: 'Techcombank',
+        accountNumber: '002',
+        openingBalance: 500_000_000,
+        openingBalanceDate: '2026-12-05',
+      },
+    ];
+    const txs: TransactionRecord[] = [
+      // TK A: giao dịch ngày 20/11 (>= 15/11) -> PHẢI được tính (+30tr => 230tr)
+      {
+        id: 'tx-a-1',
+        accountId: 'acc-early',
+        accountCode: 'VCB-A',
+        entityId: 'KNA-HOLDINGS',
+        date: '2026-11-20',
+        direction: 'inflow',
+        amount: 30_000_000,
+        description: 'Thu TK A sau mốc 15/11',
+        flowGroup: 'operating',
+        confirmedByAccounting: true,
+        updatedAt: '2026-11-20',
+      },
+      // TK B: giao dịch ngày 01/12 (< mốc 05/12 của TK B, nhưng > mốc 15/11 của TK A!) -> KHÔNG được cộng trùng vào TK B!
+      {
+        id: 'tx-b-prior',
+        accountId: 'acc-late',
+        accountCode: 'TCB-B',
+        entityId: 'KNA-TRADING',
+        date: '2026-12-01',
+        direction: 'inflow',
+        amount: 90_000_000,
+        description: 'Thu TK B TRƯỚC mốc số dư đầu kỳ 05/12 của TK B',
+        flowGroup: 'operating',
+        confirmedByAccounting: true,
+        updatedAt: '2026-12-01',
+      },
+      // TK B: giao dịch ngày 08/12 (>= mốc 05/12 của TK B) -> PHẢI được tính (-50tr => 450tr)
+      {
+        id: 'tx-b-after',
+        accountId: 'acc-late',
+        accountCode: 'TCB-B',
+        entityId: 'KNA-TRADING',
+        date: '2026-12-08',
+        direction: 'outflow',
+        amount: 50_000_000,
+        description: 'Chi TK B sau mốc 05/12',
+        flowGroup: 'operating',
+        confirmedByAccounting: true,
+        updatedAt: '2026-12-08',
+      },
+    ];
+
+    // TK A = 230tr, TK B = 450tr => Hợp nhất = 680tr (nếu sai lấy 15/11 của TK A cho TK B sẽ ra 770tr!)
+    const holdingsCash = computeEntityCurrentCash({
+      entityId: 'KNA-HOLDINGS',
+      bankAccounts: accounts,
+      transactions: txs,
+      referenceDateISO: '2026-12-11',
+      fallbackOpeningDate: '2026-11-01',
+    });
+    const tradingCash = computeEntityCurrentCash({
+      entityId: 'KNA-TRADING',
+      bankAccounts: accounts,
+      transactions: txs,
+      referenceDateISO: '2026-12-11',
+      fallbackOpeningDate: '2026-11-01',
+    });
+    expect(holdingsCash).toBe(230_000_000);
+    expect(tradingCash).toBe(450_000_000);
+
+    const bridge = computeCashBalanceBridge({
+      openingBalanceAmount: 700_000_000,
+      openingBalanceDate: '2026-11-01',
+      referenceDateISO: '2026-12-11',
+      entityFilter: 'ALL',
+      bankAccounts: accounts,
+      transactions: txs,
+    });
+    expect(bridge.reconciledForecastOpeningCash).toBe(680_000_000);
+    expect(bridge.priorMonthsNetBeforeOpeningDate).toBe(90_000_000);
+    expect(bridge.accountBalances.find((a) => a.accountId === 'acc-early')?.closingBalanceAtCutoff).toBe(230_000_000);
+    expect(bridge.accountBalances.find((a) => a.accountId === 'acc-late')?.closingBalanceAtCutoff).toBe(450_000_000);
+
+    const fc = compute13WeekForecast({
+      openingBalanceAmount: 700_000_000,
+      openingBalanceDate: '2026-11-01',
+      startDateISO: '2026-12-11',
+      cutoffDateISO: '2026-12-11',
+      referenceDateISO: '2026-12-11',
+      entityFilter: 'ALL',
+      contracts: [],
+      expenses: [],
+      transactions: txs,
+      bankAccounts: accounts,
+    });
+    expect(fc.buckets[0].openingBalance).toBe(680_000_000);
+    expect(fc.accountBalances.length).toBe(2);
+    expect(fc.accountOpeningDateSummary).toContain('Đa mốc theo TK');
+  });
+
+  it('Khoản quá hạn: không mặc định thu 100% Tuần 1; hỗ trợ đánh giá 3 trường hợp (Thu đủ / Giảm nợ X% / Mất tiền), kịch bản Cơ sở vs Thận trọng và danh sách chưa có ngày riêng', () => {
+    const acc: BankAccountRecord = {
+      id: 'acc-od',
+      accountCode: 'VCB-OD',
+      entityId: 'KNA-HOLDINGS',
+      bankName: 'VCB',
+      accountNumber: '001',
+      openingBalance: 100_000_000,
+      openingBalanceDate: '2026-12-01',
+    };
+    const contract: ContractRecord = {
+      id: 'hd-od-01',
+      code: 'HD-OD-01',
+      entityId: 'KNA-HOLDINGS',
+      department: 'Kinh doanh',
+      counterparty: 'Khách hàng Quá Hạn',
+      title: 'HĐ kiểm thử 4 đợt quá hạn + 1 đợt thiếu ngày',
+      totalValue: 500_000_000,
+      installments: [
+        { code: 'DOT-FULL', label: 'Đợt thu đủ', dueDate: '2026-11-20', expectedAmount: 100_000_000 },
+        { code: 'DOT-DISC', label: 'Đợt giảm 20%', dueDate: '2026-11-25', expectedAmount: 100_000_000 },
+        { code: 'DOT-LOSS', label: 'Đợt mất tiền', dueDate: '2026-11-28', expectedAmount: 100_000_000 },
+        { code: 'DOT-UNASSESSED', label: 'Đợt chưa đánh giá', dueDate: '2026-12-02', expectedAmount: 120_000_000 },
+        { code: 'DOT-NODATE', label: 'Đợt chưa có ngày', dueDate: '', expectedAmount: 80_000_000 },
+      ],
+      version: 1,
+      updatedAt: '2026-12-01',
+    };
+    const unscheduledExp: ExpenseRecord = {
+      id: 'exp-od-nodate',
+      code: 'CP-OD-NODATE',
+      entityId: 'KNA-HOLDINGS',
+      department: 'Vận hành',
+      vendor: 'NCC Chưa chốt ngày',
+      category: 'Dịch vụ',
+      description: 'Khoản chi chưa rõ ngày',
+      planType: 'planned',
+      recurrenceType: 'one_off',
+      costBehavior: 'variable',
+      plannedAmount: 35_000_000,
+      actualPaidAmount: 0,
+      dueDate: '',
+      status: 'approved',
+      sourceRole: 'department',
+      version: 1,
+      updatedAt: '2026-12-01',
+    };
+
+    const assessments: OverdueReceivableAssessment[] = [
+      {
+        id: buildOverdueAssessmentKey('hd-od-01', 'DOT-FULL'),
+        entityId: 'KNA-HOLDINGS',
+        contractId: 'hd-od-01',
+        contractCode: 'HD-OD-01',
+        installmentCode: 'DOT-FULL',
+        outcome: 'full_collection',
+        discountPct: 0,
+        expectedDate: '2026-12-20', // Tuần 2
+        note: 'KH xác nhận chuyển đủ ngày 20/12',
+        assessedByUid: 'u-sales',
+        assessedByName: 'Sale Phụ Trách',
+        updatedAt: '2026-12-10T08:00:00Z',
+      },
+      {
+        id: buildOverdueAssessmentKey('hd-od-01', 'DOT-DISC'),
+        entityId: 'KNA-HOLDINGS',
+        contractId: 'hd-od-01',
+        contractCode: 'HD-OD-01',
+        installmentCode: 'DOT-DISC',
+        outcome: 'discounted_settlement',
+        discountPct: 20, // Thu 80tr, giảm nợ 20tr
+        expectedDate: '2026-12-27', // Tuần 3
+        note: 'Thương lượng chiết khấu 20% để thu nhanh',
+        assessedByUid: 'u-sales',
+        assessedByName: 'Sale Phụ Trách',
+        updatedAt: '2026-12-10T08:05:00Z',
+      },
+      {
+        id: buildOverdueAssessmentKey('hd-od-01', 'DOT-LOSS'),
+        entityId: 'KNA-HOLDINGS',
+        contractId: 'hd-od-01',
+        contractCode: 'HD-OD-01',
+        installmentCode: 'DOT-LOSS',
+        outcome: 'written_off', // Thu 0, mất 100tr
+        discountPct: 100,
+        expectedDate: '',
+        note: 'Khách hàng giải thể, trích lập nợ xấu 100%',
+        assessedByUid: 'u-sales',
+        assessedByName: 'Sale Phụ Trách',
+        updatedAt: '2026-12-10T08:10:00Z',
+      },
+    ];
+
+    // 1. Kịch bản Cơ sở (Base): chưa đánh giá tính 50% (60tr) rải Tuần 2..4 (KHÔNG dồn 100% vào Tuần 1)
+    const baseFc = compute13WeekForecast({
+      openingBalanceAmount: 100_000_000,
+      openingBalanceDate: '2026-12-01',
+      startDateISO: '2026-12-11',
+      cutoffDateISO: '2026-12-11',
+      referenceDateISO: '2026-12-11',
+      entityFilter: 'KNA-HOLDINGS',
+      contracts: [contract],
+      expenses: [unscheduledExp],
+      transactions: [],
+      bankAccounts: [acc],
+      overdueAssessments: assessments,
+      scenario: { preset: 'base' },
+    });
+    // Tuần 1 tuyệt đối = 0 (không nhồi 100% quá hạn vào Tuần 1)
+    expect(baseFc.buckets[0].forecastOverdueInflow).toBe(0);
+    // Tổng thu quá hạn dự kiến = 100tr (full) + 80tr (discount 20%) + 0 (loss) + 60tr (50% của 120tr chưa ĐG) = 240tr
+    expect(baseFc.totalForecastOverdueInflow).toBe(240_000_000);
+    // Tổng giảm nợ/mất tiền/chưa dự thu = 20tr (discount) + 100tr (loss) + 60tr (50% phần chưa thu của unassessed) = 180tr
+    expect(baseFc.overdueProjectedLossOrDiscountTotal).toBe(180_000_000);
+    expect(baseFc.overdueAssessedCount).toBe(3);
+    expect(baseFc.overdueUnassessedCount).toBe(1);
+    expect(baseFc.unscheduledReceivableTotal).toBe(80_000_000);
+    expect(baseFc.unscheduledExpenseTotal).toBe(35_000_000);
+    expect(baseFc.unscheduledItems.length).toBe(2);
+
+    // 2. Kịch bản Thận trọng (Conservative): chưa đánh giá = 0%, khoản đã đánh giá lùi thêm 1 tuần an toàn
+    const conservativeFc = compute13WeekForecast({
+      openingBalanceAmount: 100_000_000,
+      openingBalanceDate: '2026-12-01',
+      startDateISO: '2026-12-11',
+      cutoffDateISO: '2026-12-11',
+      referenceDateISO: '2026-12-11',
+      entityFilter: 'KNA-HOLDINGS',
+      contracts: [contract],
+      expenses: [unscheduledExp],
+      transactions: [],
+      bankAccounts: [acc],
+      overdueAssessments: assessments,
+      scenario: { preset: 'conservative' },
+    });
+    expect(conservativeFc.unassessedOverdueAssumptionPct).toBe(0);
+    // Chỉ còn 100tr (full) + 80tr (discount) = 180tr; DOT-FULL dời từ T2 -> T3, DOT-DISC dời từ T3 -> T4
+    expect(conservativeFc.totalForecastOverdueInflow).toBe(180_000_000);
+    expect(conservativeFc.buckets[1].forecastOverdueInflow).toBe(0);
+    expect(conservativeFc.buckets[2].forecastOverdueInflow).toBe(100_000_000);
+    expect(conservativeFc.buckets[3].forecastOverdueInflow).toBe(80_000_000);
+
+    // 3. Nếu đánh giá Thu đủ nhưng CHƯA có ngày thu dự kiến -> tách vào danh sách chưa có ngày (không ép vào tuần 1)
+    const missingDateAssessment: OverdueReceivableAssessment[] = [
+      {
+        ...assessments[0],
+        expectedDate: '',
+      },
+    ];
+    const noDateAssessedFc = compute13WeekForecast({
+      openingBalanceAmount: 100_000_000,
+      openingBalanceDate: '2026-12-01',
+      startDateISO: '2026-12-11',
+      cutoffDateISO: '2026-12-11',
+      referenceDateISO: '2026-12-11',
+      entityFilter: 'KNA-HOLDINGS',
+      contracts: [{ ...contract, totalValue: 100_000_000, installments: [contract.installments[0]] }],
+      expenses: [],
+      transactions: [],
+      bankAccounts: [acc],
+      overdueAssessments: missingDateAssessment,
+    });
+    expect(noDateAssessedFc.totalForecastOverdueInflow).toBe(0);
+    expect(noDateAssessedFc.unscheduledReceivableTotal).toBe(100_000_000);
+    expect(noDateAssessedFc.unscheduledItems[0].reason).toContain('chưa nhập ngày');
+  });
+
+  it('Đầu tư: phân biệt NAV (cổ phiếu/chứng chỉ quỹ không có hạn đáo hạn) với tiền khả dụng, mặc định tái tục kỳ hạn & chống cộng trùng khi đã có giao dịch thực', () => {
+    const acc: BankAccountRecord = {
+      id: 'acc-inv',
+      accountCode: 'VCB-INV',
+      entityId: 'KNA-HOLDINGS',
+      bankName: 'VCB',
+      accountNumber: '001',
+      openingBalance: 300_000_000,
+      openingBalanceDate: '2026-12-01',
+    };
+    const investments: InvestmentRecord[] = [
+      {
+        id: 'inv-stock',
+        code: 'ETF-VN30',
+        entityId: 'KNA-HOLDINGS',
+        assetClass: 'equity_fund',
+        name: 'Quỹ ETF VN30 (không đáo hạn)',
+        institution: 'SSI',
+        principalAmount: 1_000_000_000,
+        currentValue: 1_250_000_000,
+        expectedYieldPct: 12,
+        realizedIncome: 0,
+        startDate: '2026-01-10',
+        maturityDate: '',
+        status: 'active',
+        updatedAt: '2026-12-01',
+      },
+      {
+        id: 'inv-fd-default',
+        code: 'TD-ROLLOVER',
+        entityId: 'KNA-HOLDINGS',
+        assetClass: 'term_deposit',
+        name: 'Tiền gửi kỳ hạn chưa ghi rõ rút -> mặc định tái tục',
+        institution: 'VCB',
+        principalAmount: 500_000_000,
+        currentValue: 515_000_000,
+        expectedYieldPct: 6,
+        realizedIncome: 0,
+        startDate: '2026-06-20',
+        maturityDate: '2026-12-20', // Trong 13 tuần nhưng KHÔNG chọn withdraw!
+        status: 'active',
+        updatedAt: '2026-12-01',
+      },
+    ];
+
+    const actualSettledTx: TransactionRecord = {
+      id: 'tx-div-settled',
+      accountId: acc.id,
+      accountCode: acc.accountCode,
+      entityId: 'KNA-HOLDINGS',
+      date: '2026-12-10',
+      direction: 'inflow',
+      amount: 19_000_000,
+      description: 'Cổ tức đợt 1 đã về tài khoản thực',
+      flowGroup: 'other_finance',
+      investmentId: 'inv-stock',
+      investmentCashflowId: 'cf-already-settled',
+      confirmedByAccounting: true,
+      updatedAt: '2026-12-10',
+    };
+
+    const cashflows: InvestmentCashflowEvent[] = [
+      // 1. Cổ tức dự kiến ngày 22/12: 50tr - 2.5tr thuế phí = 47.5tr ròng vào dòng tiền tuần 2
+      {
+        id: 'cf-div-future',
+        investmentId: 'inv-stock',
+        investmentCode: 'ETF-VN30',
+        entityId: 'KNA-HOLDINGS',
+        eventType: 'dividend_or_interest',
+        title: 'Cổ tức ETF VN30 đợt 2',
+        scheduledDate: '2026-12-22',
+        grossAmount: 50_000_000,
+        taxAndFeeAmount: 2_500_000,
+        handling: 'withdraw_to_cash',
+        status: 'planned',
+        createdByUid: 'u-test',
+        updatedAt: '2026-12-10',
+      },
+      // 2. Cổ tức tái đầu tư (reinvest): 0đ vào tiền mặt khả dụng
+      {
+        id: 'cf-div-reinvest',
+        investmentId: 'inv-stock',
+        investmentCode: 'ETF-VN30',
+        entityId: 'KNA-HOLDINGS',
+        eventType: 'dividend_or_interest',
+        title: 'Cổ tức tái đầu tư',
+        scheduledDate: '2026-12-28',
+        grossAmount: 30_000_000,
+        taxAndFeeAmount: 0,
+        handling: 'reinvest',
+        status: 'planned',
+        createdByUid: 'u-test',
+        updatedAt: '2026-12-10',
+      },
+      // 3. Sự kiện đã ghi giao dịch thực <= ngày chốt: PHẢI loại trừ để chống cộng trùng
+      {
+        id: 'cf-already-settled',
+        investmentId: 'inv-stock',
+        investmentCode: 'ETF-VN30',
+        entityId: 'KNA-HOLDINGS',
+        eventType: 'dividend_or_interest',
+        title: 'Cổ tức đợt 1 đã nhận',
+        scheduledDate: '2026-12-15',
+        grossAmount: 20_000_000,
+        taxAndFeeAmount: 1_000_000,
+        handling: 'withdraw_to_cash',
+        status: 'planned',
+        settledTransactionId: 'tx-div-settled',
+        createdByUid: 'u-test',
+        updatedAt: '2026-12-10',
+      },
+    ];
+
+    const fc = compute13WeekForecast({
+      openingBalanceAmount: 300_000_000,
+      openingBalanceDate: '2026-12-01',
+      startDateISO: '2026-12-11',
+      cutoffDateISO: '2026-12-11',
+      referenceDateISO: '2026-12-11',
+      entityFilter: 'KNA-HOLDINGS',
+      contracts: [],
+      expenses: [],
+      transactions: [actualSettledTx],
+      bankAccounts: [acc],
+      investments,
+      investmentCashflows: cashflows,
+    });
+
+    // Tiền khả dụng đầu kỳ = 300tr + 19tr thực thu = 319tr (KHÔNG gộp NAV 1.765 tỷ vào tiền khả dụng!)
+    expect(fc.buckets[0].openingBalance).toBe(319_000_000);
+    expect(fc.investmentNavTotal).toBe(1_765_000_000);
+    // Chỉ duy nhất 47.5tr ròng từ cf-div-future đi vào dự báo (loại reinvest, loại rollover 515tr, loại settled 19tr)
+    expect(fc.totalForecastInvestmentInflow).toBe(47_500_000);
+    expect(fc.totalForecastInflow).toBe(47_500_000);
+    expect(fc.investmentDetails.some((d) => d.id === 'cf-already-settled' && d.includedIn13Week === false)).toBe(true);
+    expect(fc.investmentDetails.some((d) => d.id === 'cf-div-reinvest' && d.includedIn13Week === false)).toBe(true);
+    expect(fc.investmentDetails.some((d) => d.investmentId === 'inv-fd-default' && d.includedIn13Week === false)).toBe(true);
+  });
+
+  it('Ngày định kỳ cộng tháng không tràn ngày: 31/01/2027 + 1 tháng tuân thủ Thứ Sáu cuối tháng (26/02/2027) hoặc kẹp cuối tháng (28/02/2027), không bao giờ tràn thành 03/03/2027', () => {
+    expect(getLastDayOfMonth(2027, 2)).toBe(28);
+    expect(getLastDayOfMonth(2028, 2)).toBe(29);
+    expect(getLastFridayOfMonthISO(2027, 2)).toBe('2027-02-26');
+    expect(getLastFridayOfMonthISO(2027, 3)).toBe('2027-03-26');
+
+    // Quy ước mặc định KNA: Thứ Sáu cuối cùng của mỗi tháng
+    expect(addMonthsISO('2027-01-31', 1, 'last_friday_of_month')).toBe('2027-02-26');
+    expect(addMonthsISO('2027-01-31', 2, 'last_friday_of_month')).toBe('2027-03-26');
+    expect(addMonthsISO('2027-01-31', 1, 'last_friday_of_month')).not.toBe('2027-03-03');
+
+    // Quy ước tùy chọn: Kẹp cuối tháng thực tế
+    expect(addMonthsISO('2027-01-31', 1, 'end_of_month_clamp')).toBe('2027-02-28');
+    expect(addMonthsISO('2027-01-31', 2, 'end_of_month_clamp')).toBe('2027-03-31');
+    expect(addMonthsISO('2028-01-31', 1, 'end_of_month_clamp')).toBe('2028-02-29');
+
+    // Parser Danh mục hợp đồng định kỳ tuân thủ quy ước đã chọn
+    const parsedLastFri = parseContractsSheetRows(
+      [
+        ['Pháp nhân', 'Mã hợp đồng', 'Khách hàng', 'Loại hợp đồng', 'Tiền mỗi kỳ', 'Chu kỳ', 'Hạn kỳ đầu', 'Số kỳ'],
+        ['KNA-HOLDINGS', 'HD-REC-FRI', 'KH Định Kỳ', 'Định kỳ', '100.000.000', 'Tháng', '31/01/2027', '3'],
+      ],
+      DEMO_WORKSPACE.entities,
+      { recurringDateConvention: 'last_friday_of_month' },
+    );
+    expect(parsedLastFri.contracts[0].installments.map((i) => i.dueDate)).toEqual([
+      '2027-01-31',
+      '2027-02-26',
+      '2027-03-26',
+    ]);
+
+    const parsedClamp = parseContractsSheetRows(
+      [
+        ['Pháp nhân', 'Mã hợp đồng', 'Khách hàng', 'Loại hợp đồng', 'Tiền mỗi kỳ', 'Chu kỳ', 'Hạn kỳ đầu', 'Số kỳ'],
+        ['KNA-HOLDINGS', 'HD-REC-CLAMP', 'KH Kẹp Tháng', 'Định kỳ', '100.000.000', 'Tháng', '31/01/2027', '3'],
+      ],
+      DEMO_WORKSPACE.entities,
+      { recurringDateConvention: 'end_of_month_clamp' },
+    );
+    expect(parsedClamp.contracts[0].installments.map((i) => i.dueDate)).toEqual([
+      '2027-01-31',
+      '2027-02-28',
+      '2027-03-31',
+    ]);
+  });
+
+  it('Kỳ đã khóa: cửa sổ mở khóa tạm thời kiểm tra thời hạn, phạm vi ngày, người mở khóa và lý do >= 10 ký tự; Firestore Rules chặn sửa âm thầm và bảo vệ audit_logs bất biến', () => {
+    const nowMs = Date.parse('2026-12-11T10:00:00Z');
+    const validWorkspace = {
+      periodUnlockWindow: {
+        unlockedFromDate: '2026-11-01',
+        unlockedThroughDate: '2026-11-30',
+        reason: 'Điều chỉnh phân loại chứng từ sao kê VCB tháng 11 theo biên bản đối chiếu',
+        unlockedByUid: 'admin-1',
+        unlockedByEmail: 'admin@kna.vn',
+        unlockedAt: '2026-12-11T09:50:00Z',
+        expiresAt: '2026-12-11T10:10:00Z',
+        expiresAtMs: nowMs + 10 * 60_000,
+      },
+    };
+
+    expect(isDateWithinActiveUnlockWindow('2026-11-15', validWorkspace, 'admin-1', nowMs)).toBe(true);
+    // Sai người mở khóa -> false
+    expect(isDateWithinActiveUnlockWindow('2026-11-15', validWorkspace, 'other-user', nowMs)).toBe(false);
+    // Hết hạn cửa sổ -> false
+    expect(isDateWithinActiveUnlockWindow('2026-11-15', validWorkspace, 'admin-1', nowMs + 20 * 60_000)).toBe(false);
+    // Ngoài phạm vi ngày mở khóa -> false
+    expect(isDateWithinActiveUnlockWindow('2026-10-31', validWorkspace, 'admin-1', nowMs)).toBe(false);
+    // Lý do quá ngắn (<10 ký tự) -> false
+    expect(
+      isDateWithinActiveUnlockWindow(
+        '2026-11-15',
+        { periodUnlockWindow: { ...validWorkspace.periodUnlockWindow, reason: 'sửa gấp' } },
+        'admin-1',
+        nowMs,
+      ),
+    ).toBe(false);
+
+    // Kiểm tra Firestore Rules Mục 9: chặn sửa âm thầm kỳ khóa, audit_logs bất biến (append-only)
+    const rulesSource = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    expect(rulesSource).toContain('function isDateWithinActiveUnlockWindow(dateStr)');
+    expect(rulesSource).toContain('request.time.toMillis() <= get(wsPath).data.periodUnlockWindow.expiresAtMs');
+    expect(rulesSource).toContain('match /overdue_assessments/{assessmentId}');
+    expect(rulesSource).toContain('match /investment_cashflows/{eventId}');
+    expect(rulesSource).toContain('match /audit_logs/{logId}');
+    expect(rulesSource).toContain('allow update, delete: if false;');
+    // Giao dịch kỳ khóa KHÔNG cho phép Admin sửa âm thầm nếu không có cửa sổ mở khóa hợp lệ
+    const txMatchIdx = rulesSource.indexOf('match /transactions/{transactionId}');
+    const nextMatchIdx = rulesSource.indexOf('\n    match /', txMatchIdx + 10);
+    const txBlock = rulesSource.slice(txMatchIdx, nextMatchIdx > txMatchIdx ? nextMatchIdx : txMatchIdx + 4500);
+    expect(txBlock).toContain('isDateWithinActiveUnlockWindow(resource.data.date)');
+    expect(txBlock).not.toContain('isDateUnlocked(resource.data.date) || isEffectiveAdmin()');
+  });
+});
+
+describe('10. Thống nhất nơi sửa dữ liệu, liên kết đúng tab Sheet và chống ghi đè phần bổ sung Web', () => {
+  const fullSnapshots: SheetTabSnapshots = {
+    contracts: { tabName: 'Hợp đồng', matched: true, headerFound: true, truncated: false, writeBackOk: true, complete: true },
+    receipts: { tabName: 'Tiền thực nhận', matched: true, headerFound: true, truncated: false, writeBackOk: true, complete: true },
+    expenses: { tabName: 'Chi phí', matched: true, headerFound: true, truncated: false, writeBackOk: true, complete: true },
+    transactions: { tabName: 'Giao dịch thu chi', matched: true, headerFound: true, truncated: false, writeBackOk: true, complete: true },
+    investments: { tabName: 'Đầu tư tài chính', matched: true, headerFound: true, truncated: false, writeBackOk: true, complete: true },
+  };
+
+  it('buildGoogleSheetTabUrl mở chính xác #gid= của từng tab, tự hạ cấp an toàn khi thiếu gid và chặn giao thức nguy hiểm; isSheetManagedRecord phân biệt nguồn Sheet và bản ghi nội bộ', () => {
+    const baseUrl = 'https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit#gid=0';
+    const exact = buildGoogleSheetTabUrl({
+      sheetUrl: baseUrl,
+      tabKey: 'investments',
+      tabGids: { investments: '987654321', transactions: '112233' },
+    });
+    expect(exact.isExactTab).toBe(true);
+    expect(exact.gid).toBe('987654321');
+    expect(exact.url).toBe(
+      'https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit#gid=987654321',
+    );
+
+    const noGid = buildGoogleSheetTabUrl({
+      sheetUrl: baseUrl,
+      tabKey: 'contracts',
+      tabGids: { investments: '987654321' },
+    });
+    expect(noGid.isExactTab).toBe(false);
+    expect(noGid.url).toBe(
+      'https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit',
+    );
+
+    const safeFallback = buildGoogleSheetTabUrl({
+      sheetUrl: '',
+      tabKey: 'investments',
+      fallbackUrl: 'https://docs.google.com/spreadsheets/d/fallback-only',
+    });
+    expect(safeFallback.isExactTab).toBe(false);
+    expect(safeFallback.url).toBe('https://docs.google.com/spreadsheets/d/fallback-only');
+
+    const unsafeFallback = buildGoogleSheetTabUrl({
+      sheetUrl: '',
+      tabKey: 'investments',
+      fallbackUrl: 'javascript:alert(1)',
+    });
+    expect(unsafeFallback.url).toBeNull();
+
+    // Kiểm tra isSheetManagedRecord và bảng quy tắc quản trị thống nhất
+    expect(
+      isSheetManagedRecord({ id: 'inv-sh-row-1', sourceSpreadsheetId: 'sheet-abc' }, 'inv-sh-'),
+    ).toBe(true);
+    expect(isSheetManagedRecord({ id: 'inv-sh-legacy-2' }, 'inv-sh-')).toBe(true);
+    expect(isSheetManagedRecord({ id: 'inv-manual-001' }, 'inv-sh-')).toBe(false);
+    expect(DATA_EDIT_GOVERNANCE_RULES.map((r) => r.id)).toEqual([
+      'investments',
+      'transactions',
+      'contracts',
+      'receipts',
+      'expenses',
+    ]);
+  });
+
+  it('Giao dịch đã đối chiếu trên Web khi Google Sheet đổi số tiền/ngày: giữ nguyên xác nhận & mã sao kê Web, cập nhật sổ gốc, gắn cờ syncReviewRequired và sinh sự kiện lịch sử', () => {
+    const existingTx = {
+      id: 'tx-sh-row-01',
+      entityId: 'kna-holdings',
+      date: '2026-12-05',
+      direction: 'inflow' as const,
+      amount: 150_000_000,
+      accountId: 'acc-vcb-holdings',
+      accountCode: 'VCB-001',
+      description: 'Thu phí quản trị đợt 1',
+      flowGroup: 'operating' as const,
+      statementCode: 'FT261205-WEB-999',
+      confirmedByAccounting: true,
+      appEnrichedAt: '2026-12-06T09:00:00.000Z',
+      appEnrichedByEmail: 'ketoan@kna.vn',
+      appEnrichmentNote: 'Đã khớp sao kê VCB bản PDF',
+      sourceSpreadsheetId: 'sheet-kna-main',
+      sourceTabName: 'Giao dịch thu chi',
+      knaRowId: 'ROW-TX-01',
+      syncStatus: 'active' as const,
+      updatedAt: '2026-12-06T09:00:00.000Z',
+    };
+
+    const incomingTx = {
+      ...existingTx,
+      date: '2026-12-07',
+      amount: 165_000_000,
+      statementCode: undefined,
+      confirmedByAccounting: false,
+      appEnrichedAt: undefined,
+      appEnrichedByEmail: undefined,
+      appEnrichmentNote: undefined,
+      updatedAt: '2026-12-14T08:00:00.000Z',
+    };
+
+    const plan = computeSheetSyncPlan({
+      sourceSpreadsheetId: 'sheet-kna-main',
+      syncBatchId: 'batch-tx-conflict-01',
+      syncVersion: 12,
+      nowISO: '2026-12-14T08:00:00.000Z',
+      tabSnapshots: fullSnapshots,
+      closedThroughDate: '2026-11-30',
+      incomingContracts: [],
+      existingContracts: [],
+      incomingExpenses: [],
+      existingExpenses: [],
+      incomingTransactions: [incomingTx],
+      existingTransactions: [existingTx],
+      incomingInvestments: [],
+      existingInvestments: [],
+    });
+
+    expect(plan.transactionsToUpsert).toHaveLength(1);
+    const merged = plan.transactionsToUpsert[0].record;
+    expect(merged.date).toBe('2026-12-07');
+    expect(merged.amount).toBe(165_000_000);
+    expect(merged.confirmedByAccounting).toBe(true);
+    expect(merged.statementCode).toBe('FT261205-WEB-999');
+    expect(merged.appEnrichmentNote).toBe('Đã khớp sao kê VCB bản PDF');
+    expect(merged.syncReviewRequired).toBe(true);
+    expect(merged.syncReviewBatchId).toBe('batch-tx-conflict-01');
+    expect(merged.syncReviewSummary).toContain('Ngày: 2026-12-05 → 2026-12-07');
+    expect(merged.syncReviewSummary).toContain('Số tiền:');
+    expect(plan.reviewFlaggedCount).toBe(1);
+    expect(plan.preservedChangeEvents).toHaveLength(1);
+    expect(plan.preservedChangeEvents[0].recordType).toBe('transaction');
+    expect(plan.preservedChangeEvents[0].changeKind).toBe('sheet_updated_enriched_record');
+    expect(plan.preservedChangeEvents[0].preservedFields).toContain('confirmedByAccounting=true');
+    expect(plan.preservedChangeEvents[0].preservedFields).toContain('statementCode=FT261205-WEB-999');
+  });
+
+  it('Giao dịch đã đối chiếu trên Web nhưng Google Sheet KHÔNG thay đổi sổ gốc: bỏ qua (skipped), không gắn cờ rà soát giả và không sinh lịch sử thừa', () => {
+    const existingTx = {
+      id: 'tx-sh-row-02',
+      entityId: 'kna-holdings',
+      date: '2026-12-05',
+      direction: 'inflow' as const,
+      amount: 150_000_000,
+      accountId: 'acc-vcb-holdings',
+      accountCode: 'VCB-001',
+      description: 'Thu phí quản trị đợt 2',
+      flowGroup: 'operating' as const,
+      statementCode: 'FT261205-WEB-222',
+      confirmedByAccounting: true,
+      appEnrichedAt: '2026-12-06T09:00:00.000Z',
+      appEnrichedByEmail: 'ketoan@kna.vn',
+      sourceSpreadsheetId: 'sheet-kna-main',
+      sourceTabName: 'Giao dịch thu chi',
+      knaRowId: 'ROW-TX-02',
+      syncStatus: 'active' as const,
+      updatedAt: '2026-12-06T09:00:00.000Z',
+    };
+
+    const incomingSameSheet = {
+      ...existingTx,
+      statementCode: undefined,
+      confirmedByAccounting: false,
+      appEnrichedAt: undefined,
+      appEnrichedByEmail: undefined,
+      updatedAt: '2026-12-14T08:05:00.000Z',
+    };
+
+    const plan = computeSheetSyncPlan({
+      sourceSpreadsheetId: 'sheet-kna-main',
+      syncBatchId: 'batch-tx-noop-02',
+      syncVersion: 13,
+      nowISO: '2026-12-14T08:05:00.000Z',
+      tabSnapshots: fullSnapshots,
+      closedThroughDate: '2026-11-30',
+      incomingContracts: [],
+      existingContracts: [],
+      incomingExpenses: [],
+      existingExpenses: [],
+      incomingTransactions: [incomingSameSheet],
+      existingTransactions: [existingTx],
+      incomingInvestments: [],
+      existingInvestments: [],
+    });
+
+    expect(plan.transactionsToUpsert).toHaveLength(0);
+    expect(plan.skippedCount).toBe(1);
+    expect(plan.reviewFlaggedCount).toBe(0);
+    expect(plan.preservedChangeEvents).toHaveLength(0);
+  });
+
+  it('Vị thế Đầu tư đã cài chính sách Web (maturityAction, thuế/phí, ghi chú) khi Google Sheet đổi NAV/vốn gốc: giữ nguyên chính sách Web, cập nhật sổ gốc và gắn cờ rà soát', () => {
+    const existingInv = {
+      id: 'inv-sh-row-01',
+      entityId: 'kna-holdings',
+      code: 'DT-CCQ-01',
+      assetClass: 'equity_fund' as const,
+      name: 'Quỹ mở DCDS',
+      institution: 'Dragon Capital',
+      principalAmount: 1_000_000_000,
+      currentValue: 1_120_000_000,
+      expectedYieldPct: 12,
+      realizedIncome: 40_000_000,
+      startDate: '2025-06-01',
+      maturityDate: '',
+      status: 'active' as const,
+      maturityAction: 'withdraw' as const,
+      estimatedTaxFeePct: 5,
+      appEnrichmentNote: 'Dự kiến tất toán 1 phần vào Q2 nếu đạt lợi suất mục tiêu',
+      appEnrichedAt: '2026-12-10T10:00:00.000Z',
+      appEnrichedByEmail: 'cfo@kna.vn',
+      sourceSpreadsheetId: 'sheet-kna-main',
+      sourceTabName: 'Đầu tư tài chính',
+      knaRowId: 'ROW-INV-01',
+      syncStatus: 'active' as const,
+      updatedAt: '2026-12-10T10:00:00.000Z',
+    };
+
+    const incomingInv = {
+      ...existingInv,
+      principalAmount: 1_200_000_000,
+      currentValue: 1_350_000_000,
+      maturityAction: undefined,
+      estimatedTaxFeePct: undefined,
+      appEnrichmentNote: undefined,
+      appEnrichedAt: undefined,
+      appEnrichedByEmail: undefined,
+      updatedAt: '2026-12-14T08:10:00.000Z',
+    };
+
+    const plan = computeSheetSyncPlan({
+      sourceSpreadsheetId: 'sheet-kna-main',
+      syncBatchId: 'batch-inv-conflict-01',
+      syncVersion: 14,
+      nowISO: '2026-12-14T08:10:00.000Z',
+      tabSnapshots: fullSnapshots,
+      closedThroughDate: '2026-11-30',
+      incomingContracts: [],
+      existingContracts: [],
+      incomingExpenses: [],
+      existingExpenses: [],
+      incomingTransactions: [],
+      existingTransactions: [],
+      incomingInvestments: [incomingInv],
+      existingInvestments: [existingInv],
+    });
+
+    expect(plan.investmentsToUpsert).toHaveLength(1);
+    const merged = plan.investmentsToUpsert[0].record;
+    expect(merged.principalAmount).toBe(1_200_000_000);
+    expect(merged.currentValue).toBe(1_350_000_000);
+    expect(merged.maturityAction).toBe('withdraw');
+    expect(merged.estimatedTaxFeePct).toBe(5);
+    expect(merged.appEnrichmentNote).toBe('Dự kiến tất toán 1 phần vào Q2 nếu đạt lợi suất mục tiêu');
+    expect(merged.syncReviewRequired).toBe(true);
+    expect(merged.syncReviewSummary).toContain('Vốn gốc:');
+    expect(merged.syncReviewSummary).toContain('NAV:');
+    expect(plan.reviewFlaggedCount).toBe(1);
+    expect(plan.preservedChangeEvents[0].recordType).toBe('investment');
+    expect(plan.preservedChangeEvents[0].changeKind).toBe('sheet_updated_enriched_record');
+  });
+
+  it('Khi dòng Giao dịch hoặc Đầu tư đã có bổ sung trên Web bị gỡ khỏi Google Sheet (source_removed): không xóa cứng, giữ dấu vết Web, gắn cờ rà soát và kiểm tra Firestore Rules hỗ trợ đầy đủ', () => {
+    const existingTx = {
+      id: 'tx-sh-removed-01',
+      entityId: 'kna-holdings',
+      date: '2026-12-08',
+      direction: 'outflow' as const,
+      amount: 55_000_000,
+      accountId: 'acc-vcb-holdings',
+      accountCode: 'VCB-001',
+      description: 'Chi trả dịch vụ kiểm toán',
+      flowGroup: 'operating' as const,
+      confirmedByAccounting: true,
+      appEnrichedAt: '2026-12-09T11:00:00.000Z',
+      appEnrichedByEmail: 'ketoan@kna.vn',
+      sourceSpreadsheetId: 'sheet-kna-main',
+      sourceTabName: 'Giao dịch thu chi',
+      knaRowId: 'ROW-TX-RM',
+      syncStatus: 'active' as const,
+      updatedAt: '2026-12-09T11:00:00.000Z',
+    };
+
+    const existingInv = {
+      id: 'inv-sh-removed-01',
+      entityId: 'kna-holdings',
+      code: 'DT-CP-RM',
+      assetClass: 'equity_fund' as const,
+      name: 'Cổ phiếu HPG',
+      institution: 'SSI',
+      principalAmount: 500_000_000,
+      currentValue: 540_000_000,
+      expectedYieldPct: 8,
+      realizedIncome: 0,
+      startDate: '2026-01-15',
+      maturityDate: '',
+      status: 'active' as const,
+      maturityAction: 'none' as const,
+      estimatedTaxFeePct: 0.3,
+      appEnrichedAt: '2026-12-09T11:00:00.000Z',
+      appEnrichedByEmail: 'cfo@kna.vn',
+      sourceSpreadsheetId: 'sheet-kna-main',
+      sourceTabName: 'Đầu tư tài chính',
+      knaRowId: 'ROW-INV-RM',
+      syncStatus: 'active' as const,
+      updatedAt: '2026-12-09T11:00:00.000Z',
+    };
+
+    const plan = computeSheetSyncPlan({
+      sourceSpreadsheetId: 'sheet-kna-main',
+      syncBatchId: 'batch-removed-01',
+      syncVersion: 15,
+      nowISO: '2026-12-14T08:15:00.000Z',
+      tabSnapshots: fullSnapshots,
+      closedThroughDate: '2026-11-30',
+      incomingContracts: [],
+      existingContracts: [],
+      incomingExpenses: [],
+      existingExpenses: [],
+      incomingTransactions: [],
+      existingTransactions: [existingTx],
+      incomingInvestments: [],
+      existingInvestments: [existingInv],
+    });
+
+    expect(plan.transactionsToDeactivate).toHaveLength(1);
+    expect(plan.transactionsToDeactivate[0].syncStatus).toBe('source_removed');
+    expect(plan.transactionsToDeactivate[0].confirmedByAccounting).toBe(true);
+    expect(plan.transactionsToDeactivate[0].syncReviewRequired).toBe(true);
+
+    expect(plan.investmentsToDeactivate).toHaveLength(1);
+    expect(plan.investmentsToDeactivate[0].syncStatus).toBe('source_removed');
+    expect(plan.investmentsToDeactivate[0].maturityAction).toBe('none');
+    expect(plan.investmentsToDeactivate[0].syncReviewRequired).toBe(true);
+
+    expect(plan.reviewFlaggedCount).toBe(2);
+    expect(plan.preservedChangeEvents.map((e) => e.changeKind)).toEqual([
+      'sheet_removed_enriched_record',
+      'sheet_removed_enriched_record',
+    ]);
+
+    // Xác minh Firestore Rules đã bổ sung đầy đủ trường rà soát & action audit log cho Mục 10
+    const rulesSource = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    expect(rulesSource).toContain('sheetTabGids');
+    expect(rulesSource).toContain('syncReviewRequired');
+    expect(rulesSource).toContain('sync_preserved_app_enrichment');
+    expect(rulesSource).toContain('acknowledge_sync_review');
+    expect(rulesSource).toContain('update_investment_app_policy');
+    expect(rulesSource).toContain('retire_legacy_manual_investment');
+  });
+});
+
+describe('11. Tối ưu UI/UX: Độ tươi dữ liệu 30 phút, Đáy 13 tuần, Dữ liệu mẫu & Thứ tự ưu tiên Dashboard', () => {
+  it('evaluateDataFreshness phân loại đúng demo, chưa kết nối live, dữ liệu mới (< 30 phút) và dữ liệu cũ (>= 30 phút)', () => {
+    expect(LIVE_STALE_THRESHOLD_MINUTES).toBe(30);
+    const nowMs = Date.parse('2026-12-14T10:00:00.000Z');
+
+    // 1. Chế độ dữ liệu mẫu
+    const demoStatus = evaluateDataFreshness({
+      mode: 'demo',
+      liveSheetUrl: '',
+      publishedSyncVersion: 0,
+      lastSuccessAt: null,
+      nowMs,
+    });
+    expect(demoStatus.status).toBe('demo');
+    expect(demoStatus.minutesSinceSuccess).toBeNull();
+
+    // 2. Chế độ thực nhưng chưa gắn link Google Sheet & chưa từng đồng bộ
+    const unconnected = evaluateDataFreshness({
+      mode: 'live',
+      liveSheetUrl: '',
+      publishedSyncVersion: 0,
+      lastSuccessAt: null,
+      nowMs,
+    });
+    expect(unconnected.status).toBe('unconnected');
+    expect(unconnected.minutesSinceSuccess).toBeNull();
+
+    // 3. Chế độ thực đồng bộ cách đây 29 phút -> vẫn là dữ liệu mới
+    const fresh29 = evaluateDataFreshness({
+      mode: 'live',
+      liveSheetUrl: 'https://docs.google.com/spreadsheets/d/kna-live/edit',
+      publishedSyncVersion: 4,
+      lastSuccessAt: new Date(nowMs - 29 * 60_000).toISOString(),
+      nowMs,
+    });
+    expect(fresh29.status).toBe('fresh');
+    expect(fresh29.minutesSinceSuccess).toBe(29);
+
+    // 4. Chế độ thực đồng bộ đúng mốc 30 phút -> chuyển sang Dữ liệu cũ
+    const stale30 = evaluateDataFreshness({
+      mode: 'live',
+      liveSheetUrl: 'https://docs.google.com/spreadsheets/d/kna-live/edit',
+      publishedSyncVersion: 4,
+      lastSuccessAt: new Date(nowMs - 30 * 60_000).toISOString(),
+      nowMs,
+    });
+    expect(stale30.status).toBe('stale');
+    expect(stale30.minutesSinceSuccess).toBe(30);
+
+    // 5. Chế độ thực đã gắn Sheet nhưng chưa có mốc đồng bộ thành công -> Dữ liệu cũ
+    const neverSynced = evaluateDataFreshness({
+      mode: 'live',
+      liveSheetUrl: 'https://docs.google.com/spreadsheets/d/kna-live/edit',
+      publishedSyncVersion: 0,
+      lastSuccessAt: null,
+      nowMs,
+    });
+    expect(neverSynced.status).toBe('stale');
+    expect(neverSynced.minutesSinceSuccess).toBeNull();
+  });
+
+  it('findLowest13WeekBalance xác định đúng điểm đáy số dư 13 tuần và chọn tuần sớm nhất khi bằng nhau', () => {
+    expect(findLowest13WeekBalance([])).toBeNull();
+
+    const makeBucket = (weekIndex: number, closingBalance: number) => ({
+      weekIndex,
+      label: `Tuần ${weekIndex}`,
+      startDate: `2026-12-${String(weekIndex).padStart(2, '0')}`,
+      endDate: `2026-12-${String(weekIndex + 6).padStart(2, '0')}`,
+      openingBalance: closingBalance + 10_000_000,
+      actualInflow: 0,
+      actualOutflow: 0,
+      forecastInflow: 0,
+      forecastOperatingInflow: 0,
+      forecastOverdueInflow: 0,
+      forecastInvestmentInflow: 0,
+      forecastOutflow: 0,
+      forecastInvestmentOutflow: 0,
+      netFlow: -10_000_000,
+      closingBalance,
+    });
+
+    const lowest = findLowest13WeekBalance([
+      makeBucket(1, 500_000_000),
+      makeBucket(2, 220_000_000),
+      makeBucket(3, -45_000_000),
+      makeBucket(4, -45_000_000),
+      makeBucket(5, 180_000_000),
+    ]);
+
+    expect(lowest).not.toBeNull();
+    expect(lowest?.weekIndex).toBe(3);
+    expect(lowest?.weekLabel).toBe('Tuần 3');
+    expect(lowest?.amount).toBe(-45_000_000);
+  });
+
+  it('Dữ liệu mẫu không bao giờ dùng source = live_sheet và Dashboard Executive tuân thủ đúng thứ tự 5 ưu tiên', () => {
+    // Không có bản ghi lịch sử mẫu nào giả mạo source = live_sheet
+    expect(DEMO_SYNC_BATCHES.length).toBeGreaterThan(0);
+    expect(DEMO_SYNC_BATCHES.every((b) => b.source === 'demo_sample')).toBe(true);
+    expect(DEMO_SYNC_BATCHES.some((b) => b.source === 'live_sheet')).toBe(false);
+
+    // Thứ tự ưu tiên mặc định: KPI Strip -> Biểu đồ 13 tuần -> Cần xử lý -> Đầu tư -> Phân tích bổ sung
+    const executiveOrder = DASHBOARD_PRESETS.executive.widgets
+      .filter((w) => w.visible)
+      .map((w) => w.id);
+
+    expect(executiveOrder.slice(0, 4)).toEqual([
+      'kpi_strip',
+      'cashflow_13w',
+      'action_required',
+      'investment_snapshot',
+    ]);
   });
 });
 

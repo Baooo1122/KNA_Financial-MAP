@@ -10,6 +10,8 @@
         "openingBalanceDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
         "openingBalanceAmount": { "type": "number" },
         "closedThroughDate": { "type": "string", "maxLength": 10 },
+        "recurringDateConvention": { "type": "string", "enum": ["last_friday_of_month", "end_of_month_clamp"] },
+        "periodUnlockWindow": { "type": "object" },
         "lastSheetsSyncAt": { "type": "string", "maxLength": 40 },
         "masterTabTitle": { "type": "string", "maxLength": 100 },
         "masterSheetUrl": { "type": "string", "maxLength": 500 },
@@ -18,6 +20,7 @@
         "autoSyncIntervalSec": { "type": "integer" },
         "sheetSyncVersion": { "type": "integer" },
         "sheetTabNames": { "type": "object" },
+        "sheetTabGids": { "type": "object" },
         "entities": { "type": "array" },
         "driveLinks": { "type": "object" },
         "updatedAt": { "type": "string", "maxLength": 40 }
@@ -232,7 +235,19 @@
         "expenseId": { "type": "string", "maxLength": 128 },
         "transferGroupCode": { "type": "string", "maxLength": 64 },
         "adjustmentOfId": { "type": "string", "maxLength": 128 },
+        "adjustmentReason": { "type": "string", "maxLength": 400 },
+        "investmentId": { "type": "string", "maxLength": 128 },
+        "investmentCashflowId": { "type": "string", "maxLength": 128 },
         "confirmedByAccounting": { "type": "boolean" },
+        "appEnrichedAt": { "type": "string", "maxLength": 40 },
+        "appEnrichedByEmail": { "type": "string", "maxLength": 180 },
+        "appEnrichmentNote": { "type": "string", "maxLength": 400 },
+        "syncReviewRequired": { "type": "boolean" },
+        "syncReviewSummary": { "type": "string", "maxLength": 500 },
+        "syncReviewBatchId": { "type": "string", "maxLength": 128 },
+        "syncReviewDetectedAt": { "type": "string", "maxLength": 40 },
+        "syncReviewedAt": { "type": "string", "maxLength": 40 },
+        "syncReviewedByEmail": { "type": "string", "maxLength": 180 },
         "updatedAt": { "type": "string", "maxLength": 40 }
       },
       "required": ["id", "accountId", "entityId", "date", "direction", "amount", "description", "confirmedByAccounting"]
@@ -288,11 +303,125 @@
         "realizedIncome": { "type": "number" },
         "startDate": { "type": "string", "maxLength": 10 },
         "maturityDate": { "type": "string", "maxLength": 10 },
+        "maturityAction": { "type": "string", "enum": ["rollover", "withdraw", "none"] },
+        "estimatedTaxFeePct": { "type": "number" },
         "status": { "type": "string", "enum": ["active", "matured", "pending"] },
         "note": { "type": "string", "maxLength": 400 },
+        "appEnrichedAt": { "type": "string", "maxLength": 40 },
+        "appEnrichedByEmail": { "type": "string", "maxLength": 180 },
+        "appEnrichmentNote": { "type": "string", "maxLength": 400 },
+        "syncReviewRequired": { "type": "boolean" },
+        "syncReviewSummary": { "type": "string", "maxLength": 500 },
+        "syncReviewBatchId": { "type": "string", "maxLength": 128 },
+        "syncReviewDetectedAt": { "type": "string", "maxLength": 40 },
+        "syncReviewedAt": { "type": "string", "maxLength": 40 },
+        "syncReviewedByEmail": { "type": "string", "maxLength": 180 },
         "updatedAt": { "type": "string", "maxLength": 40 }
       },
       "required": ["id", "code", "entityId", "assetClass", "name", "institution", "principalAmount", "currentValue", "expectedYieldPct", "realizedIncome", "startDate", "status"]
+    },
+    "InvestmentCashflow": {
+      "title": "InvestmentCashflow",
+      "description": "Lịch dòng tiền đầu tư dự kiến (cổ tức tiền mặt, kế hoạch bán/rút quỹ, đáo hạn kèm chọn tái tục/rút tiền và thuế phí) kết nối Dự báo 13 tuần và chống cộng trùng với giao dịch thực.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "investmentId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "investmentCode": { "type": "string", "maxLength": 80 },
+        "entityId": { "type": "string", "maxLength": 64 },
+        "eventType": { "type": "string", "enum": ["dividend_or_interest", "planned_redemption", "principal_maturity", "tax_or_fee"] },
+        "title": { "type": "string", "maxLength": 200 },
+        "scheduledDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "grossAmount": { "type": "number" },
+        "taxAndFeeAmount": { "type": "number" },
+        "handling": { "type": "string", "enum": ["withdraw_to_cash", "rollover", "reinvest"] },
+        "status": { "type": "string", "enum": ["planned", "settled", "cancelled"] },
+        "settledTransactionId": { "type": "string", "maxLength": 128 },
+        "settledAmount": { "type": "number" },
+        "note": { "type": "string", "maxLength": 400 },
+        "createdByUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "id",
+        "investmentId",
+        "investmentCode",
+        "entityId",
+        "eventType",
+        "title",
+        "scheduledDate",
+        "grossAmount",
+        "taxAndFeeAmount",
+        "handling",
+        "status",
+        "createdByUid",
+        "updatedAt"
+      ]
+    },
+    "OverdueAssessment": {
+      "title": "OverdueAssessment",
+      "description": "Đánh giá trực tiếp trên web của người phụ trách hợp đồng cho khoản phải thu quá hạn theo 3 trường hợp: Thu đủ 100%, Giảm nợ X% để thu, hoặc Mất tiền.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 180 },
+        "contractId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "contractCode": { "type": "string", "maxLength": 100 },
+        "entityId": { "type": "string", "maxLength": 64 },
+        "installmentCode": { "type": "string", "maxLength": 64 },
+        "outcome": { "type": "string", "enum": ["full_collection", "discounted_settlement", "written_off"] },
+        "discountPct": { "type": "number" },
+        "expectedDate": { "type": "string", "maxLength": 10 },
+        "note": { "type": "string", "maxLength": 400 },
+        "assessedByUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "assessedByName": { "type": "string", "maxLength": 120 },
+        "assessedByEmail": { "type": "string", "maxLength": 180 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "id",
+        "contractId",
+        "contractCode",
+        "entityId",
+        "installmentCode",
+        "outcome",
+        "discountPct",
+        "expectedDate",
+        "assessedByUid",
+        "assessedByName",
+        "updatedAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Nhật ký kiểm toán bất biến (append-only) ghi lại mọi thao tác khóa sổ, mở khóa có lý do, sửa giao dịch trong phiên mở khóa và tạo bút toán điều chỉnh.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "action": { "type": "string", "enum": ["lock_period", "unlock_period", "relock_period", "create_adjustment_transaction", "update_locked_transaction", "sync_preserved_app_enrichment", "acknowledge_sync_review", "update_investment_app_policy", "retire_legacy_manual_investment"] },
+        "targetType": { "type": "string", "enum": ["workspace", "transaction", "investment"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "entityId": { "type": "string", "maxLength": 64 },
+        "reason": { "type": "string", "minLength": 10, "maxLength": 500 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "beforeSnapshot": { "type": "string", "maxLength": 1000 },
+        "afterSnapshot": { "type": "string", "maxLength": 1000 },
+        "actorUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 180 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "id",
+        "action",
+        "targetType",
+        "targetId",
+        "reason",
+        "summary",
+        "actorUid",
+        "actorEmail",
+        "actorName",
+        "createdAt"
+      ]
     },
     "FeedbackItem": {
       "title": "FeedbackItem",
@@ -491,6 +620,18 @@
     "/investments/{investmentId}": {
       "schema": { "$ref": "#/entities/Investment" },
       "description": "Danh mục đầu tư tài chính K Capital."
+    },
+    "/investment_cashflows/{eventId}": {
+      "schema": { "$ref": "#/entities/InvestmentCashflow" },
+      "description": "Lịch dòng tiền đầu tư dự kiến (cổ tức, rút chứng chỉ quỹ/cổ phiếu, đáo hạn tái tục/rút tiền, thuế phí)."
+    },
+    "/overdue_assessments/{assessmentId}": {
+      "schema": { "$ref": "#/entities/OverdueAssessment" },
+      "description": "Đánh giá trực tiếp trên web cho các khoản phải thu quá hạn (Thu đủ 100%, Giảm nợ X%, Mất tiền)."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Nhật ký kiểm toán bất biến cho thao tác khóa sổ, mở khóa có lý do và bút toán điều chỉnh."
     },
     "/feedback_items/{feedbackId}": {
       "schema": { "$ref": "#/entities/FeedbackItem" },

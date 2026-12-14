@@ -12,12 +12,15 @@ import {
   buildInitialDemoBusinessKeys,
   DASHBOARD_PRESETS,
   DEMO_ALLOWED_EMAILS,
+  DEMO_AUDIT_LOGS,
   DEMO_BANK_ACCOUNTS,
   DEMO_BANK_STATEMENT_CHECKPOINTS,
   DEMO_CONTRACTS,
   DEMO_EXPENSES,
   DEMO_FEEDBACK,
   DEMO_INVESTMENTS,
+  DEMO_INVESTMENT_CASHFLOWS,
+  DEMO_OVERDUE_ASSESSMENTS,
   DEMO_RECEIPT_ALLOCATIONS,
   DEMO_REFERENCE_DATE,
   DEMO_SYNC_BATCHES,
@@ -33,8 +36,13 @@ import {
   analyzeReceiptAllocations,
   buildBankStatementCheckpointId,
   buildEmailDocId,
+  buildOverdueAssessmentKey,
   detectSuspectedDuplicates,
+  evaluateDataFreshness,
   getVietnamTodayISO,
+  isDateWithinActiveUnlockWindow,
+  isSheetManagedRecord,
+  isValidCalendarDate,
   normalizeEmail,
 } from '../domain/engine.ts';
 import {
@@ -51,24 +59,36 @@ import {
 import type { SheetSyncPlan } from '../domain/syncPlan.ts';
 import type {
   AllowedEmailRecord,
+  AuditLogAction,
+  AuditLogRecord,
   BankAccountRecord,
   BankStatementCheckpoint,
   BusinessKeyRecord,
+  CashflowDirection,
+  CashflowGroup,
   CollectionCompletenessEntry,
   ContractRecord,
   DashboardPresetId,
   DashboardWidgetConfig,
+  DataFreshnessInfo,
   ExpenseRecord,
   FeedbackCategory,
   FeedbackItem,
   FeedbackStatus,
+  InvestmentCashflowEvent,
+  InvestmentCashflowEventType,
+  InvestmentCashflowHandling,
+  InvestmentMaturityAction,
   InvestmentRecord,
+  OverdueOutcomeType,
+  OverdueReceivableAssessment,
   PaginatedLedgerCollection,
   ReceiptAllocationAnalysis,
   ReceiptAllocationRecord,
   ReportAggregateSnapshot,
   ServerSyncCapabilities,
   SheetRowValidationIssue,
+  SheetTabGidMap,
   SuspectedDuplicateGroup,
   SyncBatchRecord,
   SyncStateRecord,
@@ -90,11 +110,14 @@ import {
 } from '../lib/firebase.ts';
 import {
   acquireLiveSyncLease,
+  appendLiveAuditLog,
   applyPreparedSyncPlanToFirestore,
   commitLiveSyncPublish,
   deleteLiveAllowedEmail,
   deleteLiveBankStatementCheckpoint,
   deleteLiveInvestment,
+  deleteLiveInvestmentCashflow,
+  deleteLiveOverdueAssessment,
   ensureLiveUserAndWorkspace,
   fetchAllLiveLedgersPaginated,
   LEDGER_COLLECTION_LABELS,
@@ -104,7 +127,10 @@ import {
   saveLiveDashboardLayout,
   saveLiveFeedback,
   saveLiveInvestment,
+  saveLiveInvestmentCashflow,
+  saveLiveOverdueAssessment,
   saveLiveReportAggregate,
+  saveLiveTransaction,
   saveLiveWorkspaceConfig,
   subscribeLiveSessionAccess,
   subscribeLiveWorkspaceStreams,
@@ -145,6 +171,9 @@ interface DemoPersistedSnapshot {
   transactions: TransactionRecord[];
   receiptAllocations: ReceiptAllocationRecord[];
   investments: InvestmentRecord[];
+  investmentCashflows: InvestmentCashflowEvent[];
+  overdueAssessments: OverdueReceivableAssessment[];
+  auditLogs: AuditLogRecord[];
   feedbackItems: FeedbackItem[];
   allowedEmails: AllowedEmailRecord[];
   syncBatches: SyncBatchRecord[];
@@ -155,6 +184,54 @@ interface DemoPersistedSnapshot {
 }
 
 const DEMO_STORAGE_KEY = 'kna_finance_hub_v3_demo_snapshot';
+const MODE_STORAGE_KEY = 'kna_finance_hub_mode_v1';
+const FILTERS_STORAGE_KEY = 'kna_finance_hub_filters_v1';
+
+function loadInitialMode(): AppMode {
+  try {
+    const saved = window.localStorage.getItem(MODE_STORAGE_KEY);
+    if (saved === 'live' || saved === 'demo') return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return 'demo';
+}
+
+function loadInitialFilters(): {
+  entityFilter: string;
+  cutoffDateOverride: string | null;
+  selectedYearOverride: number | null;
+} {
+  try {
+    const raw = window.sessionStorage.getItem(FILTERS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as {
+        entityFilter?: string;
+        cutoffDateOverride?: string | null;
+        selectedYearOverride?: number | null;
+      };
+      return {
+        entityFilter:
+          typeof parsed.entityFilter === 'string' && parsed.entityFilter.trim()
+            ? parsed.entityFilter.trim()
+            : 'ALL',
+        cutoffDateOverride:
+          typeof parsed.cutoffDateOverride === 'string' && isValidCalendarDate(parsed.cutoffDateOverride)
+            ? parsed.cutoffDateOverride
+            : null,
+        selectedYearOverride:
+          typeof parsed.selectedYearOverride === 'number' &&
+          parsed.selectedYearOverride >= 2020 &&
+          parsed.selectedYearOverride <= 2035
+            ? parsed.selectedYearOverride
+            : null,
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { entityFilter: 'ALL', cutoffDateOverride: null, selectedYearOverride: null };
+}
 
 const UNAUTHENTICATED_LIVE_USER: UserProfile = {
   uid: '',
@@ -173,6 +250,8 @@ const EMPTY_LIVE_WORKSPACE: WorkspaceConfig = {
   openingBalanceDate: '2026-01-01',
   openingBalanceAmount: 0,
   closedThroughDate: '',
+  recurringDateConvention: 'last_friday_of_month',
+  periodUnlockWindow: null,
   lastSheetsSyncAt: '',
   masterTabTitle: 'KNA_Master_Output',
   masterSheetUrl: '',
@@ -280,9 +359,39 @@ function loadInitialDemoSnapshot(): DemoPersistedSnapshot {
       ) {
         return {
           ...parsed,
+          workspace: {
+            ...parsed.workspace,
+            recurringDateConvention:
+              parsed.workspace.recurringDateConvention ?? 'last_friday_of_month',
+            periodUnlockWindow: parsed.workspace.periodUnlockWindow ?? null,
+          },
           bankStatementCheckpoints: Array.isArray(parsed.bankStatementCheckpoints)
             ? parsed.bankStatementCheckpoints
             : structuredClone(DEMO_BANK_STATEMENT_CHECKPOINTS),
+          investmentCashflows: Array.isArray(parsed.investmentCashflows)
+            ? parsed.investmentCashflows
+            : structuredClone(DEMO_INVESTMENT_CASHFLOWS),
+          overdueAssessments: Array.isArray(parsed.overdueAssessments)
+            ? parsed.overdueAssessments
+            : structuredClone(DEMO_OVERDUE_ASSESSMENTS),
+          auditLogs: Array.isArray(parsed.auditLogs)
+            ? parsed.auditLogs
+            : structuredClone(DEMO_AUDIT_LOGS),
+          // Bảo đảm không bao giờ hiển thị lịch sử mẫu giả mạo source='live_sheet'
+          syncBatches: Array.isArray(parsed.syncBatches)
+            ? parsed.syncBatches.map((b) =>
+                b.source === 'live_sheet'
+                  ? {
+                      ...b,
+                      source: 'demo_sample' as const,
+                      summary:
+                        b.summary?.includes('mẫu')
+                          ? b.summary
+                          : 'Khởi tạo bộ dữ liệu mẫu minh họa (không phải dữ liệu đồng bộ từ Google Sheet thực).',
+                    }
+                  : b,
+              )
+            : structuredClone(DEMO_SYNC_BATCHES),
         };
       }
     }
@@ -298,6 +407,9 @@ function loadInitialDemoSnapshot(): DemoPersistedSnapshot {
     transactions: structuredClone(DEMO_TRANSACTIONS),
     receiptAllocations: structuredClone(DEMO_RECEIPT_ALLOCATIONS),
     investments: structuredClone(DEMO_INVESTMENTS),
+    investmentCashflows: structuredClone(DEMO_INVESTMENT_CASHFLOWS),
+    overdueAssessments: structuredClone(DEMO_OVERDUE_ASSESSMENTS),
+    auditLogs: structuredClone(DEMO_AUDIT_LOGS),
     feedbackItems: structuredClone(DEMO_FEEDBACK),
     allowedEmails: structuredClone(DEMO_ALLOWED_EMAILS),
     syncBatches: structuredClone(DEMO_SYNC_BATCHES),
@@ -312,7 +424,10 @@ function loadInitialDemoSnapshot(): DemoPersistedSnapshot {
 
 interface FinanceContextValue {
   mode: AppMode;
-  setMode: (mode: AppMode) => void;
+  setMode: (mode: AppMode, options?: { skipConfirm?: boolean }) => void;
+  pendingDemoSwitchConfirm: boolean;
+  confirmSwitchToDemo: () => void;
+  cancelSwitchToDemo: () => void;
   activeTab: MainTabId;
   setActiveTab: (tab: MainTabId) => void;
   archiveDrilldown: ArchiveDrilldown | null;
@@ -321,6 +436,7 @@ interface FinanceContextValue {
   authReady: boolean;
   isLiveSignedIn: boolean;
   isLiveAuthorized: boolean;
+  isLiveUnconfigured: boolean;
   liveAuthEmail: string | null;
   accessDeniedReason: string | null;
   sheetsTokenAvailable: boolean;
@@ -328,8 +444,15 @@ interface FinanceContextValue {
   lastSyncError: string | null;
   lastSyncWarnings: string[];
   referenceDateISO: string;
+  cutoffDateISO: string;
+  isCustomCutoff: boolean;
+  setCutoffDateISO: (dateISO: string) => void;
+  resetCutoffDate: () => void;
+  selectedYear: number;
+  setSelectedYear: (year: number) => void;
   entityFilter: string;
   setEntityFilter: (entityId: string) => void;
+  dataFreshness: DataFreshnessInfo;
   workspace: WorkspaceConfig;
   currentUser: UserProfile;
   users: UserProfile[];
@@ -342,6 +465,9 @@ interface FinanceContextValue {
   receiptAllocations: ReceiptAllocationRecord[];
   allocationAnalysis: ReceiptAllocationAnalysis;
   investments: InvestmentRecord[];
+  investmentCashflows: InvestmentCashflowEvent[];
+  overdueAssessments: OverdueReceivableAssessment[];
+  auditLogs: AuditLogRecord[];
   feedbackItems: FeedbackItem[];
   syncBatches: SyncBatchRecord[];
   syncState: SyncStateRecord | null;
@@ -377,6 +503,41 @@ interface FinanceContextValue {
   removeAllowedEmail: (docId: string) => Promise<void>;
   upsertInvestment: (record: Omit<InvestmentRecord, 'updatedAt'>) => Promise<void>;
   removeInvestment: (id: string) => Promise<void>;
+  updateInvestmentAppPolicy: (input: {
+    investmentId: string;
+    maturityAction: InvestmentMaturityAction;
+    estimatedTaxFeePct: number;
+    appEnrichmentNote?: string;
+  }) => Promise<void>;
+  retireLegacyManualInvestment: (investmentId: string, reason: string) => Promise<void>;
+  acknowledgeSyncReview: (input: {
+    recordType: 'transaction' | 'investment';
+    recordId: string;
+    note?: string;
+  }) => Promise<void>;
+  upsertInvestmentCashflow: (input: {
+    id?: string;
+    investmentId: string;
+    eventType: InvestmentCashflowEventType;
+    scheduledDate: string;
+    grossAmount: number;
+    taxAndFeeAmount: number;
+    handling: InvestmentCashflowHandling;
+    settledTransactionId?: string;
+    note?: string;
+  }) => Promise<void>;
+  removeInvestmentCashflow: (id: string) => Promise<void>;
+  upsertOverdueAssessment: (input: {
+    contractId: string;
+    contractCode: string;
+    installmentCode: string;
+    entityId: string;
+    outcome: OverdueOutcomeType;
+    discountPct?: number;
+    expectedDate?: string;
+    note?: string;
+  }) => Promise<void>;
+  removeOverdueAssessment: (id: string) => Promise<void>;
   submitFeedback: (input: {
     category: FeedbackCategory;
     title: string;
@@ -398,15 +559,36 @@ interface FinanceContextValue {
     transactionId: string;
     confirmedByAccounting: boolean;
     statementCode?: string;
+    reason?: string;
   }) => Promise<void>;
+  createAdjustmentTransaction: (input: {
+    originalTransactionId: string;
+    date: string;
+    direction: CashflowDirection;
+    amount: number;
+    description: string;
+    flowGroup?: CashflowGroup;
+    statementCode?: string;
+    reason: string;
+  }) => Promise<void>;
+  updateClosedThroughDateWithAudit: (nextClosedThroughDate: string, reason: string) => Promise<void>;
+  openPeriodUnlockWindow: (input: {
+    fromDate: string;
+    throughDate: string;
+    durationMinutes: number;
+    reason: string;
+  }) => Promise<void>;
+  closePeriodUnlockWindow: (reason?: string) => Promise<void>;
 }
 
 const FinanceContext = createContext<FinanceContextValue | null>(null);
 
 export function FinanceProvider({ children }: { children: React.ReactNode }) {
   const initialDemo = useMemo(() => loadInitialDemoSnapshot(), []);
+  const initialFilters = useMemo(() => loadInitialFilters(), []);
 
-  const [mode, setModeState] = useState<AppMode>('demo');
+  const [mode, setModeState] = useState<AppMode>(() => loadInitialMode());
+  const [pendingDemoSwitchConfirm, setPendingDemoSwitchConfirm] = useState(false);
   const [activeTab, setActiveTab] = useState<MainTabId>('dashboard');
   const [archiveDrilldown, setArchiveDrilldown] = useState<ArchiveDrilldown | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -416,8 +598,15 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   const [isSyncingSheet, setIsSyncingSheet] = useState(false);
   const [lastSyncError, setLastSyncError] = useState<string | null>(null);
   const [lastSyncWarnings, setLastSyncWarnings] = useState<string[]>([]);
-  const [entityFilter, setEntityFilter] = useState<string>('ALL');
+  const [entityFilter, setEntityFilter] = useState<string>(initialFilters.entityFilter);
+  const [cutoffDateOverride, setCutoffDateOverride] = useState<string | null>(
+    initialFilters.cutoffDateOverride,
+  );
+  const [selectedYearOverride, setSelectedYearOverride] = useState<number | null>(
+    initialFilters.selectedYearOverride,
+  );
   const [liveTodayVN, setLiveTodayVN] = useState<string>(() => getVietnamTodayISO());
+  const [freshnessNowMs, setFreshnessNowMs] = useState<number>(() => Date.now());
 
   // Demo state
   const [demoState, setDemoState] = useState<DemoPersistedSnapshot>(initialDemo);
@@ -441,6 +630,11 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   const [liveTransactions, setLiveTransactions] = useState<TransactionRecord[]>([]);
   const [liveReceiptAllocations, setLiveReceiptAllocations] = useState<ReceiptAllocationRecord[]>([]);
   const [liveInvestments, setLiveInvestments] = useState<InvestmentRecord[]>([]);
+  const [liveInvestmentCashflows, setLiveInvestmentCashflows] = useState<InvestmentCashflowEvent[]>([]);
+  const [liveOverdueAssessments, setLiveOverdueAssessments] = useState<OverdueReceivableAssessment[]>(
+    [],
+  );
+  const [liveAuditLogs, setLiveAuditLogs] = useState<AuditLogRecord[]>([]);
   const [liveFeedback, setLiveFeedback] = useState<FeedbackItem[]>([]);
   const [liveSyncBatches, setLiveSyncBatches] = useState<SyncBatchRecord[]>([]);
   const [liveSyncState, setLiveSyncState] = useState<SyncStateRecord | null>(null);
@@ -508,6 +702,9 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     setLiveTransactions([]);
     setLiveReceiptAllocations([]);
     setLiveInvestments([]);
+    setLiveInvestmentCashflows([]);
+    setLiveOverdueAssessments([]);
+    setLiveAuditLogs([]);
     setLiveFeedback([]);
     setLiveSyncBatches([]);
     setLiveSyncState(null);
@@ -552,20 +749,46 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     }
   }, [demoState]);
 
-  // Làm mới ngày Việt Nam khi quay lại tab hoặc sang ngày mới
+  // Persist mode selection so Live users never get silently bounced back to Demo on reload
   useEffect(() => {
-    const refreshDate = () => {
+    try {
+      window.localStorage.setItem(MODE_STORAGE_KEY, mode);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [mode]);
+
+  // Persist global entity / period filters across navigation & reload within session
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(
+        FILTERS_STORAGE_KEY,
+        JSON.stringify({
+          entityFilter,
+          cutoffDateOverride,
+          selectedYearOverride,
+        }),
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [entityFilter, cutoffDateOverride, selectedYearOverride]);
+
+  // Làm mới ngày Việt Nam & đồng hồ đánh giá dữ liệu cũ (>30 phút)
+  useEffect(() => {
+    const refreshClock = () => {
       const next = getVietnamTodayISO();
       setLiveTodayVN((prev) => (prev === next ? prev : next));
+      setFreshnessNowMs(Date.now());
     };
     const handleVisibility = () => {
-      if (document.visibilityState === 'visible') refreshDate();
+      if (document.visibilityState === 'visible') refreshClock();
     };
-    window.addEventListener('focus', refreshDate);
+    window.addEventListener('focus', refreshClock);
     document.addEventListener('visibilitychange', handleVisibility);
-    const intervalId = window.setInterval(refreshDate, 60_000);
+    const intervalId = window.setInterval(refreshClock, 60_000);
     return () => {
-      window.removeEventListener('focus', refreshDate);
+      window.removeEventListener('focus', refreshClock);
       document.removeEventListener('visibilitychange', handleVisibility);
       window.clearInterval(intervalId);
     };
@@ -779,6 +1002,9 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       },
       onBankAccounts: (items) => setLiveBankAccounts(items),
       onBankStatementCheckpoints: (items) => setLiveBankStatementCheckpoints(items),
+      onOverdueAssessments: (items) => setLiveOverdueAssessments(items),
+      onInvestmentCashflows: (items) => setLiveInvestmentCashflows(items),
+      onAuditLogs: (items) => setLiveAuditLogs(items),
       onFeedback: (items) => setLiveFeedback(items),
       onSyncBatches: (items) => setLiveSyncBatches(items),
       onAllowedEmails: (items) => setLiveAllowedEmails(items),
@@ -810,15 +1036,51 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     reloadFullLiveLedgers,
   ]);
 
-  const setMode = useCallback(
+  const applyModeChange = useCallback(
     (nextMode: AppMode) => {
-      if (nextMode === 'live' && !isLiveSignedIn) {
-        notify('info', 'Hãy đăng nhập bằng tài khoản Google đã được Admin cấp quyền.');
-      }
+      setPendingDemoSwitchConfirm(false);
+      setCutoffDateOverride(null);
+      setSelectedYearOverride(null);
       setModeState(nextMode);
     },
-    [isLiveSignedIn, notify],
+    [],
   );
+
+  const setMode = useCallback(
+    (nextMode: AppMode, options?: { skipConfirm?: boolean }) => {
+      if (nextMode === mode) return;
+      if (nextMode === 'live' && !isLiveSignedIn) {
+        notify('info', 'Hãy đăng nhập bằng tài khoản Google đã được Admin cấp quyền để xem dữ liệu thực.');
+        applyModeChange('live');
+        return;
+      }
+      // Bảo vệ người dùng đang làm việc với dữ liệu thật: không chuyển về Dữ liệu mẫu khi chưa xác nhận rõ
+      if (nextMode === 'demo' && mode === 'live' && !options?.skipConfirm) {
+        setPendingDemoSwitchConfirm(true);
+        return;
+      }
+      applyModeChange(nextMode);
+      if (nextMode === 'demo') {
+        notify(
+          'info',
+          'Đã chuyển sang chế độ Dữ liệu mẫu minh họa (không ảnh hưởng sổ dữ liệu thực).',
+        );
+      }
+    },
+    [applyModeChange, isLiveSignedIn, mode, notify],
+  );
+
+  const confirmSwitchToDemo = useCallback(() => {
+    applyModeChange('demo');
+    notify(
+      'info',
+      'Đã chuyển sang chế độ Dữ liệu mẫu minh họa. Thanh cảnh báo DỮ LIỆU MẪU sẽ luôn hiển thị ở đầu trang.',
+    );
+  }, [applyModeChange, notify]);
+
+  const cancelSwitchToDemo = useCallback(() => {
+    setPendingDemoSwitchConfirm(false);
+  }, []);
 
   const signInGoogle = useCallback(async () => {
     try {
@@ -838,21 +1100,21 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           init.reason || 'Email chưa nằm trong danh sách cho phép (Lớp 2: Ứng dụng & Firestore).',
           true,
         );
-        setModeState('live');
+        applyModeChange('live');
         return;
       }
       setAccessDeniedReason(null);
       setLiveUser(init.profile);
       if (init.workspace) setLiveWorkspace(init.workspace);
-      setModeState('live');
-      notify('success', `Đã đăng nhập Google (${init.profile.email}) · Kết nối real-time sẵn sàng.`);
+      applyModeChange('live');
+      notify('success', `Đã đăng nhập Google (${init.profile.email}) · Kết nối dữ liệu thực sẵn sàng.`);
     } catch (err) {
       notify(
         'error',
         err instanceof Error ? `Đăng nhập Google thất bại: ${err.message}` : 'Đăng nhập Google thất bại.',
       );
     }
-  }, [notify, revokeLiveSession]);
+  }, [applyModeChange, notify, revokeLiveSession]);
 
   const signOutGoogle = useCallback(async () => {
     await signOutGoogleWorkspace();
@@ -862,8 +1124,11 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     setLiveUser(null);
     setAccessDeniedReason(null);
     clearLiveState();
-    setModeState('demo');
-    notify('info', 'Đã đăng xuất khỏi Google và quay về Chế độ dữ liệu mẫu.');
+    // KHÔNG tự đẩy người dùng đang làm việc với dữ liệu thật về Dữ liệu mẫu
+    notify(
+      'info',
+      'Đã đăng xuất tài khoản Google. Bạn vẫn đang ở chế độ Sheet thực — đăng nhập lại để tiếp tục hoặc chủ động chọn Dữ liệu mẫu.',
+    );
   }, [clearLiveState, notify]);
 
   const activeDemoUser = useMemo(
@@ -884,9 +1149,59 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   const transactions = mode === 'live' ? liveTransactions : demoState.transactions;
   const receiptAllocations = mode === 'live' ? liveReceiptAllocations : demoState.receiptAllocations;
   const investments = mode === 'live' ? liveInvestments : demoState.investments;
+  const investmentCashflows =
+    mode === 'live' ? liveInvestmentCashflows : demoState.investmentCashflows;
+  const overdueAssessments =
+    mode === 'live' ? liveOverdueAssessments : demoState.overdueAssessments;
+  const auditLogs = mode === 'live' ? liveAuditLogs : demoState.auditLogs;
   const feedbackItems = mode === 'live' ? liveFeedback : demoState.feedbackItems;
   const syncBatches = mode === 'live' ? liveSyncBatches : demoState.syncBatches;
   const referenceDateISO = mode === 'live' ? liveTodayVN : DEMO_REFERENCE_DATE;
+  const cutoffDateISO =
+    cutoffDateOverride && isValidCalendarDate(cutoffDateOverride)
+      ? cutoffDateOverride
+      : referenceDateISO;
+  const isCustomCutoff = cutoffDateISO !== referenceDateISO;
+  const defaultYearFromCutoff = Number(cutoffDateISO.slice(0, 4)) || 2026;
+  const selectedYear = selectedYearOverride ?? defaultYearFromCutoff;
+
+  const setCutoffDateISO = useCallback(
+    (nextISO: string) => {
+      if (!isValidCalendarDate(nextISO)) return;
+      if (nextISO === referenceDateISO) {
+        setCutoffDateOverride(null);
+      } else {
+        setCutoffDateOverride(nextISO);
+      }
+      const nextYear = Number(nextISO.slice(0, 4));
+      if (Number.isFinite(nextYear) && nextYear >= 2020 && nextYear <= 2035) {
+        setSelectedYearOverride(nextYear);
+      }
+    },
+    [referenceDateISO],
+  );
+
+  const resetCutoffDate = useCallback(() => {
+    setCutoffDateOverride(null);
+    const refYear = Number(referenceDateISO.slice(0, 4)) || 2026;
+    setSelectedYearOverride(refYear);
+  }, [referenceDateISO]);
+
+  const setSelectedYear = useCallback((year: number) => {
+    if (!Number.isFinite(year) || year < 2020 || year > 2035) return;
+    setSelectedYearOverride(year);
+  }, []);
+
+  // Tự đưa bộ lọc pháp nhân về 'ALL' nếu đổi chế độ mà mã pháp nhân không tồn tại trong workspace mới
+  useEffect(() => {
+    if (
+      entityFilter !== 'ALL' &&
+      workspace.entities.length > 0 &&
+      !workspace.entities.some((e) => e.id === entityFilter)
+    ) {
+      setEntityFilter('ALL');
+    }
+  }, [entityFilter, workspace.entities]);
 
   const allocationAnalysis = useMemo(
     () =>
@@ -1047,14 +1362,55 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     isDatasetComplete,
   ]);
 
+  const dataFreshness = useMemo<DataFreshnessInfo>(
+    () =>
+      evaluateDataFreshness({
+        mode,
+        liveSheetUrl: workspace.liveSheetUrl,
+        publishedSyncVersion: syncIndicators.publishedVersion,
+        lastSuccessAt: syncIndicators.lastSuccessAt,
+        nowMs: freshnessNowMs,
+      }),
+    [
+      mode,
+      workspace.liveSheetUrl,
+      syncIndicators.publishedVersion,
+      syncIndicators.lastSuccessAt,
+      freshnessNowMs,
+    ],
+  );
+
+  const isLiveUnconfigured = useMemo(() => {
+    if (mode !== 'live' || !isLiveAuthorized || isLoadingLedgers) return false;
+    const hasSheetUrl = Boolean(workspace.liveSheetUrl && workspace.liveSheetUrl.trim().length > 0);
+    const hasAnyData =
+      contracts.length > 0 ||
+      expenses.length > 0 ||
+      transactions.length > 0 ||
+      investments.length > 0;
+    return !hasSheetUrl && syncIndicators.publishedVersion <= 0 && !hasAnyData;
+  }, [
+    mode,
+    isLiveAuthorized,
+    isLoadingLedgers,
+    workspace.liveSheetUrl,
+    syncIndicators.publishedVersion,
+    contracts.length,
+    expenses.length,
+    transactions.length,
+    investments.length,
+  ]);
+
   const dashboardLayout = useMemo<UserDashboardLayout>(() => {
-    if (mode === 'live') {
-      return liveDashboardLayout ?? buildDefaultLayout(currentUser.uid, 'executive');
+    const stored =
+      mode === 'live'
+        ? liveDashboardLayout
+        : demoState.dashboardLayouts[currentUser.uid];
+    // Người dùng đang dùng bố cục mặc định 'executive' tự động nhận thứ tự ưu tiên 5 tầng mới
+    if (!stored || stored.activePreset === 'executive') {
+      return buildDefaultLayout(currentUser.uid, 'executive');
     }
-    return (
-      demoState.dashboardLayouts[currentUser.uid] ??
-      buildDefaultLayout(currentUser.uid, 'executive')
-    );
+    return stored;
   }, [mode, liveDashboardLayout, demoState.dashboardLayouts, currentUser.uid]);
 
   // Đầu mối đồng bộ tin cậy:
@@ -1271,6 +1627,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
             credentialSource: 'server_service_account' | 'user_bearer_token';
             spreadsheetId: string;
             spreadsheetTitle: string;
+            resolvedTabGids?: SheetTabGidMap;
             targetVersion: number;
             parsed: SerializedLiveSheetPayload;
             syncPlan: SheetSyncPlan | null;
@@ -1490,6 +1847,9 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           ...(diff.lockedSkippedCount > 0
             ? [`bảo toàn ${diff.lockedSkippedCount} GD khóa sổ`]
             : []),
+          ...(diff.reviewFlaggedCount > 0
+            ? [`cần rà soát ${diff.reviewFlaggedCount} dòng có bổ sung Web`]
+            : []),
         ];
         const effectiveVer = shouldAdvanceVersion ? targetVersion : basePublishedVersion;
         const summary = `${
@@ -1497,6 +1857,11 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
             ? 'Đồng bộ đủ 5/5 tab qua máy chủ'
             : 'Đã công bố dòng hợp lệ (có dòng cần xử lý)'
         } v${effectiveVer} "${parsed.spreadsheetTitle}": ${details.join(', ')}.`.slice(0, 480);
+
+        const resolvedTabGids: SheetTabGidMap = {
+          ...(parsed.resolvedTabGids ?? {}),
+          ...(prepared.resolvedTabGids ?? {}),
+        };
 
         const commitRes = await commitLiveSyncPublish({
           leaseId,
@@ -1515,10 +1880,51 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           allRequiredTabsValid: parsed.allRequiredTabsValid && allFirestoreComplete,
           summary,
           shouldAdvanceVersion,
+          resolvedTabGids,
         });
 
         if (!commitRes.ok) {
           throw new SyncHttpError(commitRes.message, 409, 'LEASE_LOST', 'publish_snapshot');
+        }
+
+        // Ghi nhật ký kiểm toán cho từng dòng có bổ sung/xác nhận trên Web bị Google Sheet thay đổi (tối đa 25 mục/lô)
+        if (diff.preservedChangeEvents.length > 0) {
+          const auditNow = new Date().toISOString();
+          for (const ev of diff.preservedChangeEvents.slice(0, 25)) {
+            const auditEntry: AuditLogRecord = {
+              id: `audit-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+              action: 'sync_preserved_app_enrichment',
+              targetType: ev.recordType,
+              targetId: ev.recordId,
+              ...(ev.entityId ? { entityId: ev.entityId.slice(0, 64) } : {}),
+              reason: `Đồng bộ lô ${syncBatchId} phát hiện sổ gốc Google Sheet thay đổi trên dòng đã có xác nhận/bổ sung từ Web — đã giữ nguyên phần Web và gắn cờ rà soát.`.slice(
+                0,
+                500,
+              ),
+              summary: ev.summary.slice(0, 500),
+              beforeSnapshot: ev.beforeSnapshot.slice(0, 1000),
+              afterSnapshot: ev.afterSnapshot.slice(0, 1000),
+              actorUid: liveUser.uid,
+              actorEmail: liveUser.email,
+              actorName: liveUser.displayName,
+              createdAt: auditNow,
+            };
+            try {
+              await appendLiveAuditLog(auditEntry);
+            } catch (auditErr) {
+              console.warn('Không thể ghi audit_log bảo toàn bổ sung Web:', auditErr);
+            }
+          }
+        }
+
+        if (Object.keys(resolvedTabGids).length > 0) {
+          setLiveWorkspace((prev) => ({
+            ...prev,
+            sheetTabGids: {
+              ...(prev.sheetTabGids ?? {}),
+              ...resolvedTabGids,
+            },
+          }));
         }
 
         if (shouldAdvanceVersion) {
@@ -1532,7 +1938,10 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           setLastSyncError(parsed.warnings[0]);
         }
         if (!silent) {
-          notify(isFullySuccessful ? 'success' : 'info', summary);
+          notify(
+            isFullySuccessful && diff.reviewFlaggedCount === 0 ? 'success' : 'info',
+            summary,
+          );
         }
       } catch (err) {
         const classified = classifySyncError(err, currentStage);
@@ -1748,6 +2157,9 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       transactions: structuredClone(DEMO_TRANSACTIONS),
       receiptAllocations: structuredClone(DEMO_RECEIPT_ALLOCATIONS),
       investments: structuredClone(DEMO_INVESTMENTS),
+      investmentCashflows: structuredClone(DEMO_INVESTMENT_CASHFLOWS),
+      overdueAssessments: structuredClone(DEMO_OVERDUE_ASSESSMENTS),
+      auditLogs: structuredClone(DEMO_AUDIT_LOGS),
       feedbackItems: structuredClone(DEMO_FEEDBACK),
       allowedEmails: structuredClone(DEMO_ALLOWED_EMAILS),
       syncBatches: structuredClone(DEMO_SYNC_BATCHES),
@@ -1759,15 +2171,68 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       },
     });
     setEntityFilter('ALL');
-    notify('success', 'Đã khôi phục bộ dữ liệu mẫu KNA ban đầu.');
+    setCutoffDateOverride(null);
+    setSelectedYearOverride(null);
+    notify('success', 'Đã làm mới bộ dữ liệu mẫu KNA ban đầu.');
   }, [notify]);
+
+  const recordAuditLog = useCallback(
+    async (input: {
+      action: AuditLogAction;
+      targetType: 'workspace' | 'transaction' | 'investment';
+      targetId: string;
+      entityId?: string;
+      summary: string;
+      reason: string;
+      beforeSnapshot?: string;
+      afterSnapshot?: string;
+    }) => {
+      const cleanReason = input.reason.trim().slice(0, 500);
+      const cleanSummary = input.summary.trim().slice(0, 500);
+      const entry: AuditLogRecord = {
+        id: `audit-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        action: input.action,
+        targetType: input.targetType,
+        targetId: input.targetId,
+        ...(input.entityId ? { entityId: input.entityId.slice(0, 64) } : {}),
+        reason: cleanReason,
+        summary: cleanSummary,
+        ...(input.beforeSnapshot ? { beforeSnapshot: input.beforeSnapshot.slice(0, 1000) } : {}),
+        ...(input.afterSnapshot ? { afterSnapshot: input.afterSnapshot.slice(0, 1000) } : {}),
+        actorUid: currentUser.uid,
+        actorEmail: currentUser.email,
+        actorName: currentUser.displayName,
+        createdAt: new Date().toISOString(),
+      };
+      if (mode === 'live') {
+        await appendLiveAuditLog(entry);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          auditLogs: [entry, ...prev.auditLogs],
+        }));
+      }
+      return entry;
+    },
+    [currentUser.displayName, currentUser.email, currentUser.uid, mode],
+  );
 
   const saveWorkspaceSettings = useCallback(
     async (next: WorkspaceConfig) => {
       if (currentUser.role !== 'admin') {
         throw new Error('Chỉ Quản trị viên (Admin) mới được phép thay đổi cấu hình quản trị và kết nối Sheet.');
       }
-      const updated = { ...next, updatedAt: new Date().toISOString() };
+      if ((next.closedThroughDate || '') !== (workspace.closedThroughDate || '')) {
+        throw new Error(
+          'Không thể thay đổi ngày khóa sổ âm thầm. Hãy dùng thao tác Khóa/Mở khóa kỳ kèm lý do để ghi nhận audit log.',
+        );
+      }
+      const updated: WorkspaceConfig = {
+        ...next,
+        closedThroughDate: workspace.closedThroughDate,
+        periodUnlockWindow: workspace.periodUnlockWindow ?? null,
+        updatedAt: new Date().toISOString(),
+      };
       if (mode === 'live') {
         await saveLiveWorkspaceConfig(updated);
         setLiveWorkspace(updated);
@@ -1776,7 +2241,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       }
       notify('success', 'Đã lưu cấu hình nguồn dữ liệu & vùng làm việc KNA.');
     },
-    [currentUser.role, mode, notify],
+    [currentUser.role, mode, notify, workspace.closedThroughDate, workspace.periodUnlockWindow],
   );
 
   const persistLayout = useCallback(
@@ -1948,6 +2413,11 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 
   const upsertInvestment = useCallback(
     async (input: Omit<InvestmentRecord, 'updatedAt'>) => {
+      if (mode === 'live' && Boolean(liveWorkspace.liveSheetUrl?.trim())) {
+        throw new Error(
+          'Danh mục Đầu tư đang được quản lý tập trung tại Google Sheet (tab Đầu tư tài chính). Hãy mở tab nguồn trên Sheet để thêm hoặc sửa vị thế; trên Web chỉ cập nhật chính sách đáo hạn, thuế/phí và lịch cổ tức.',
+        );
+      }
       const record: InvestmentRecord = {
         ...input,
         updatedAt: new Date().toISOString(),
@@ -2047,6 +2517,243 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       liveReportAggregate,
       notify,
     ],
+  );
+
+  const updateInvestmentAppPolicy = useCallback(
+    async (input: {
+      investmentId: string;
+      maturityAction: InvestmentMaturityAction;
+      estimatedTaxFeePct: number;
+      appEnrichmentNote?: string;
+    }) => {
+      const target = investments.find((i) => i.id === input.investmentId);
+      if (!target) {
+        throw new Error('Không tìm thấy vị thế đầu tư cần cập nhật chính sách trên Web.');
+      }
+      const taxPct = Number(input.estimatedTaxFeePct);
+      if (!Number.isFinite(taxPct) || taxPct < 0 || taxPct > 50) {
+        throw new Error('Tỷ lệ thuế/phí ước tính phải nằm trong khoảng 0% đến 50%.');
+      }
+      const now = new Date().toISOString();
+      const cleanNote = input.appEnrichmentNote?.trim().slice(0, 400);
+      const resolvedAction: InvestmentMaturityAction = target.maturityDate
+        ? input.maturityAction === 'none'
+          ? 'rollover'
+          : input.maturityAction
+        : 'none';
+      const updated: InvestmentRecord = {
+        ...target,
+        maturityAction: resolvedAction,
+        estimatedTaxFeePct: Math.round(taxPct * 100) / 100,
+        appEnrichedAt: now,
+        appEnrichedByEmail: currentUser.email,
+        updatedAt: now,
+        ...(cleanNote ? { appEnrichmentNote: cleanNote } : {}),
+      };
+      if (!cleanNote) {
+        delete updated.appEnrichmentNote;
+      }
+
+      if (mode === 'live') {
+        await saveLiveInvestment(updated);
+        setLiveInvestments((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          investments: prev.investments.map((i) => (i.id === updated.id ? updated : i)),
+        }));
+      }
+
+      await recordAuditLog({
+        action: 'update_investment_app_policy',
+        targetType: 'investment',
+        targetId: updated.id,
+        entityId: updated.entityId,
+        summary: `Cập nhật chính sách vận hành Web cho vị thế ${updated.code}: ${resolvedAction}, thuế/phí ${updated.estimatedTaxFeePct}%`,
+        reason:
+          cleanNote && cleanNote.length >= 10
+            ? cleanNote
+            : `Cập nhật phần bổ sung vận hành trên Web cho ${updated.code} (giữ nguyên sổ gốc Google Sheet).`,
+        beforeSnapshot: `maturityAction=${target.maturityAction ?? 'none'}, taxFeePct=${target.estimatedTaxFeePct ?? 0}%, note=${target.appEnrichmentNote || '(trống)'}`,
+        afterSnapshot: `maturityAction=${resolvedAction}, taxFeePct=${updated.estimatedTaxFeePct}%, note=${cleanNote || '(trống)'}`,
+      });
+
+      notify(
+        'success',
+        `Đã lưu chính sách Web cho ${updated.code}. Các thiết lập này được giữ nguyên khi đồng bộ Google Sheet.`,
+      );
+    },
+    [currentUser.email, investments, mode, notify, recordAuditLog],
+  );
+
+  const retireLegacyManualInvestment = useCallback(
+    async (investmentId: string, reason: string) => {
+      if (currentUser.role !== 'admin') {
+        throw new Error('Chỉ Quản trị viên (Admin) mới được phép gỡ bản ghi đầu tư nội bộ cũ.');
+      }
+      const target = investments.find((i) => i.id === investmentId);
+      if (!target) {
+        throw new Error('Không tìm thấy vị thế đầu tư cần gỡ.');
+      }
+      if (isSheetManagedRecord(target, 'inv-sh-')) {
+        throw new Error(
+          'Vị thế này được đồng bộ từ Google Sheet. Hãy xóa hoặc cập nhật trực tiếp tại tab Đầu tư tài chính trên Sheet rồi bấm Đồng bộ.',
+        );
+      }
+      const cleanReason = reason.trim();
+      if (cleanReason.length < 10) {
+        throw new Error('Vui lòng nhập lý do chuyển sang Google Sheet hoặc gỡ bản ghi (tối thiểu 10 ký tự).');
+      }
+
+      if (mode === 'live') {
+        await deleteLiveInvestment(target.id);
+        const nextInvestments = liveInvestments.filter((i) => i.id !== target.id);
+        setLiveInvestments(nextInvestments);
+        const nextAgg = await computeAggregateViaBackendOrFallback({
+          workspace: liveWorkspace,
+          contracts: liveContracts,
+          expenses: liveExpenses,
+          bankAccounts: liveBankAccounts,
+          transactions: liveTransactions,
+          receiptAllocations: liveReceiptAllocations,
+          investments: nextInvestments,
+          referenceDateISO: liveTodayVN,
+          syncVersion: liveWorkspace.sheetSyncVersion ?? 0,
+          sourceSpreadsheetTitle: liveReportAggregate?.sourceSpreadsheetTitle,
+          tabReports: liveReportAggregate?.tabReports,
+          validationIssues: liveReportAggregate?.validationIssues,
+          unpublishedSync: liveReportAggregate?.unpublishedSync,
+        });
+        await saveLiveReportAggregate(nextAgg);
+        setLiveReportAggregate(nextAgg);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          investments: prev.investments.filter((i) => i.id !== target.id),
+        }));
+      }
+
+      await recordAuditLog({
+        action: 'retire_legacy_manual_investment',
+        targetType: 'investment',
+        targetId: target.id,
+        entityId: target.entityId,
+        summary: `Gỡ bản ghi đầu tư nội bộ cũ ${target.code} (${target.name}) sau khi thống nhất nguồn Sheet`,
+        reason: cleanReason,
+        beforeSnapshot: `${target.code} | Vốn gốc ${target.principalAmount.toLocaleString('vi-VN')}đ | NAV ${target.currentValue.toLocaleString('vi-VN')}đ`,
+        afterSnapshot: 'Đã gỡ khỏi danh mục nội bộ cũ',
+      });
+
+      notify('info', `Đã gỡ bản ghi nội bộ cũ ${target.code} và ghi nhật ký kiểm toán.`);
+    },
+    [
+      currentUser.role,
+      investments,
+      liveBankAccounts,
+      liveContracts,
+      liveExpenses,
+      liveInvestments,
+      liveReceiptAllocations,
+      liveReportAggregate,
+      liveTodayVN,
+      liveTransactions,
+      liveWorkspace,
+      mode,
+      notify,
+      recordAuditLog,
+    ],
+  );
+
+  const acknowledgeSyncReview = useCallback(
+    async (input: {
+      recordType: 'transaction' | 'investment';
+      recordId: string;
+      note?: string;
+    }) => {
+      const now = new Date().toISOString();
+      const cleanNote = input.note?.trim().slice(0, 400);
+      if (input.recordType === 'transaction') {
+        const target = transactions.find((t) => t.id === input.recordId);
+        if (!target) {
+          throw new Error('Không tìm thấy giao dịch cần xác nhận rà soát.');
+        }
+        const isLocked = Boolean(
+          workspace.closedThroughDate && target.date <= workspace.closedThroughDate,
+        );
+        if (isLocked && !isDateWithinActiveUnlockWindow(target.date, workspace, currentUser.uid)) {
+          throw new Error(
+            `Giao dịch ngày ${target.date} thuộc kỳ khóa sổ (<= ${workspace.closedThroughDate}). Hãy nhờ Admin mở khóa tạm thời để cập nhật trạng thái rà soát.`,
+          );
+        }
+        const updated: TransactionRecord = {
+          ...target,
+          syncReviewRequired: false,
+          syncReviewedAt: now,
+          syncReviewedByEmail: currentUser.email,
+          updatedAt: now,
+        };
+        if (mode === 'live') {
+          await saveLiveTransaction(updated);
+          setLiveTransactions((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        } else {
+          setDemoState((prev) => ({
+            ...prev,
+            transactions: prev.transactions.map((t) => (t.id === updated.id ? updated : t)),
+          }));
+        }
+        await recordAuditLog({
+          action: 'acknowledge_sync_review',
+          targetType: 'transaction',
+          targetId: updated.id,
+          entityId: updated.entityId,
+          summary: `Xác nhận đã rà soát thay đổi Google Sheet trên giao dịch ${updated.knaRowId || updated.id}`,
+          reason:
+            cleanNote && cleanNote.length >= 10
+              ? cleanNote
+              : `Người dùng ${currentUser.email} xác nhận đã đối chiếu thay đổi từ Google Sheet và giữ nguyên xác nhận Web.`,
+          beforeSnapshot: target.syncReviewSummary || 'syncReviewRequired=true',
+          afterSnapshot: `syncReviewRequired=false (rà soát bởi ${currentUser.email})`,
+        });
+        notify('success', `Đã xác nhận rà soát cho giao dịch ${updated.knaRowId || updated.id}.`);
+        return;
+      }
+
+      const targetInv = investments.find((i) => i.id === input.recordId);
+      if (!targetInv) {
+        throw new Error('Không tìm thấy vị thế đầu tư cần xác nhận rà soát.');
+      }
+      const updatedInv: InvestmentRecord = {
+        ...targetInv,
+        syncReviewRequired: false,
+        syncReviewedAt: now,
+        syncReviewedByEmail: currentUser.email,
+        updatedAt: now,
+      };
+      if (mode === 'live') {
+        await saveLiveInvestment(updatedInv);
+        setLiveInvestments((prev) => prev.map((i) => (i.id === updatedInv.id ? updatedInv : i)));
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          investments: prev.investments.map((i) => (i.id === updatedInv.id ? updatedInv : i)),
+        }));
+      }
+      await recordAuditLog({
+        action: 'acknowledge_sync_review',
+        targetType: 'investment',
+        targetId: updatedInv.id,
+        entityId: updatedInv.entityId,
+        summary: `Xác nhận đã rà soát thay đổi Google Sheet trên vị thế đầu tư ${updatedInv.code}`,
+        reason:
+          cleanNote && cleanNote.length >= 10
+            ? cleanNote
+            : `Người dùng ${currentUser.email} xác nhận đã kiểm tra thay đổi từ Google Sheet và giữ chính sách Web cho ${updatedInv.code}.`,
+        beforeSnapshot: targetInv.syncReviewSummary || 'syncReviewRequired=true',
+        afterSnapshot: `syncReviewRequired=false (rà soát bởi ${currentUser.email})`,
+      });
+      notify('success', `Đã xác nhận rà soát cho vị thế đầu tư ${updatedInv.code}.`);
+    },
+    [currentUser.email, currentUser.uid, investments, mode, notify, recordAuditLog, transactions, workspace],
   );
 
   const submitFeedback = useCallback(
@@ -2203,11 +2910,184 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     [currentUser.role, mode, notify],
   );
 
+  const upsertInvestmentCashflow = useCallback(
+    async (input: {
+      id?: string;
+      investmentId: string;
+      eventType: InvestmentCashflowEventType;
+      scheduledDate: string;
+      grossAmount: number;
+      taxAndFeeAmount: number;
+      handling: InvestmentCashflowHandling;
+      settledTransactionId?: string;
+      note?: string;
+    }) => {
+      const inv = investments.find((i) => i.id === input.investmentId);
+      if (!inv) {
+        throw new Error('Không tìm thấy khoản đầu tư tương ứng để gắn lịch dòng tiền.');
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(input.scheduledDate)) {
+        throw new Error('Ngày dự kiến dòng tiền đầu tư phải đúng định dạng YYYY-MM-DD.');
+      }
+      const grossAmount = Math.round(Number(input.grossAmount) || 0);
+      const taxAndFeeAmount = Math.max(0, Math.round(Number(input.taxAndFeeAmount) || 0));
+      if (grossAmount <= 0) {
+        throw new Error('Giá trị gốc/cổ tức dự kiến phải lớn hơn 0.');
+      }
+      const cleanSettled = input.settledTransactionId?.trim().slice(0, 128);
+      const cleanNote = input.note?.trim().slice(0, 400);
+      const defaultTitle =
+        input.eventType === 'dividend_or_interest'
+          ? `Cổ tức / Lãi ${inv.code}`
+          : input.eventType === 'planned_redemption'
+            ? `Rút vốn / Bán CCQ ${inv.code}`
+            : input.eventType === 'principal_maturity'
+              ? `Đáo hạn gốc ${inv.code}`
+              : `Thuế / Phí ${inv.code}`;
+      const record: InvestmentCashflowEvent = {
+        id:
+          input.id ||
+          `icf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        investmentId: inv.id,
+        investmentCode: inv.code,
+        entityId: inv.entityId,
+        eventType: input.eventType,
+        title: (cleanNote || defaultTitle).slice(0, 200),
+        scheduledDate: input.scheduledDate,
+        grossAmount,
+        taxAndFeeAmount,
+        handling: input.handling,
+        status: cleanSettled ? 'settled' : 'planned',
+        ...(cleanSettled ? { settledTransactionId: cleanSettled } : {}),
+        ...(cleanNote ? { note: cleanNote } : {}),
+        createdByUid: currentUser.uid,
+        updatedAt: new Date().toISOString(),
+      };
+      if (mode === 'live') {
+        await saveLiveInvestmentCashflow(record);
+      } else {
+        setDemoState((prev) => {
+          const exists = prev.investmentCashflows.some((c) => c.id === record.id);
+          return {
+            ...prev,
+            investmentCashflows: exists
+              ? prev.investmentCashflows.map((c) => (c.id === record.id ? record : c))
+              : [...prev.investmentCashflows, record].sort((a, b) =>
+                  a.scheduledDate.localeCompare(b.scheduledDate),
+                ),
+          };
+        });
+      }
+      notify('success', `Đã lưu lịch dòng tiền đầu tư cho ${inv.code}.`);
+    },
+    [currentUser.uid, investments, mode, notify],
+  );
+
+  const removeInvestmentCashflow = useCallback(
+    async (id: string) => {
+      if (mode === 'live') {
+        await deleteLiveInvestmentCashflow(id);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          investmentCashflows: prev.investmentCashflows.filter((c) => c.id !== id),
+        }));
+      }
+      notify('info', 'Đã xóa sự kiện dòng tiền đầu tư dự kiến.');
+    },
+    [mode, notify],
+  );
+
+  const upsertOverdueAssessment = useCallback(
+    async (input: {
+      contractId: string;
+      contractCode: string;
+      installmentCode: string;
+      entityId: string;
+      outcome: OverdueOutcomeType;
+      discountPct?: number;
+      expectedDate?: string;
+      note?: string;
+    }) => {
+      const cleanDate = (input.expectedDate || '').trim();
+      if (cleanDate && !/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+        throw new Error('Ngày dự kiến thu phải đúng định dạng YYYY-MM-DD hoặc để trống.');
+      }
+      const rawDiscount = Number(input.discountPct ?? 0);
+      const discountPct =
+        input.outcome === 'discounted_settlement'
+          ? Math.min(100, Math.max(0, Number.isFinite(rawDiscount) ? rawDiscount : 0))
+          : input.outcome === 'written_off'
+            ? 100
+            : 0;
+      if (input.outcome === 'discounted_settlement' && (discountPct <= 0 || discountPct >= 100)) {
+        throw new Error('Tỷ lệ giảm nợ X% phải nằm trong khoảng từ 1% đến 99%.');
+      }
+      const id = buildOverdueAssessmentKey(input.contractId, input.installmentCode);
+      const cleanNote = input.note?.trim().slice(0, 400);
+      const record: OverdueReceivableAssessment = {
+        id,
+        contractId: input.contractId,
+        contractCode: input.contractCode,
+        installmentCode: input.installmentCode,
+        entityId: input.entityId,
+        outcome: input.outcome,
+        discountPct,
+        expectedDate: input.outcome !== 'written_off' ? cleanDate : '',
+        ...(cleanNote ? { note: cleanNote } : {}),
+        assessedByUid: currentUser.uid,
+        assessedByName: currentUser.displayName,
+        assessedByEmail: currentUser.email,
+        updatedAt: new Date().toISOString(),
+      };
+      if (mode === 'live') {
+        await saveLiveOverdueAssessment(record);
+      } else {
+        setDemoState((prev) => {
+          const exists = prev.overdueAssessments.some((a) => a.id === record.id);
+          return {
+            ...prev,
+            overdueAssessments: exists
+              ? prev.overdueAssessments.map((a) => (a.id === record.id ? record : a))
+              : [record, ...prev.overdueAssessments],
+          };
+        });
+      }
+      const label =
+        input.outcome === 'full_collection'
+          ? 'Thu đủ 100%'
+          : input.outcome === 'discounted_settlement'
+            ? `Giảm nợ ${discountPct}% để thu`
+            : 'Mất tiền / Nợ xấu (0%)';
+      notify(
+        'success',
+        `Đã lưu đánh giá khoản quá hạn ${input.contractCode} (${input.installmentCode}): ${label}.`,
+      );
+    },
+    [currentUser.displayName, currentUser.email, currentUser.uid, mode, notify],
+  );
+
+  const removeOverdueAssessment = useCallback(
+    async (id: string) => {
+      if (mode === 'live') {
+        await deleteLiveOverdueAssessment(id);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          overdueAssessments: prev.overdueAssessments.filter((a) => a.id !== id),
+        }));
+      }
+      notify('info', 'Đã hoàn tác đánh giá khoản quá hạn về giả định kịch bản mặc định.');
+    },
+    [mode, notify],
+  );
+
   const updateTransactionConfirmation = useCallback(
     async (input: {
       transactionId: string;
       confirmedByAccounting: boolean;
       statementCode?: string;
+      reason?: string;
     }) => {
       const target = transactions.find((t) => t.id === input.transactionId);
       if (!target) {
@@ -2216,28 +3096,54 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       const isLocked = Boolean(
         workspace.closedThroughDate && target.date <= workspace.closedThroughDate,
       );
-      if (isLocked && currentUser.role !== 'admin') {
-        throw new Error(
-          `Giao dịch ngày ${target.date} thuộc kỳ đã khóa sổ (<= ${workspace.closedThroughDate}). Chỉ Admin mới được phép điều chỉnh.`,
+      if (isLocked) {
+        if (currentUser.role !== 'admin') {
+          throw new Error(
+            `Giao dịch ngày ${target.date} thuộc kỳ đã khóa sổ (<= ${workspace.closedThroughDate}). Hãy lập Bút toán điều chỉnh ở kỳ mở hoặc nhờ Admin mở khóa tạm thời có lý do.`,
+          );
+        }
+        const canEditInUnlockWindow = isDateWithinActiveUnlockWindow(
+          target.date,
+          workspace,
+          currentUser.uid,
         );
+        if (!canEditInUnlockWindow) {
+          throw new Error(
+            `Kỳ ${target.date} đang khóa sổ (<= ${workspace.closedThroughDate}). Hệ thống chặn sửa âm thầm ngay cả với Admin — hãy lập Bút toán điều chỉnh ở kỳ mở hoặc Mở khóa tạm thời có lý do tại Quản trị.`,
+          );
+        }
+        const cleanReason = (input.reason || '').trim();
+        if (cleanReason.length < 10) {
+          throw new Error(
+            'Khi sửa giao dịch trong cửa sổ mở khóa kỳ đã khóa sổ, bắt buộc nhập lý do rõ ràng (tối thiểu 10 ký tự) để lưu audit log.',
+          );
+        }
       }
+
       if (mode === 'live') {
         const updated = await updateLiveTransactionConfirmation({
           transaction: target,
           confirmedByAccounting: input.confirmedByAccounting,
           statementCode: input.statementCode,
+          adjustmentReason: isLocked ? input.reason : undefined,
+          actorEmail: currentUser.email,
         });
         setLiveTransactions((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
       } else {
+        const now = new Date().toISOString();
         const nextStatement =
           input.statementCode !== undefined
             ? input.statementCode.trim().slice(0, 100)
             : target.statementCode;
+        const cleanReason = isLocked ? (input.reason || '').trim().slice(0, 400) : target.adjustmentReason;
         const updated: TransactionRecord = {
           ...target,
           confirmedByAccounting: input.confirmedByAccounting,
-          updatedAt: new Date().toISOString(),
+          appEnrichedAt: now,
+          appEnrichedByEmail: currentUser.email,
+          updatedAt: now,
           ...(nextStatement ? { statementCode: nextStatement } : {}),
+          ...(cleanReason ? { adjustmentReason: cleanReason } : {}),
         };
         if (!nextStatement) {
           delete updated.statementCode;
@@ -2247,19 +3153,293 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           transactions: prev.transactions.map((t) => (t.id === updated.id ? updated : t)),
         }));
       }
+
+      if (isLocked) {
+        await recordAuditLog({
+          action: 'update_locked_transaction',
+          targetType: 'transaction',
+          targetId: target.id,
+          entityId: target.entityId,
+          summary: `Cập nhật giao dịch kỳ khóa ${target.id} (ngày ${target.date})`,
+          reason: (input.reason || '').trim(),
+          beforeSnapshot: `confirmed=${target.confirmedByAccounting}, statement=${target.statementCode || 'N/A'}`,
+          afterSnapshot: `confirmed=${input.confirmedByAccounting}, statement=${input.statementCode ?? target.statementCode ?? 'N/A'}`,
+        });
+      }
+
       notify(
         'success',
-        input.confirmedByAccounting
-          ? 'Đã xác nhận đối chiếu chứng từ cho giao dịch.'
-          : 'Đã chuyển giao dịch về trạng thái chưa xác nhận đối chiếu.',
+        isLocked
+          ? 'Đã cập nhật giao dịch trong cửa sổ mở khóa và ghi nhật ký kiểm toán.'
+          : input.confirmedByAccounting
+            ? 'Đã xác nhận đối chiếu chứng từ cho giao dịch (tự động bảo toàn khi đồng bộ Sheet).'
+            : 'Đã chuyển giao dịch về trạng thái chưa xác nhận đối chiếu.',
       );
     },
-    [currentUser.role, mode, notify, transactions, workspace.closedThroughDate],
+    [currentUser.email, currentUser.role, currentUser.uid, mode, notify, recordAuditLog, transactions, workspace],
+  );
+
+  const createAdjustmentTransaction = useCallback(
+    async (input: {
+      originalTransactionId: string;
+      date: string;
+      direction: CashflowDirection;
+      amount: number;
+      description: string;
+      flowGroup?: CashflowGroup;
+      statementCode?: string;
+      reason: string;
+    }) => {
+      const original = transactions.find((t) => t.id === input.originalTransactionId);
+      if (!original) {
+        throw new Error('Không tìm thấy giao dịch gốc cần lập bút toán điều chỉnh.');
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) {
+        throw new Error('Ngày ghi nhận bút toán điều chỉnh phải đúng định dạng YYYY-MM-DD.');
+      }
+      if (workspace.closedThroughDate && input.date <= workspace.closedThroughDate) {
+        throw new Error(
+          `Bút toán điều chỉnh phải ghi nhận vào kỳ đang mở (sau ngày khóa sổ ${workspace.closedThroughDate}).`,
+        );
+      }
+      const cleanAmount = Math.round(Number(input.amount) || 0);
+      if (cleanAmount <= 0) {
+        throw new Error('Số tiền bút toán điều chỉnh phải lớn hơn 0.');
+      }
+      const cleanDesc = input.description.trim().slice(0, 300);
+      if (!cleanDesc) {
+        throw new Error('Vui lòng nhập diễn giải cho bút toán điều chỉnh.');
+      }
+      const cleanReason = input.reason.trim().slice(0, 600);
+      if (cleanReason.length < 10) {
+        throw new Error('Vui lòng nhập lý do điều chỉnh rõ ràng (tối thiểu 10 ký tự) để lưu audit log.');
+      }
+
+      const now = new Date().toISOString();
+      const adjId = `tx-adj-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      const cleanStmt = input.statementCode?.trim().slice(0, 100);
+      const adjustmentTx: TransactionRecord = {
+        id: adjId,
+        knaRowId: `ADJ-${Date.now().toString(36).toUpperCase()}`,
+        accountId: original.accountId,
+        accountCode: original.accountCode,
+        entityId: original.entityId,
+        date: input.date,
+        direction: input.direction,
+        amount: cleanAmount,
+        description: `[Điều chỉnh cho ${original.statementCode || original.id}] ${cleanDesc}`,
+        flowGroup: input.flowGroup ?? original.flowGroup,
+        ...(original.contractId ? { contractId: original.contractId } : {}),
+        ...(original.installmentCode ? { installmentCode: original.installmentCode } : {}),
+        ...(original.expenseId ? { expenseId: original.expenseId } : {}),
+        ...(cleanStmt ? { statementCode: cleanStmt } : {}),
+        confirmedByAccounting: false,
+        adjustmentOfId: original.id,
+        adjustmentReason: cleanReason,
+        syncStatus: 'active',
+        updatedAt: now,
+      };
+
+      if (mode === 'live') {
+        await saveLiveTransaction(adjustmentTx);
+        setLiveTransactions((prev) => [adjustmentTx, ...prev]);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          transactions: [adjustmentTx, ...prev.transactions],
+        }));
+      }
+
+      await recordAuditLog({
+        action: 'create_adjustment_transaction',
+        targetType: 'transaction',
+        targetId: adjId,
+        entityId: original.entityId,
+        summary: `Tạo bút toán điều chỉnh ${adjId} ở kỳ mở (${input.date}) cho GD gốc ${original.id}`,
+        reason: cleanReason,
+        beforeSnapshot: `Gốc: ${original.id} (${original.date}, ${original.direction} ${original.amount.toLocaleString('vi-VN')}đ)`,
+        afterSnapshot: `Điều chỉnh: ${adjId} (${input.date}, ${input.direction} ${cleanAmount.toLocaleString('vi-VN')}đ)`,
+      });
+
+      notify('success', `Đã tạo bút toán điều chỉnh ${adjId} ở kỳ mở và lưu nhật ký kiểm toán.`);
+    },
+    [mode, notify, recordAuditLog, transactions, workspace.closedThroughDate],
+  );
+
+  const updateClosedThroughDateWithAudit = useCallback(
+    async (nextClosedThroughDate: string, reason: string) => {
+      if (currentUser.role !== 'admin') {
+        throw new Error('Chỉ Quản trị viên (Admin) mới được phép thay đổi mốc khóa sổ kỳ.');
+      }
+      const cleanDate = nextClosedThroughDate.trim();
+      if (cleanDate && !/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+        throw new Error('Ngày khóa sổ phải đúng định dạng YYYY-MM-DD hoặc để trống.');
+      }
+      const cleanReason = reason.trim();
+      if (cleanReason.length < 10) {
+        throw new Error('Vui lòng nhập lý do khóa/mở mốc khóa sổ tối thiểu 10 ký tự.');
+      }
+      const prevDate = workspace.closedThroughDate || '';
+      if (cleanDate === prevDate) {
+        throw new Error('Mốc ngày khóa sổ mới trùng với mốc hiện tại.');
+      }
+      const action: AuditLogAction =
+        !cleanDate || (prevDate && cleanDate < prevDate) ? 'unlock_period' : 'lock_period';
+
+      const updated: WorkspaceConfig = {
+        ...workspace,
+        closedThroughDate: cleanDate,
+        periodUnlockWindow: null,
+        updatedAt: new Date().toISOString(),
+      };
+      if (mode === 'live') {
+        await saveLiveWorkspaceConfig(updated);
+        setLiveWorkspace(updated);
+      } else {
+        setDemoState((prev) => ({ ...prev, workspace: updated }));
+      }
+
+      await recordAuditLog({
+        action,
+        targetType: 'workspace',
+        targetId: workspace.id,
+        summary:
+          action === 'lock_period'
+            ? `Khóa sổ kỳ kế toán đến ngày ${cleanDate}`
+            : `Điều chỉnh mốc khóa sổ về ${cleanDate || 'chưa khóa'}`,
+        reason: cleanReason,
+        beforeSnapshot: `closedThroughDate = ${prevDate || '(chưa khóa)'}`,
+        afterSnapshot: `closedThroughDate = ${cleanDate || '(chưa khóa)'}`,
+      });
+
+      notify(
+        'success',
+        action === 'lock_period'
+          ? `Đã khóa sổ đến ngày ${cleanDate} và ghi nhận audit log.`
+          : `Đã điều chỉnh mốc khóa sổ về ${cleanDate || 'chưa khóa'} và ghi nhận audit log.`,
+      );
+    },
+    [currentUser.role, mode, notify, recordAuditLog, workspace],
+  );
+
+  const openPeriodUnlockWindow = useCallback(
+    async (input: {
+      fromDate: string;
+      throughDate: string;
+      durationMinutes: number;
+      reason: string;
+    }) => {
+      if (currentUser.role !== 'admin') {
+        throw new Error('Chỉ Quản trị viên (Admin) mới được mở khóa tạm thời kỳ đã khóa sổ.');
+      }
+      if (!workspace.closedThroughDate) {
+        throw new Error('Hiện chưa có kỳ nào bị khóa sổ để mở khóa tạm thời.');
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(input.fromDate) || !/^\d{4}-\d{2}-\d{2}$/.test(input.throughDate)) {
+        throw new Error('Khoảng ngày mở khóa phải đúng định dạng YYYY-MM-DD.');
+      }
+      if (input.fromDate > input.throughDate) {
+        throw new Error('Ngày bắt đầu mở khóa không được lớn hơn ngày kết thúc.');
+      }
+      const cleanReason = input.reason.trim();
+      if (cleanReason.length < 10) {
+        throw new Error('Bắt buộc nhập lý do mở khóa tạm thời (tối thiểu 10 ký tự).');
+      }
+      const clampedMinutes = Math.min(120, Math.max(5, Math.round(input.durationMinutes || 30)));
+      const nowMs = Date.now();
+      const expiresAtMs = nowMs + clampedMinutes * 60_000;
+      const unlockWindow = {
+        unlockedFromDate: input.fromDate,
+        unlockedThroughDate: input.throughDate,
+        reason: cleanReason.slice(0, 500),
+        unlockedByUid: currentUser.uid,
+        unlockedByEmail: currentUser.email,
+        unlockedAt: new Date(nowMs).toISOString(),
+        expiresAt: new Date(expiresAtMs).toISOString(),
+        expiresAtMs,
+      };
+      const updated: WorkspaceConfig = {
+        ...workspace,
+        periodUnlockWindow: unlockWindow,
+        updatedAt: new Date(nowMs).toISOString(),
+      };
+      if (mode === 'live') {
+        await saveLiveWorkspaceConfig(updated);
+        setLiveWorkspace(updated);
+      } else {
+        setDemoState((prev) => ({ ...prev, workspace: updated }));
+      }
+
+      await recordAuditLog({
+        action: 'unlock_period',
+        targetType: 'workspace',
+        targetId: workspace.id,
+        summary: `Mở khóa tạm thời ${input.fromDate} → ${input.throughDate} (${clampedMinutes} phút)`,
+        reason: cleanReason,
+        beforeSnapshot: `closedThroughDate = ${workspace.closedThroughDate} (khóa hoàn toàn)`,
+        afterSnapshot: `Mở khóa tạm thời ${input.fromDate} → ${input.throughDate} đến ${unlockWindow.expiresAt}`,
+      });
+
+      notify(
+        'info',
+        `Đã mở khóa tạm thời giai đoạn ${input.fromDate} → ${input.throughDate} trong ${clampedMinutes} phút và ghi audit log.`,
+      );
+    },
+    [
+      currentUser.email,
+      currentUser.role,
+      currentUser.uid,
+      mode,
+      notify,
+      recordAuditLog,
+      workspace,
+    ],
+  );
+
+  const closePeriodUnlockWindow = useCallback(
+    async (reason?: string) => {
+      if (currentUser.role !== 'admin') {
+        throw new Error('Chỉ Quản trị viên (Admin) mới được khóa lại cửa sổ mở khóa.');
+      }
+      const activeWin = workspace.periodUnlockWindow;
+      const updated: WorkspaceConfig = {
+        ...workspace,
+        periodUnlockWindow: null,
+        updatedAt: new Date().toISOString(),
+      };
+      if (mode === 'live') {
+        await saveLiveWorkspaceConfig(updated);
+        setLiveWorkspace(updated);
+      } else {
+        setDemoState((prev) => ({ ...prev, workspace: updated }));
+      }
+
+      if (activeWin) {
+        await recordAuditLog({
+          action: 'relock_period',
+          targetType: 'workspace',
+          targetId: workspace.id,
+          summary: `Đóng cửa sổ mở khóa tạm thời (${activeWin.unlockedFromDate} → ${activeWin.unlockedThroughDate})`,
+          reason:
+            (reason || '').trim().length >= 10
+              ? (reason || '').trim()
+              : 'Quản trị viên chủ động đóng cửa sổ mở khóa tạm thời sau khi hoàn tất rà soát.',
+          beforeSnapshot: `Đang mở khóa ${activeWin.unlockedFromDate} → ${activeWin.unlockedThroughDate}`,
+          afterSnapshot: `Đã khóa lại hoàn toàn đến ${workspace.closedThroughDate}`,
+        });
+      }
+
+      notify('success', 'Đã đóng cửa sổ mở khóa tạm thời và khóa lại kỳ kế toán.');
+    },
+    [currentUser.role, mode, notify, recordAuditLog, workspace],
   );
 
   const value: FinanceContextValue = {
     mode,
     setMode,
+    pendingDemoSwitchConfirm,
+    confirmSwitchToDemo,
+    cancelSwitchToDemo,
     activeTab,
     setActiveTab,
     archiveDrilldown,
@@ -2268,6 +3448,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     authReady,
     isLiveSignedIn,
     isLiveAuthorized,
+    isLiveUnconfigured,
     liveAuthEmail: liveAuthIdentity?.email ?? null,
     accessDeniedReason,
     sheetsTokenAvailable,
@@ -2275,8 +3456,15 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     lastSyncError,
     lastSyncWarnings,
     referenceDateISO,
+    cutoffDateISO,
+    isCustomCutoff,
+    setCutoffDateISO,
+    resetCutoffDate,
+    selectedYear,
+    setSelectedYear,
     entityFilter,
     setEntityFilter,
+    dataFreshness,
     workspace,
     currentUser,
     users,
@@ -2289,6 +3477,9 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     receiptAllocations,
     allocationAnalysis,
     investments,
+    investmentCashflows,
+    overdueAssessments,
+    auditLogs,
     feedbackItems,
     syncBatches,
     syncState: mode === 'live' ? liveSyncState : null,
@@ -2319,11 +3510,22 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     removeAllowedEmail,
     upsertInvestment,
     removeInvestment,
+    updateInvestmentAppPolicy,
+    retireLegacyManualInvestment,
+    acknowledgeSyncReview,
+    upsertInvestmentCashflow,
+    removeInvestmentCashflow,
+    upsertOverdueAssessment,
+    removeOverdueAssessment,
     submitFeedback,
     updateFeedbackStatus,
     upsertBankStatementCheckpoint,
     removeBankStatementCheckpoint,
     updateTransactionConfirmation,
+    createAdjustmentTransaction,
+    updateClosedThroughDateWithAudit,
+    openPeriodUnlockWindow,
+    closePeriodUnlockWindow,
   };
 
   return <FinanceContext.Provider value={value}>{children}</FinanceContext.Provider>;

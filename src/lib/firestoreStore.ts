@@ -45,21 +45,26 @@ import {
 } from '../domain/syncReliability.ts';
 import type {
   AllowedEmailRecord,
+  AuditLogRecord,
   BankAccountRecord,
   BankStatementCheckpoint,
   CollectionCompletenessEntry,
   ContractRecord,
   ExpenseRecord,
   FeedbackItem,
+  InvestmentCashflowEvent,
   InvestmentRecord,
   LedgerCategory,
+  OverdueReceivableAssessment,
   PaginatedLedgerCollection,
   ReceiptAllocationRecord,
   ReportAggregateSnapshot,
+  SheetTabGidMap,
   SyncBatchRecord,
   SyncCompletenessStatus,
   SyncExecutionMode,
   SyncFailureStage,
+  SyncPreservedChangeEvent,
   SyncStateRecord,
   SyncTriggerSource,
   TransactionRecord,
@@ -236,6 +241,9 @@ export const FIRESTORE_MAX_PAGES_GUARD = 200; // Tối đa 200.000 bản ghi / b
 export const LIVE_METADATA_LIMITS = {
   bank_accounts: 500,
   bank_statement_checkpoints: 1000,
+  overdue_assessments: 500,
+  investment_cashflows: 500,
+  audit_logs: 300,
   feedback_items: 300,
   sync_batches: 50,
   allowed_emails: 50,
@@ -480,6 +488,9 @@ export interface LiveRealtimeCallbacks {
   onSyncState?: (state: SyncStateRecord | null) => void;
   onBankAccounts: (items: BankAccountRecord[]) => void;
   onBankStatementCheckpoints?: (items: BankStatementCheckpoint[]) => void;
+  onOverdueAssessments?: (items: OverdueReceivableAssessment[]) => void;
+  onInvestmentCashflows?: (items: InvestmentCashflowEvent[]) => void;
+  onAuditLogs?: (items: AuditLogRecord[]) => void;
   onFeedback: (items: FeedbackItem[]) => void;
   onSyncBatches: (items: SyncBatchRecord[]) => void;
   onAllowedEmails: (items: AllowedEmailRecord[]) => void;
@@ -561,6 +572,51 @@ export function subscribeLiveWorkspaceStreams(
           snap.docs.map((d) => d.data() as BankStatementCheckpoint),
         ),
       handleErr('bank_statement_checkpoints'),
+    ),
+  );
+
+  unsubs.push(
+    onSnapshot(
+      query(
+        collection(db, 'overdue_assessments'),
+        limit(LIVE_METADATA_LIMITS.overdue_assessments),
+      ),
+      (snap) => {
+        const items = snap.docs
+          .map((d) => d.data() as OverdueReceivableAssessment)
+          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+        callbacks.onOverdueAssessments?.(items);
+      },
+      handleErr('overdue_assessments'),
+    ),
+  );
+
+  unsubs.push(
+    onSnapshot(
+      query(
+        collection(db, 'investment_cashflows'),
+        limit(LIVE_METADATA_LIMITS.investment_cashflows),
+      ),
+      (snap) => {
+        const items = snap.docs
+          .map((d) => d.data() as InvestmentCashflowEvent)
+          .sort((a, b) => a.scheduledDate.localeCompare(b.scheduledDate));
+        callbacks.onInvestmentCashflows?.(items);
+      },
+      handleErr('investment_cashflows'),
+    ),
+  );
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'audit_logs'), limit(LIVE_METADATA_LIMITS.audit_logs)),
+      (snap) => {
+        const items = snap.docs
+          .map((d) => d.data() as AuditLogRecord)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        callbacks.onAuditLogs?.(items);
+      },
+      handleErr('audit_logs'),
     ),
   );
 
@@ -796,6 +852,50 @@ export async function deleteLiveBankStatementCheckpoint(id: string): Promise<voi
   }
 }
 
+export async function saveLiveOverdueAssessment(
+  record: OverdueReceivableAssessment,
+): Promise<void> {
+  try {
+    await setDoc(doc(db, 'overdue_assessments', record.id), stripUndefined(record));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `overdue_assessments/${record.id}`);
+  }
+}
+
+export async function deleteLiveOverdueAssessment(id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'overdue_assessments', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `overdue_assessments/${id}`);
+  }
+}
+
+export async function saveLiveInvestmentCashflow(
+  record: InvestmentCashflowEvent,
+): Promise<void> {
+  try {
+    await setDoc(doc(db, 'investment_cashflows', record.id), stripUndefined(record));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `investment_cashflows/${record.id}`);
+  }
+}
+
+export async function deleteLiveInvestmentCashflow(id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'investment_cashflows', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `investment_cashflows/${id}`);
+  }
+}
+
+export async function appendLiveAuditLog(record: AuditLogRecord): Promise<void> {
+  try {
+    await setDoc(doc(db, 'audit_logs', record.id), stripUndefined(record));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `audit_logs/${record.id}`);
+  }
+}
+
 export async function saveLiveFeedback(item: FeedbackItem): Promise<void> {
   try {
     await setDoc(doc(db, 'feedback_items', item.id), stripUndefined(item));
@@ -928,19 +1028,33 @@ export async function updateLiveTransactionConfirmation(params: {
   transaction: TransactionRecord;
   confirmedByAccounting: boolean;
   statementCode?: string;
+  adjustmentReason?: string;
+  actorEmail?: string;
 }): Promise<TransactionRecord> {
+  const now = new Date().toISOString();
   const nextStatement =
     params.statementCode !== undefined
       ? params.statementCode.trim().slice(0, 100)
       : params.transaction.statementCode;
+  const nextReason =
+    params.adjustmentReason !== undefined
+      ? params.adjustmentReason.trim().slice(0, 400)
+      : params.transaction.adjustmentReason;
+  const cleanEmail = params.actorEmail?.trim().slice(0, 160);
   const updated: TransactionRecord = {
     ...params.transaction,
     confirmedByAccounting: params.confirmedByAccounting,
-    updatedAt: new Date().toISOString(),
+    appEnrichedAt: now,
+    ...(cleanEmail ? { appEnrichedByEmail: cleanEmail } : {}),
+    updatedAt: now,
     ...(nextStatement ? { statementCode: nextStatement } : {}),
+    ...(nextReason ? { adjustmentReason: nextReason } : {}),
   };
   if (!nextStatement) {
     delete updated.statementCode;
+  }
+  if (!nextReason) {
+    delete updated.adjustmentReason;
   }
   await saveLiveTransaction(updated);
   return updated;
@@ -1119,6 +1233,7 @@ export async function commitLiveSyncPublish(params: {
   allRequiredTabsValid: boolean;
   summary: string;
   shouldAdvanceVersion: boolean;
+  resolvedTabGids?: SheetTabGidMap;
 }): Promise<{ ok: true; publishedVersion: number } | { ok: false; message: string }> {
   const stateRef = doc(db, 'sync_state', 'live_sheet');
   const workspaceRef = doc(db, 'workspaces', 'kna-main');
@@ -1202,15 +1317,32 @@ export async function commitLiveSyncPublish(params: {
       tx.set(stateRef, stripUndefined(nextState));
       tx.set(batchRef, stripUndefined(finalBatch));
 
+      const existingWsTabGids = wsSnap.exists()
+        ? ((wsSnap.data() as WorkspaceConfig).sheetTabGids ?? {})
+        : {};
+      const mergedTabGids: SheetTabGidMap = {
+        ...existingWsTabGids,
+        ...(params.resolvedTabGids ?? {}),
+      };
+      const hasMergedTabGids = Object.keys(mergedTabGids).length > 0;
+      const tabGidsChanged =
+        hasMergedTabGids && JSON.stringify(mergedTabGids) !== JSON.stringify(existingWsTabGids);
+
       if (params.shouldAdvanceVersion) {
         tx.set(aggregateRef, stripUndefined({ ...params.aggregate, syncVersion: nextPublishedVersion }));
         if (wsSnap.exists()) {
           tx.update(workspaceRef, {
             lastSheetsSyncAt: now,
             sheetSyncVersion: nextPublishedVersion,
+            ...(hasMergedTabGids ? { sheetTabGids: mergedTabGids } : {}),
             updatedAt: now,
           });
         }
+      } else if (wsSnap.exists() && tabGidsChanged) {
+        tx.update(workspaceRef, {
+          sheetTabGids: mergedTabGids,
+          updatedAt: now,
+        });
       }
 
       return { ok: true as const, publishedVersion: nextPublishedVersion };
@@ -1354,6 +1486,8 @@ export async function applyPreparedSyncPlanToFirestore(plan: SheetSyncPlan): Pro
   removedCount: number;
   skippedCount: number;
   lockedSkippedCount: number;
+  reviewFlaggedCount: number;
+  preservedChangeEvents: SyncPreservedChangeEvent[];
   syncErrors: string[];
 }> {
   const syncErrors: string[] = [];
@@ -1495,6 +1629,8 @@ export async function applyPreparedSyncPlanToFirestore(plan: SheetSyncPlan): Pro
     removedCount: removedSucceeded,
     skippedCount: plan.skippedCount,
     lockedSkippedCount: plan.lockedSkippedCount,
+    reviewFlaggedCount: plan.reviewFlaggedCount,
+    preservedChangeEvents: plan.preservedChangeEvents,
     syncErrors,
   };
 }
@@ -1534,6 +1670,8 @@ export async function syncDiffPayloadToFirestore(params: {
   removedCount: number;
   skippedCount: number;
   lockedSkippedCount: number;
+  reviewFlaggedCount: number;
+  preservedChangeEvents: SyncPreservedChangeEvent[];
   syncErrors: string[];
 }> {
   const plan = computeSheetSyncPlan(params);

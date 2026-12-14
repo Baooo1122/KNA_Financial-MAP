@@ -97,15 +97,51 @@ service cloud.firestore {
         && (!('sourceRemovedBatchId' in data) || (data.sourceRemovedBatchId is string && data.sourceRemovedBatchId.size() <= 128));
     }
 
+    function hasValidAppEnrichmentAndReview(data) {
+      return (!('appEnrichedAt' in data) || (data.appEnrichedAt is string && data.appEnrichedAt.size() <= 40))
+        && (!('appEnrichedByEmail' in data) || (data.appEnrichedByEmail is string && data.appEnrichedByEmail.size() <= 180))
+        && (!('appEnrichmentNote' in data) || (data.appEnrichmentNote is string && data.appEnrichmentNote.size() <= 400))
+        && (!('syncReviewRequired' in data) || data.syncReviewRequired is bool)
+        && (!('syncReviewSummary' in data) || (data.syncReviewSummary is string && data.syncReviewSummary.size() <= 500))
+        && (!('syncReviewBatchId' in data) || (data.syncReviewBatchId is string && data.syncReviewBatchId.size() <= 128))
+        && (!('syncReviewDetectedAt' in data) || (data.syncReviewDetectedAt is string && data.syncReviewDetectedAt.size() <= 40))
+        && (!('syncReviewedAt' in data) || (data.syncReviewedAt is string && data.syncReviewedAt.size() <= 40))
+        && (!('syncReviewedByEmail' in data) || (data.syncReviewedByEmail is string && data.syncReviewedByEmail.size() <= 180));
+    }
+
     // ==================== COLLECTION RULES ====================
     match /workspaces/{workspaceId} {
+      function isValidPeriodUnlockWindow(win) {
+        return win == null || (
+          win is map
+          && win.keys().hasAll([
+            'unlockedFromDate', 'unlockedThroughDate', 'reason',
+            'unlockedByUid', 'unlockedByEmail', 'unlockedAt', 'expiresAt', 'expiresAtMs'
+          ])
+          && win.keys().hasOnly([
+            'unlockedFromDate', 'unlockedThroughDate', 'reason',
+            'unlockedByUid', 'unlockedByEmail', 'unlockedAt', 'expiresAt', 'expiresAtMs'
+          ])
+          && win.unlockedFromDate is string && win.unlockedFromDate.size() == 10 && win.unlockedFromDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+          && win.unlockedThroughDate is string && win.unlockedThroughDate.size() == 10 && win.unlockedThroughDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+          && win.unlockedFromDate <= win.unlockedThroughDate
+          && win.reason is string && win.reason.size() >= 10 && win.reason.size() <= 500
+          && isValidId(win.unlockedByUid)
+          && win.unlockedByEmail is string && win.unlockedByEmail.size() >= 3 && win.unlockedByEmail.size() <= 180
+          && win.unlockedAt is string && win.unlockedAt.size() <= 40
+          && win.expiresAt is string && win.expiresAt.size() <= 40
+          && win.expiresAtMs is int && win.expiresAtMs > 0
+        );
+      }
+
       function isValidWorkspace(data) {
         return data.keys().hasAll(['name', 'openingBalanceDate', 'openingBalanceAmount', 'entities'])
           && data.keys().hasOnly([
             'id', 'name', 'openingBalanceDate', 'openingBalanceAmount',
-            'closedThroughDate', 'lastSheetsSyncAt', 'masterTabTitle',
+            'closedThroughDate', 'recurringDateConvention', 'periodUnlockWindow',
+            'lastSheetsSyncAt', 'masterTabTitle',
             'masterSheetUrl', 'liveSheetUrl', 'autoSyncEnabled',
-            'autoSyncIntervalSec', 'sheetSyncVersion', 'sheetTabNames',
+            'autoSyncIntervalSec', 'sheetSyncVersion', 'sheetTabNames', 'sheetTabGids',
             'entities', 'driveLinks', 'updatedAt'
           ])
           && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
@@ -114,6 +150,8 @@ service cloud.firestore {
           && data.entities is list && data.entities.size() >= 1 && data.entities.size() <= 20
           && (!('id' in data) || (data.id is string && data.id.size() <= 128))
           && (!('closedThroughDate' in data) || (data.closedThroughDate is string && data.closedThroughDate.size() <= 10))
+          && (!('recurringDateConvention' in data) || data.recurringDateConvention in ['last_friday_of_month', 'end_of_month_clamp'])
+          && (!('periodUnlockWindow' in data) || isValidPeriodUnlockWindow(data.periodUnlockWindow))
           && (!('masterTabTitle' in data) || (data.masterTabTitle is string && data.masterTabTitle.size() <= 100))
           && (!('masterSheetUrl' in data) || (data.masterSheetUrl is string && data.masterSheetUrl.size() <= 500))
           && (!('liveSheetUrl' in data) || (data.liveSheetUrl is string && data.liveSheetUrl.size() <= 500))
@@ -121,6 +159,7 @@ service cloud.firestore {
           && (!('autoSyncIntervalSec' in data) || (data.autoSyncIntervalSec is int && data.autoSyncIntervalSec >= 10 && data.autoSyncIntervalSec <= 3600))
           && (!('sheetSyncVersion' in data) || (data.sheetSyncVersion is int && data.sheetSyncVersion >= 0))
           && (!('sheetTabNames' in data) || data.sheetTabNames is map)
+          && (!('sheetTabGids' in data) || data.sheetTabGids is map)
           && (!('lastSheetsSyncAt' in data) || (data.lastSheetsSyncAt is string && data.lastSheetsSyncAt.size() <= 40))
           && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
       }
@@ -131,7 +170,7 @@ service cloud.firestore {
       allow update: if isValidId(workspaceId) && isValidWorkspace(request.resource.data) && (
         isEffectiveAdmin() ||
         (isEffectiveTeamMember()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastSheetsSyncAt', 'sheetSyncVersion', 'updatedAt'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastSheetsSyncAt', 'sheetSyncVersion', 'sheetTabGids', 'updatedAt'])
           && (!('sheetSyncVersion' in resource.data) || request.resource.data.sheetSyncVersion >= resource.data.sheetSyncVersion))
       );
       allow delete: if false;
@@ -499,6 +538,24 @@ service cloud.firestore {
           && dateStr <= get(wsPath).data.closedThroughDate;
       }
 
+      // Admin may ONLY modify/delete a locked-period transaction when an explicit, non-expired
+      // PeriodUnlockWindow with a >=10-char reason has been opened by this Admin on workspaces/kna-main.
+      function isDateWithinActiveUnlockWindow(dateStr) {
+        let wsPath = /databases/$(database)/documents/workspaces/kna-main;
+        return exists(wsPath)
+          && ('periodUnlockWindow' in get(wsPath).data)
+          && get(wsPath).data.periodUnlockWindow is map
+          && get(wsPath).data.periodUnlockWindow.unlockedByUid == request.auth.uid
+          && get(wsPath).data.periodUnlockWindow.reason is string
+          && get(wsPath).data.periodUnlockWindow.reason.size() >= 10
+          && get(wsPath).data.periodUnlockWindow.unlockedFromDate is string
+          && get(wsPath).data.periodUnlockWindow.unlockedThroughDate is string
+          && dateStr >= get(wsPath).data.periodUnlockWindow.unlockedFromDate
+          && dateStr <= get(wsPath).data.periodUnlockWindow.unlockedThroughDate
+          && get(wsPath).data.periodUnlockWindow.expiresAtMs is int
+          && request.time.toMillis() <= get(wsPath).data.periodUnlockWindow.expiresAtMs;
+      }
+
       function isValidTransaction(data) {
         return data.keys().hasAll(['id', 'accountId', 'entityId', 'date', 'direction', 'amount', 'description', 'confirmedByAccounting'])
           && data.keys().hasOnly([
@@ -507,7 +564,12 @@ service cloud.firestore {
             'statementCode', 'accountId', 'accountCode', 'entityId',
             'date', 'direction', 'amount', 'description', 'flowGroup', 'otherFlowCategory',
             'contractId', 'installmentCode', 'expectedDueDate', 'expenseId',
-            'transferGroupCode', 'adjustmentOfId', 'confirmedByAccounting', 'updatedAt'
+            'transferGroupCode', 'adjustmentOfId', 'adjustmentReason',
+            'investmentId', 'investmentCashflowId', 'confirmedByAccounting',
+            'appEnrichedAt', 'appEnrichedByEmail', 'appEnrichmentNote',
+            'syncReviewRequired', 'syncReviewSummary', 'syncReviewBatchId',
+            'syncReviewDetectedAt', 'syncReviewedAt', 'syncReviewedByEmail',
+            'updatedAt'
           ])
           && isValidId(data.id)
           && isValidId(data.accountId)
@@ -518,6 +580,7 @@ service cloud.firestore {
           && data.description is string && data.description.size() >= 1 && data.description.size() <= 240
           && data.confirmedByAccounting is bool
           && hasValidSourceProvenance(data)
+          && hasValidAppEnrichmentAndReview(data)
           && (!('statementCode' in data) || (data.statementCode is string && data.statementCode.size() <= 100))
           && (!('accountCode' in data) || (data.accountCode is string && data.accountCode.size() <= 64))
           && (!('flowGroup' in data) || data.flowGroup in ['operating', 'other_finance', 'internal_transfer'])
@@ -528,6 +591,9 @@ service cloud.firestore {
           && (!('expenseId' in data) || (data.expenseId is string && data.expenseId.size() <= 128))
           && (!('transferGroupCode' in data) || (data.transferGroupCode is string && data.transferGroupCode.size() <= 64))
           && (!('adjustmentOfId' in data) || (data.adjustmentOfId is string && data.adjustmentOfId.size() <= 128))
+          && (!('adjustmentReason' in data) || (data.adjustmentReason is string && data.adjustmentReason.size() <= 400))
+          && (!('investmentId' in data) || (data.investmentId is string && data.investmentId.size() <= 128))
+          && (!('investmentCashflowId' in data) || (data.investmentCashflowId is string && data.investmentCashflowId.size() <= 128))
           && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
       }
 
@@ -536,17 +602,26 @@ service cloud.firestore {
         && isValidTransaction(request.resource.data)
         && request.resource.data.id == transactionId
         && isEffectiveTeamMember()
-        && !isLockedDate(request.resource.data.date);
+        && (
+          !isLockedDate(request.resource.data.date)
+          || (isEffectiveAdmin() && isDateWithinActiveUnlockWindow(request.resource.data.date))
+        );
       allow update: if isValidId(transactionId)
         && isValidTransaction(request.resource.data)
         && request.resource.data.id == resource.data.id
         && request.resource.data.id == transactionId
         && isEffectiveTeamMember()
         && (
-          isEffectiveAdmin() ||
           (!isLockedDate(resource.data.date) && !isLockedDate(request.resource.data.date))
+          || (
+            isEffectiveAdmin()
+            && isDateWithinActiveUnlockWindow(resource.data.date)
+            && (!isLockedDate(request.resource.data.date) || isDateWithinActiveUnlockWindow(request.resource.data.date))
+          )
         );
-      allow delete: if isValidId(transactionId) && isEffectiveAdmin() && !isLockedDate(resource.data.date);
+      allow delete: if isValidId(transactionId)
+        && isEffectiveAdmin()
+        && (!isLockedDate(resource.data.date) || isDateWithinActiveUnlockWindow(resource.data.date));
     }
 
     match /receipt_allocations/{allocationId} {
@@ -594,7 +669,12 @@ service cloud.firestore {
             'syncStatus', 'sourceRemovedAt', 'sourceRemovedBatchId',
             'code', 'entityId', 'assetClass', 'name', 'institution',
             'principalAmount', 'currentValue', 'expectedYieldPct', 'realizedIncome',
-            'startDate', 'maturityDate', 'status', 'note', 'updatedAt'
+            'startDate', 'maturityDate', 'maturityAction', 'estimatedTaxFeePct',
+            'status', 'note',
+            'appEnrichedAt', 'appEnrichedByEmail', 'appEnrichmentNote',
+            'syncReviewRequired', 'syncReviewSummary', 'syncReviewBatchId',
+            'syncReviewDetectedAt', 'syncReviewedAt', 'syncReviewedByEmail',
+            'updatedAt'
           ])
           && isValidId(data.id)
           && data.code is string && data.code.size() >= 1 && data.code.size() <= 80
@@ -608,8 +688,11 @@ service cloud.firestore {
           && data.realizedIncome is number
           && data.startDate is string && data.startDate.size() <= 10
           && (!('maturityDate' in data) || (data.maturityDate is string && data.maturityDate.size() <= 10))
+          && (!('maturityAction' in data) || data.maturityAction in ['rollover', 'withdraw', 'none'])
+          && (!('estimatedTaxFeePct' in data) || (data.estimatedTaxFeePct is number && data.estimatedTaxFeePct >= 0 && data.estimatedTaxFeePct <= 50))
           && data.status in ['active', 'matured', 'pending']
           && hasValidSourceProvenance(data)
+          && hasValidAppEnrichmentAndReview(data)
           && (!('note' in data) || (data.note is string && data.note.size() <= 400))
           && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
       }
@@ -620,6 +703,124 @@ service cloud.firestore {
         && request.resource.data.id == investmentId
         && isEffectiveTeamMember();
       allow delete: if isValidId(investmentId) && isEffectiveAdmin();
+    }
+
+    match /investment_cashflows/{eventId} {
+      function isValidInvestmentCashflow(data) {
+        return data.keys().hasAll([
+            'id', 'investmentId', 'investmentCode', 'entityId', 'eventType',
+            'title', 'scheduledDate', 'grossAmount', 'taxAndFeeAmount',
+            'handling', 'status', 'createdByUid', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'investmentId', 'investmentCode', 'entityId', 'eventType',
+            'title', 'scheduledDate', 'grossAmount', 'taxAndFeeAmount',
+            'handling', 'status', 'settledTransactionId', 'settledAmount',
+            'note', 'createdByUid', 'updatedAt'
+          ])
+          && isValidId(data.id)
+          && isValidId(data.investmentId)
+          && data.investmentCode is string && data.investmentCode.size() >= 1 && data.investmentCode.size() <= 80
+          && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 64
+          && data.eventType in ['dividend_or_interest', 'planned_redemption', 'principal_maturity', 'tax_or_fee']
+          && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+          && data.scheduledDate is string && data.scheduledDate.size() == 10 && data.scheduledDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+          && data.grossAmount is number && data.grossAmount >= 0
+          && data.taxAndFeeAmount is number && data.taxAndFeeAmount >= 0
+          && data.handling in ['withdraw_to_cash', 'rollover', 'reinvest']
+          && data.status in ['planned', 'settled', 'cancelled']
+          && (!('settledTransactionId' in data) || (data.settledTransactionId is string && data.settledTransactionId.size() <= 128))
+          && (!('settledAmount' in data) || (data.settledAmount is number && data.settledAmount >= 0))
+          && (!('note' in data) || (data.note is string && data.note.size() <= 400))
+          && isValidId(data.createdByUid)
+          && data.updatedAt is string && data.updatedAt.size() <= 40;
+      }
+
+      allow read: if isEffectiveTeamMember();
+      allow create, update: if isValidId(eventId)
+        && isValidInvestmentCashflow(request.resource.data)
+        && request.resource.data.id == eventId
+        && isEffectiveTeamMember();
+      allow delete: if isValidId(eventId) && isEffectiveAdmin();
+    }
+
+    match /overdue_assessments/{assessmentId} {
+      function isValidAssessmentId(id) {
+        return id is string && id.size() >= 3 && id.size() <= 180 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      }
+
+      function isValidOverdueAssessment(data) {
+        return data.keys().hasAll([
+            'id', 'contractId', 'contractCode', 'entityId', 'installmentCode',
+            'outcome', 'discountPct', 'expectedDate',
+            'assessedByUid', 'assessedByName', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'contractId', 'contractCode', 'entityId', 'installmentCode',
+            'outcome', 'discountPct', 'expectedDate', 'note',
+            'assessedByUid', 'assessedByName', 'assessedByEmail', 'updatedAt'
+          ])
+          && isValidAssessmentId(data.id)
+          && isValidId(data.contractId)
+          && data.contractCode is string && data.contractCode.size() >= 1 && data.contractCode.size() <= 100
+          && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 64
+          && data.installmentCode is string && data.installmentCode.size() >= 1 && data.installmentCode.size() <= 64
+          && data.outcome in ['full_collection', 'discounted_settlement', 'written_off']
+          && data.discountPct is number && data.discountPct >= 0 && data.discountPct <= 100
+          && data.expectedDate is string && (data.expectedDate.size() == 0 || (data.expectedDate.size() == 10 && data.expectedDate.matches('^\\d{4}-\\d{2}-\\d{2}$')))
+          && (!('note' in data) || (data.note is string && data.note.size() <= 400))
+          && isValidId(data.assessedByUid)
+          && data.assessedByName is string && data.assessedByName.size() >= 1 && data.assessedByName.size() <= 120
+          && (!('assessedByEmail' in data) || (data.assessedByEmail is string && data.assessedByEmail.size() <= 180))
+          && data.updatedAt is string && data.updatedAt.size() <= 40;
+      }
+
+      allow read: if isEffectiveTeamMember();
+      allow create, update: if isValidAssessmentId(assessmentId)
+        && isValidOverdueAssessment(request.resource.data)
+        && request.resource.data.id == assessmentId
+        && request.resource.data.assessedByUid == request.auth.uid
+        && isEffectiveTeamMember();
+      allow delete: if isValidAssessmentId(assessmentId) && isEffectiveTeamMember();
+    }
+
+    match /audit_logs/{logId} {
+      function isValidAuditLog(data) {
+        return data.keys().hasAll([
+            'id', 'action', 'targetType', 'targetId', 'reason', 'summary',
+            'actorUid', 'actorEmail', 'actorName', 'createdAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'action', 'targetType', 'targetId', 'entityId', 'reason', 'summary',
+            'beforeSnapshot', 'afterSnapshot', 'actorUid', 'actorEmail', 'actorName', 'createdAt'
+          ])
+          && isValidId(data.id)
+          && data.action in [
+            'lock_period', 'unlock_period', 'relock_period',
+            'create_adjustment_transaction', 'update_locked_transaction',
+            'sync_preserved_app_enrichment', 'acknowledge_sync_review',
+            'update_investment_app_policy', 'retire_legacy_manual_investment'
+          ]
+          && data.targetType in ['workspace', 'transaction', 'investment']
+          && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
+          && (!('entityId' in data) || (data.entityId is string && data.entityId.size() <= 64))
+          && data.reason is string && data.reason.size() >= 10 && data.reason.size() <= 500
+          && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500
+          && (!('beforeSnapshot' in data) || (data.beforeSnapshot is string && data.beforeSnapshot.size() <= 1000))
+          && (!('afterSnapshot' in data) || (data.afterSnapshot is string && data.afterSnapshot.size() <= 1000))
+          && isValidId(data.actorUid)
+          && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 180
+          && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+          && data.createdAt is string && data.createdAt.size() <= 40;
+      }
+
+      allow read: if isEffectiveTeamMember();
+      allow create: if isValidId(logId)
+        && isValidAuditLog(request.resource.data)
+        && request.resource.data.id == logId
+        && request.resource.data.actorUid == request.auth.uid
+        && isEffectiveTeamMember();
+      allow update, delete: if false;
     }
 
     match /feedback_items/{feedbackId} {

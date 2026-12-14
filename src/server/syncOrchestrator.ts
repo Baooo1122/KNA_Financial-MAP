@@ -12,6 +12,7 @@ import type {
   ReportAggregateSnapshot,
   ServerMissingIntegration,
   ServerSyncCapabilities,
+  SheetTabGidMap,
   SyncExecutionMode,
   TransactionRecord,
   WorkspaceConfig,
@@ -269,6 +270,7 @@ export interface ServerPreparedSyncResponse {
   spreadsheetId: string;
   spreadsheetTitle: string;
   targetVersion: number;
+  resolvedTabGids: SheetTabGidMap;
   parsed: SerializedLiveSheetPayload;
   syncPlan: SheetSyncPlan | null;
   projectedAggregate: ReportAggregateSnapshot | null;
@@ -337,6 +339,7 @@ export async function runServerSyncPreparation(params: {
       bankAccounts: params.existingBankAccounts,
       tabMapping: params.workspace.sheetTabNames,
       defaultOpeningDate: params.workspace.openingBalanceDate,
+      recurringDateConvention: params.workspace.recurringDateConvention,
       syncVersion: params.targetVersion,
     });
 
@@ -477,6 +480,7 @@ export async function runServerSyncPreparation(params: {
       spreadsheetId: parsed.spreadsheetId,
       spreadsheetTitle: parsed.spreadsheetTitle,
       targetVersion: params.targetVersion,
+      resolvedTabGids: parsed.resolvedTabGids,
       parsed: serializedParsed,
       syncPlan,
       projectedAggregate,
