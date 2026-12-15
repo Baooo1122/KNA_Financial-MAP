@@ -159,20 +159,20 @@ export function DashboardKpiDrilldownDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#0F1C3F]/55 flex justify-end"
+      className="fixed inset-0 z-50 bg-[#232B78]/55 flex justify-end"
       role="dialog"
       aria-modal="true"
       aria-label={headerInfo.title}
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl bg-white h-full flex flex-col border-l border-[#DFE6F7]"
+        className="w-full max-w-2xl bg-white h-full flex flex-col border-l border-[#DCE2F2]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Đầu ngăn kéo */}
-        <div className="px-5 sm:px-6 py-4 border-b border-[#DFE6F7] flex items-start justify-between gap-3">
+        <div className="px-5 sm:px-6 py-4 border-b border-[#DCE2F2] flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <h2 className="font-editorial text-lg sm:text-xl font-semibold text-[#0F1C3F]">
+            <h2 className="font-editorial text-lg sm:text-xl font-semibold text-[#232B78]">
               {headerInfo.title}
             </h2>
             <p className="text-xs text-[#6B7280] mt-0.5">{headerInfo.subtitle}</p>
@@ -184,7 +184,7 @@ export function DashboardKpiDrilldownDrawer({
             type="button"
             onClick={onClose}
             aria-label="Đóng ngăn kéo chi tiết"
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[#4B5563] hover:bg-[#F6F8FC] shrink-0 cursor-pointer"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[#4B5563] hover:bg-[#F7F9FC] shrink-0 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -194,10 +194,10 @@ export function DashboardKpiDrilldownDrawer({
         <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5">
           {openKind === 'book_balance' && (
             <>
-              <div className="rounded-lg bg-[#F6F8FC] border border-[#DFE6F7] p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div className="rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                 <div>
                   <p className="text-[#6B7280]">Tổng số dư đầu các TK</p>
-                  <p className="mt-1 text-base font-semibold font-mono tabular-nums text-[#0F1C3F]">
+                  <p className="mt-1 text-base font-semibold font-mono tabular-nums text-[#232B78]">
                     {formatVND(cashBridge.forecastBaseOpening, true)}
                   </p>
                 </div>
@@ -206,7 +206,7 @@ export function DashboardKpiDrilldownDrawer({
                   <p
                     className={`mt-1 text-base font-semibold font-mono tabular-nums ${
                       cashBridge.reconciledForecastOpeningCash - cashBridge.forecastBaseOpening >= 0
-                        ? 'text-[#208D79]'
+                        ? 'text-[#1577AA]'
                         : 'text-[#DC2626]'
                     }`}
                   >
@@ -221,7 +221,7 @@ export function DashboardKpiDrilldownDrawer({
                 </div>
                 <div>
                   <p className="text-[#6B7280]">Số dư tiền theo sổ tại chốt</p>
-                  <p className="mt-1 text-base font-semibold font-mono tabular-nums text-[#142554]">
+                  <p className="mt-1 text-base font-semibold font-mono tabular-nums text-[#232B78]">
                     {formatVND(cashBridge.reconciledForecastOpeningCash, true)}
                   </p>
                 </div>
@@ -241,29 +241,29 @@ export function DashboardKpiDrilldownDrawer({
               )}
 
               <div>
-                <h3 className="text-xs font-semibold text-[#0F1C3F] mb-2">
+                <h3 className="text-xs font-semibold text-[#232B78] mb-2">
                   Chi tiết theo từng tài khoản ngân hàng ({cashBridge.accountBalances.length} tài khoản)
                 </h3>
                 {cashBridge.accountBalances.length === 0 ? (
-                  <p className="text-xs text-[#6B7280] py-6 text-center border border-[#E5ECF8] rounded-lg">
+                  <p className="text-xs text-[#6B7280] py-6 text-center border border-[#E6EBF7] rounded-lg">
                     Chưa có tài khoản ngân hàng nào thuộc phạm vi pháp nhân đang chọn.
                   </p>
                 ) : (
-                  <div className="overflow-x-auto border border-[#DFE6F7] rounded-lg">
+                  <div className="overflow-x-auto border border-[#DCE2F2] rounded-lg">
                     <table className="w-full text-xs">
                       <thead>
-                        <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-[#4B5563]">
+                        <tr className="bg-[#F7F9FC] border-b border-[#DCE2F2] text-[#4B5563]">
                           <th className="py-2.5 px-3 text-left font-medium">Tài khoản</th>
                           <th className="py-2.5 px-3 text-right font-medium">Số dư đầu kỳ</th>
                           <th className="py-2.5 px-3 text-right font-medium">Biến động thuần</th>
                           <th className="py-2.5 px-3 text-right font-medium">Số dư tại chốt</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[#E5ECF8]">
+                      <tbody className="divide-y divide-[#E6EBF7]">
                         {cashBridge.accountBalances.map((acc) => (
                           <tr key={acc.accountId} className="hover:bg-[#F8FAFE]">
                             <td className="py-2.5 px-3">
-                              <p className="font-medium text-[#0F1C3F]">
+                              <p className="font-medium text-[#232B78]">
                                 {acc.accountCode} · {acc.bankName}
                               </p>
                               <p className="text-[11px] text-[#6B7280]">
@@ -275,13 +275,13 @@ export function DashboardKpiDrilldownDrawer({
                             </td>
                             <td
                               className={`py-2.5 px-3 text-right font-mono tabular-nums ${
-                                acc.netActivityToCutoff >= 0 ? 'text-[#208D79]' : 'text-[#DC2626]'
+                                acc.netActivityToCutoff >= 0 ? 'text-[#1577AA]' : 'text-[#DC2626]'
                               }`}
                             >
                               {acc.netActivityToCutoff >= 0 ? '+' : ''}
                               {formatVND(acc.netActivityToCutoff, true)}
                             </td>
-                            <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-[#0F1C3F]">
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-[#232B78]">
                               {formatVND(acc.closingBalanceAtCutoff, true)}
                             </td>
                           </tr>
@@ -298,26 +298,26 @@ export function DashboardKpiDrilldownDrawer({
             <>
               {lowestPoint && lowestBucket ? (
                 <>
-                  <div className="rounded-lg bg-[#F6F8FC] border border-[#DFE6F7] p-4 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div className="rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] p-4 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                     <div>
                       <p className="text-[#6B7280]">Tuần chạm đáy</p>
-                      <p className="mt-1 font-semibold text-[#0F1C3F]">{lowestPoint.weekLabel}</p>
+                      <p className="mt-1 font-semibold text-[#232B78]">{lowestPoint.weekLabel}</p>
                       <p className="text-[11px] text-[#6B7280] font-mono">
                         {formatDateVN(lowestPoint.startDate)} – {formatDateVN(lowestPoint.endDate)}
                       </p>
                     </div>
                     <div>
                       <p className="text-[#6B7280]">Đầu tuần</p>
-                      <p className="mt-1 font-semibold font-mono tabular-nums text-[#0F1C3F]">
+                      <p className="mt-1 font-semibold font-mono tabular-nums text-[#232B78]">
                         {formatVND(lowestBucket.openingBalance, true)}
                       </p>
                     </div>
                     <div>
                       <p className="text-[#6B7280]">Thu / Chi trong tuần</p>
-                      <p className="mt-1 font-mono tabular-nums text-[#208D79]">
+                      <p className="mt-1 font-mono tabular-nums text-[#1577AA]">
                         +{formatVND(lowestBucket.actualInflow + lowestBucket.forecastInflow, true)}
                       </p>
-                      <p className="font-mono tabular-nums text-[#E7493E]">
+                      <p className="font-mono tabular-nums text-[#DC2626]">
                         -{formatVND(lowestBucket.actualOutflow + lowestBucket.forecastOutflow, true)}
                       </p>
                     </div>
@@ -325,7 +325,7 @@ export function DashboardKpiDrilldownDrawer({
                       <p className="text-[#6B7280]">Số dư cuối tuần đáy</p>
                       <p
                         className={`mt-1 text-base font-semibold font-mono tabular-nums ${
-                          lowestPoint.amount < 0 ? 'text-[#DC2626]' : 'text-[#0F1C3F]'
+                          lowestPoint.amount < 0 ? 'text-[#DC2626]' : 'text-[#232B78]'
                         }`}
                       >
                         {formatVND(lowestPoint.amount, true)}
@@ -334,57 +334,57 @@ export function DashboardKpiDrilldownDrawer({
                   </div>
 
                   <div>
-                    <h3 className="text-xs font-semibold text-[#0F1C3F] mb-2">
+                    <h3 className="text-xs font-semibold text-[#232B78] mb-2">
                       Cấu thành dòng tiền trong {lowestPoint.weekLabel}
                     </h3>
-                    <div className="divide-y divide-[#E5ECF8] border border-[#DFE6F7] rounded-lg text-xs">
+                    <div className="divide-y divide-[#E6EBF7] border border-[#DCE2F2] rounded-lg text-xs">
                       <div className="p-3 flex items-center justify-between gap-3">
                         <span className="text-[#4B5563]">Số dư tiền theo sổ đầu tuần</span>
-                        <span className="font-mono tabular-nums font-semibold text-[#0F1C3F]">
+                        <span className="font-mono tabular-nums font-semibold text-[#232B78]">
                           {formatVND(lowestBucket.openingBalance)}
                         </span>
                       </div>
                       <div className="p-3 flex items-center justify-between gap-3">
                         <span className="text-[#4B5563]">Thực thu đã ghi nhận trong tuần</span>
-                        <span className="font-mono tabular-nums font-medium text-[#208D79]">
+                        <span className="font-mono tabular-nums font-medium text-[#1577AA]">
                           +{formatVND(lowestBucket.actualInflow)}
                         </span>
                       </div>
                       <div className="p-3 flex items-center justify-between gap-3">
                         <span className="text-[#4B5563]">Dự kiến thu hợp đồng đúng hạn</span>
-                        <span className="font-mono tabular-nums font-medium text-[#208D79]">
+                        <span className="font-mono tabular-nums font-medium text-[#1577AA]">
                           +{formatVND(lowestBucket.forecastOperatingInflow)}
                         </span>
                       </div>
                       <div className="p-3 flex items-center justify-between gap-3">
                         <span className="text-[#4B5563]">Dự kiến thu hồi khoản quá hạn (theo giả định)</span>
-                        <span className="font-mono tabular-nums font-medium text-[#208D79]">
+                        <span className="font-mono tabular-nums font-medium text-[#1577AA]">
                           +{formatVND(lowestBucket.forecastOverdueInflow)}
                         </span>
                       </div>
                       <div className="p-3 flex items-center justify-between gap-3">
                         <span className="text-[#4B5563]">Dự kiến thu dòng tiền đầu tư (cổ tức / rút vốn)</span>
-                        <span className="font-mono tabular-nums font-medium text-[#208D79]">
+                        <span className="font-mono tabular-nums font-medium text-[#1577AA]">
                           +{formatVND(lowestBucket.forecastInvestmentInflow)}
                         </span>
                       </div>
                       <div className="p-3 flex items-center justify-between gap-3">
                         <span className="text-[#4B5563]">Thực chi đã ghi nhận trong tuần</span>
-                        <span className="font-mono tabular-nums font-medium text-[#E7493E]">
+                        <span className="font-mono tabular-nums font-medium text-[#DC2626]">
                           -{formatVND(lowestBucket.actualOutflow)}
                         </span>
                       </div>
                       <div className="p-3 flex items-center justify-between gap-3">
                         <span className="text-[#4B5563]">Dự kiến chi vận hành &amp; thuế/phí đầu tư</span>
-                        <span className="font-mono tabular-nums font-medium text-[#E7493E]">
+                        <span className="font-mono tabular-nums font-medium text-[#DC2626]">
                           -{formatVND(lowestBucket.forecastOutflow)}
                         </span>
                       </div>
-                      <div className="p-3 flex items-center justify-between gap-3 bg-[#F6F8FC] font-semibold">
-                        <span className="text-[#0F1C3F]">Biến động ròng trong tuần</span>
+                      <div className="p-3 flex items-center justify-between gap-3 bg-[#F7F9FC] font-semibold">
+                        <span className="text-[#232B78]">Biến động ròng trong tuần</span>
                         <span
                           className={`font-mono tabular-nums ${
-                            lowestBucket.netFlow >= 0 ? 'text-[#208D79]' : 'text-[#DC2626]'
+                            lowestBucket.netFlow >= 0 ? 'text-[#1577AA]' : 'text-[#DC2626]'
                           }`}
                         >
                           {lowestBucket.netFlow >= 0 ? '+' : ''}
@@ -404,14 +404,14 @@ export function DashboardKpiDrilldownDrawer({
 
           {openKind === 'due_inflow_outflow' && (
             <>
-              <div className="inline-flex items-center gap-1 p-1 bg-[#EEF2FA] rounded-lg text-xs">
+              <div className="inline-flex items-center gap-1 p-1 bg-[#EEF1F9] rounded-lg text-xs">
                 <button
                   type="button"
                   onClick={() => setDueTab('inflow')}
                   className={`px-3 py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
                     dueTab === 'inflow'
-                      ? 'bg-white text-[#0F1C3F] shadow-xs'
-                      : 'text-[#4B5563] hover:text-[#0F1C3F]'
+                      ? 'bg-white text-[#232B78] shadow-xs'
+                      : 'text-[#4B5563] hover:text-[#232B78]'
                   }`}
                 >
                   Phải thu đến hạn ({dueContracts.length})
@@ -421,8 +421,8 @@ export function DashboardKpiDrilldownDrawer({
                   onClick={() => setDueTab('outflow')}
                   className={`px-3 py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
                     dueTab === 'outflow'
-                      ? 'bg-white text-[#0F1C3F] shadow-xs'
-                      : 'text-[#4B5563] hover:text-[#0F1C3F]'
+                      ? 'bg-white text-[#232B78] shadow-xs'
+                      : 'text-[#4B5563] hover:text-[#232B78]'
                   }`}
                 >
                   Chi phí còn phải trả ({dueExpenses.length})
@@ -431,11 +431,11 @@ export function DashboardKpiDrilldownDrawer({
 
               {dueTab === 'inflow' ? (
                 dueContracts.length === 0 ? (
-                  <p className="text-xs text-[#6B7280] py-6 text-center border border-[#E5ECF8] rounded-lg">
+                  <p className="text-xs text-[#6B7280] py-6 text-center border border-[#E6EBF7] rounded-lg">
                     Không còn khoản phải thu mở trong phạm vi đang lọc.
                   </p>
                 ) : (
-                  <div className="divide-y divide-[#E5ECF8] border border-[#DFE6F7] rounded-lg">
+                  <div className="divide-y divide-[#E6EBF7] border border-[#DCE2F2] rounded-lg">
                     {dueContracts.map((s) => (
                       <button
                         key={s.contract.id}
@@ -452,7 +452,7 @@ export function DashboardKpiDrilldownDrawer({
                       >
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 text-xs">
-                            <span className="font-mono font-semibold text-[#0F1C3F]">
+                            <span className="font-mono font-semibold text-[#232B78]">
                               {s.contract.code}
                             </span>
                             <span className="text-[#9CA3AF]">·</span>
@@ -462,7 +462,7 @@ export function DashboardKpiDrilldownDrawer({
                                   ? 'text-[#DC2626] font-medium'
                                   : s.hasUnscheduledBalance
                                     ? 'text-[#D97706] font-medium'
-                                    : 'text-[#208D79]'
+                                    : 'text-[#1577AA]'
                               }
                             >
                               {s.isOverdue
@@ -477,21 +477,21 @@ export function DashboardKpiDrilldownDrawer({
                           </p>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
-                          <span className="font-mono tabular-nums text-xs font-semibold text-[#208D79]">
+                          <span className="font-mono tabular-nums text-xs font-semibold text-[#1577AA]">
                             {formatVND(s.totalRemaining, true)}
                           </span>
-                          <ArrowUpRight className="w-3.5 h-3.5 text-[#208D79]" />
+                          <ArrowUpRight className="w-3.5 h-3.5 text-[#1577AA]" />
                         </div>
                       </button>
                     ))}
                   </div>
                 )
               ) : dueExpenses.length === 0 ? (
-                <p className="text-xs text-[#6B7280] py-6 text-center border border-[#E5ECF8] rounded-lg">
+                <p className="text-xs text-[#6B7280] py-6 text-center border border-[#E6EBF7] rounded-lg">
                   Không còn khoản chi phí phải thanh toán trong phạm vi đang lọc.
                 </p>
               ) : (
-                <div className="divide-y divide-[#E5ECF8] border border-[#DFE6F7] rounded-lg">
+                <div className="divide-y divide-[#E6EBF7] border border-[#DCE2F2] rounded-lg">
                   {dueExpenses.map(({ expense, metrics }) => (
                     <button
                       key={expense.id}
@@ -508,7 +508,7 @@ export function DashboardKpiDrilldownDrawer({
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 text-xs">
-                          <span className="font-mono font-semibold text-[#0F1C3F]">
+                          <span className="font-mono font-semibold text-[#232B78]">
                             {expense.code}
                           </span>
                           <span className="text-[#9CA3AF]">·</span>
@@ -533,10 +533,10 @@ export function DashboardKpiDrilldownDrawer({
                         </p>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
-                        <span className="font-mono tabular-nums text-xs font-semibold text-[#E7493E]">
+                        <span className="font-mono tabular-nums text-xs font-semibold text-[#DC2626]">
                           {formatVND(metrics.remainingExpected, true)}
                         </span>
-                        <ArrowUpRight className="w-3.5 h-3.5 text-[#208D79]" />
+                        <ArrowUpRight className="w-3.5 h-3.5 text-[#1577AA]" />
                       </div>
                     </button>
                   ))}
@@ -548,11 +548,11 @@ export function DashboardKpiDrilldownDrawer({
           {openKind === 'action_required' && (
             <>
               {actionItems.length === 0 ? (
-                <p className="text-xs text-[#4B5563] py-8 text-center border border-[#E5ECF8] rounded-lg">
+                <p className="text-xs text-[#4B5563] py-8 text-center border border-[#E6EBF7] rounded-lg">
                   Không có khoản quá hạn, lệch phân bổ hay ngoại lệ đối chiếu nào cần xử lý.
                 </p>
               ) : (
-                <div className="divide-y divide-[#E5ECF8] border border-[#DFE6F7] rounded-lg">
+                <div className="divide-y divide-[#E6EBF7] border border-[#DCE2F2] rounded-lg">
                   {actionItems.map((item) => (
                     <button
                       key={item.id}
@@ -569,7 +569,7 @@ export function DashboardKpiDrilldownDrawer({
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 text-xs">
-                          <span className="font-mono font-semibold text-[#0F1C3F]">{item.code}</span>
+                          <span className="font-mono font-semibold text-[#232B78]">{item.code}</span>
                           <span className="text-[#9CA3AF]">·</span>
                           <span
                             className={
@@ -585,10 +585,10 @@ export function DashboardKpiDrilldownDrawer({
                         <p className="text-[11px] text-[#6B7280] mt-0.5">{item.detail}</p>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
-                        <span className="font-mono tabular-nums text-xs font-semibold text-[#0F1C3F]">
+                        <span className="font-mono tabular-nums text-xs font-semibold text-[#232B78]">
                           {formatVND(item.amount, true)}
                         </span>
-                        <ArrowUpRight className="w-3.5 h-3.5 text-[#208D79]" />
+                        <ArrowUpRight className="w-3.5 h-3.5 text-[#1577AA]" />
                       </div>
                     </button>
                   ))}
@@ -599,17 +599,17 @@ export function DashboardKpiDrilldownDrawer({
 
           {openKind === 'investments' && (
             <>
-              <div className="rounded-lg bg-[#F6F8FC] border border-[#DFE6F7] px-3.5 py-2.5 text-xs text-[#374151]">
+              <div className="rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] px-3.5 py-2.5 text-xs text-[#374151]">
                 Giá trị thị trường (NAV) của cổ phiếu, chứng chỉ quỹ và khoản đầu tư được theo dõi{' '}
                 <strong>tách biệt hoàn toàn khỏi Số dư tiền theo sổ</strong>. Chỉ các khoản cổ tức/lãi
                 hoặc kế hoạch rút vốn có lịch cụ thể mới đưa vào Dự báo 13 tuần.
               </div>
               {scopedInvestments.length === 0 ? (
-                <p className="text-xs text-[#6B7280] py-6 text-center border border-[#E5ECF8] rounded-lg">
+                <p className="text-xs text-[#6B7280] py-6 text-center border border-[#E6EBF7] rounded-lg">
                   Chưa có vị thế đầu tư nào trong phạm vi lọc hiện tại.
                 </p>
               ) : (
-                <div className="divide-y divide-[#E5ECF8] border border-[#DFE6F7] rounded-lg">
+                <div className="divide-y divide-[#E6EBF7] border border-[#DCE2F2] rounded-lg">
                   {scopedInvestments.map((inv) => {
                     const gain = inv.currentValue - inv.principalAmount;
                     return (
@@ -619,7 +619,7 @@ export function DashboardKpiDrilldownDrawer({
                       >
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
-                            <span className="font-mono font-semibold text-[#0F1C3F]">{inv.code}</span>
+                            <span className="font-mono font-semibold text-[#232B78]">{inv.code}</span>
                             <span className="text-[#9CA3AF]">·</span>
                             <span className="text-[#4B5563]">{ASSET_LABELS[inv.assetClass]}</span>
                           </div>
@@ -629,10 +629,10 @@ export function DashboardKpiDrilldownDrawer({
                           </p>
                         </div>
                         <div className="text-right shrink-0 font-mono tabular-nums">
-                          <p className="font-semibold text-[#142554]">
+                          <p className="font-semibold text-[#232B78]">
                             {formatVND(inv.currentValue, true)}
                           </p>
-                          <p className={gain >= 0 ? 'text-[#208D79]' : 'text-[#DC2626]'}>
+                          <p className={gain >= 0 ? 'text-[#1577AA]' : 'text-[#DC2626]'}>
                             {gain >= 0 ? '+' : ''}
                             {formatVND(gain, true)}
                           </p>
@@ -647,7 +647,7 @@ export function DashboardKpiDrilldownDrawer({
         </div>
 
         {/* Chân ngăn kéo: Nút truy về nguồn */}
-        <div className="px-5 sm:px-6 py-4 border-t border-[#DFE6F7] bg-[#F8FAFE] flex flex-wrap items-center justify-between gap-2.5">
+        <div className="px-5 sm:px-6 py-4 border-t border-[#DCE2F2] bg-[#F8FAFE] flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2">
             {openKind === 'book_balance' && (
               <>
@@ -657,7 +657,7 @@ export function DashboardKpiDrilldownDrawer({
                     onClose();
                     onOpenArchive({ subTab: 'reconciliation' });
                   }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[7px] bg-[#142554] hover:bg-[#1C3475] text-white text-xs font-medium cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white text-xs font-medium cursor-pointer"
                 >
                   Mở Đối chiếu sao kê
                   <ArrowUpRight className="w-3.5 h-3.5" />
@@ -667,10 +667,10 @@ export function DashboardKpiDrilldownDrawer({
                     href={txSheetLink.url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[7px] border border-[#DFE6F7] bg-white hover:bg-[#F6F8FC] text-[#0F1C3F] text-xs font-medium"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[7px] border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-[#232B78] text-xs font-medium"
                   >
                     Mở tab Giao dịch Sheet
-                    <ExternalLink className="w-3.5 h-3.5 text-[#208D79]" />
+                    <ExternalLink className="w-3.5 h-3.5 text-[#1577AA]" />
                   </a>
                 )}
               </>
@@ -683,7 +683,7 @@ export function DashboardKpiDrilldownDrawer({
                   onClose();
                   onOpenTab('forecast');
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[7px] bg-[#142554] hover:bg-[#1C3475] text-white text-xs font-medium cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white text-xs font-medium cursor-pointer"
               >
                 Mở Dự báo 13 tuần chi tiết
                 <ArrowUpRight className="w-3.5 h-3.5" />
@@ -698,7 +698,7 @@ export function DashboardKpiDrilldownDrawer({
                     onClose();
                     onOpenArchive({ subTab: dueTab === 'inflow' ? 'contracts' : 'expenses' });
                   }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[7px] bg-[#142554] hover:bg-[#1C3475] text-white text-xs font-medium cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white text-xs font-medium cursor-pointer"
                 >
                   {dueTab === 'inflow' ? 'Mở Danh mục hợp đồng' : 'Mở Sổ chi phí'}
                   <ArrowUpRight className="w-3.5 h-3.5" />
@@ -708,10 +708,10 @@ export function DashboardKpiDrilldownDrawer({
                     href={(dueTab === 'inflow' ? contractSheetLink.url : expenseSheetLink.url) ?? '#'}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[7px] border border-[#DFE6F7] bg-white hover:bg-[#F6F8FC] text-[#0F1C3F] text-xs font-medium"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[7px] border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-[#232B78] text-xs font-medium"
                   >
                     Mở tab nguồn Google Sheet
-                    <ExternalLink className="w-3.5 h-3.5 text-[#208D79]" />
+                    <ExternalLink className="w-3.5 h-3.5 text-[#1577AA]" />
                   </a>
                 )}
               </>
@@ -724,7 +724,7 @@ export function DashboardKpiDrilldownDrawer({
                   onClose();
                   onOpenArchive({ subTab: 'contracts', onlyNeedsAttention: true });
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[7px] bg-[#142554] hover:bg-[#1C3475] text-white text-xs font-medium cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white text-xs font-medium cursor-pointer"
               >
                 Mở Lưu trữ sổ sách
                 <ArrowUpRight className="w-3.5 h-3.5" />
@@ -739,7 +739,7 @@ export function DashboardKpiDrilldownDrawer({
                     onClose();
                     onOpenTab('investments');
                   }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[7px] bg-[#142554] hover:bg-[#1C3475] text-white text-xs font-medium cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white text-xs font-medium cursor-pointer"
                 >
                   Mở màn hình Đầu tư
                   <ArrowUpRight className="w-3.5 h-3.5" />
@@ -749,10 +749,10 @@ export function DashboardKpiDrilldownDrawer({
                     href={investSheetLink.url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[7px] border border-[#DFE6F7] bg-white hover:bg-[#F6F8FC] text-[#0F1C3F] text-xs font-medium"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[7px] border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-[#232B78] text-xs font-medium"
                   >
                     Mở tab Đầu tư Sheet
-                    <ExternalLink className="w-3.5 h-3.5 text-[#208D79]" />
+                    <ExternalLink className="w-3.5 h-3.5 text-[#1577AA]" />
                   </a>
                 )}
               </>
@@ -762,7 +762,7 @@ export function DashboardKpiDrilldownDrawer({
           <button
             type="button"
             onClick={onClose}
-            className="px-3.5 py-2 rounded-[7px] text-xs font-medium text-[#4B5563] hover:text-[#0F1C3F] cursor-pointer"
+            className="px-3.5 py-2 rounded-[7px] text-xs font-medium text-[#4B5563] hover:text-[#232B78] cursor-pointer"
           >
             Đóng
           </button>

@@ -11,8 +11,8 @@ const CATEGORY_LABELS: Record<FeedbackCategory, string> = {
 
 const STATUS_LABELS: Record<FeedbackStatus, { label: string; color: string }> = {
   open: { label: 'Mới gửi', color: 'text-[#D97706]' },
-  in_progress: { label: 'Đang xử lý', color: 'text-[#142554]' },
-  resolved: { label: 'Đã giải quyết', color: 'text-[#208D79]' },
+  in_progress: { label: 'Đang xử lý', color: 'text-[#232B78]' },
+  resolved: { label: 'Đã giải quyết', color: 'text-[#1577AA]' },
 };
 
 export default function FeedbackView() {
@@ -71,8 +71,8 @@ export default function FeedbackView() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[#0F1C3F] text-balance">
-          Gửi <span className="italic text-[#208D79]">phản hồi</span> & rà soát dữ liệu
+        <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[#232B78] text-balance">
+          Gửi <span className="italic text-[#1577AA]">phản hồi</span> & rà soát dữ liệu
         </h1>
         <p className="mt-1 text-sm text-[#4B5563]">
           Báo cáo dòng sai lệch trên Google Sheet, đề xuất thêm biểu đồ cho Dashboard quản trị hoặc ghi chú trao đổi giữa 3 thành viên.
@@ -81,15 +81,15 @@ export default function FeedbackView() {
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Biểu mẫu gửi phản hồi */}
-        <section className="lg:col-span-5 bg-white rounded-xl border border-[#DFE6F7] p-6">
-          <h2 className="text-sm font-semibold text-[#0F1C3F]">Tạo ghi nhận mới</h2>
+        <section className="lg:col-span-5 bg-white rounded-xl border border-[#DCE2F2] p-6">
+          <h2 className="text-sm font-semibold text-[#232B78]">Tạo ghi nhận mới</h2>
           <p className="text-xs text-[#6B7280] mt-0.5">
             Đang gửi với tài khoản {currentUser.email} tới Quản trị viên
           </p>
 
           <form onSubmit={handleSubmit} className="mt-4 space-y-4 text-xs">
             {errorMsg && (
-              <div className="p-3 rounded-lg bg-[#FEF2F2] text-[#DC2626] border border-[#E7493E]/30">
+              <div className="p-3 rounded-lg bg-[#FEF2F2] text-[#DC2626] border border-[#DC2626]/30">
                 {errorMsg}
               </div>
             )}
@@ -105,8 +105,8 @@ export default function FeedbackView() {
                       onClick={() => setCategory(key)}
                       className={`px-3 py-2 rounded-[7px] border text-left font-medium transition-colors cursor-pointer ${
                         category === key
-                          ? 'bg-[#EEFBF9] border-[#208D79] text-[#0F1C3F]'
-                          : 'bg-white border-[#DFE6F7] text-[#4B5563] hover:bg-[#F6F8FC]'
+                          ? 'bg-[#EDF7FD] border-[#1D95D1] text-[#232B78]'
+                          : 'bg-white border-[#DCE2F2] text-[#4B5563] hover:bg-[#F7F9FC]'
                       }`}
                     >
                       {label}
@@ -127,7 +127,7 @@ export default function FeedbackView() {
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="VD: Kiểm tra lại mã đợt D02 của hợp đồng HD-2026-004"
-                className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] text-[#111827] focus:outline-none focus:border-[#208D79]"
+                className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] text-[#111827] focus:outline-none focus:border-[#1D95D1]"
                 required
               />
             </div>
@@ -144,7 +144,7 @@ export default function FeedbackView() {
                   value={referenceCode}
                   onChange={(e) => setReferenceCode(e.target.value)}
                   placeholder="VD: HD-2026-004"
-                  className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] font-mono focus:outline-none focus:border-[#208D79]"
+                  className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] font-mono focus:outline-none focus:border-[#1D95D1]"
                 />
               </div>
               <div>
@@ -155,7 +155,7 @@ export default function FeedbackView() {
                   id="fb-entity"
                   value={entityId}
                   onChange={(e) => setEntityId(e.target.value)}
-                  className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] bg-white focus:outline-none focus:border-[#208D79]"
+                  className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] bg-white focus:outline-none focus:border-[#1D95D1]"
                 >
                   <option value="">Toàn hệ thống</option>
                   {workspace.entities.map((e) => (
@@ -178,7 +178,7 @@ export default function FeedbackView() {
                 value={details}
                 onChange={(e) => setDetails(e.target.value)}
                 placeholder="Mô tả rõ dòng Sheet cần chỉnh hoặc biểu đồ bạn muốn bổ sung..."
-                className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] text-[#111827] focus:outline-none focus:border-[#208D79]"
+                className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] text-[#111827] focus:outline-none focus:border-[#1D95D1]"
                 required
               />
             </div>
@@ -186,7 +186,7 @@ export default function FeedbackView() {
             <button
               type="submit"
               disabled={submitting}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[7px] bg-[#208D79] hover:bg-[#27AF95] text-white font-medium disabled:opacity-60 transition-colors cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[7px] bg-[#1D95D1] hover:bg-[#1577AA] text-white font-medium disabled:opacity-60 transition-colors cursor-pointer"
             >
               <Send className="w-3.5 h-3.5" />
               {submitting ? 'Đang gửi...' : 'Gửi phản hồi'}
@@ -195,12 +195,12 @@ export default function FeedbackView() {
         </section>
 
         {/* Danh sách phản hồi */}
-        <section className="lg:col-span-7 bg-white rounded-xl border border-[#DFE6F7] overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#E5ECF8] flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-sm font-semibold text-[#0F1C3F]">
+        <section className="lg:col-span-7 bg-white rounded-xl border border-[#DCE2F2] overflow-hidden">
+          <div className="px-5 py-4 border-b border-[#E6EBF7] flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-sm font-semibold text-[#232B78]">
               Danh sách phản hồi ({visibleItems.length})
             </h2>
-            <div className="flex items-center gap-1 p-1 bg-[#EEF2FA] rounded-lg">
+            <div className="flex items-center gap-1 p-1 bg-[#EEF1F9] rounded-lg">
               {(
                 [
                   { id: 'ALL', label: 'Tất cả' },
@@ -214,7 +214,7 @@ export default function FeedbackView() {
                   type="button"
                   onClick={() => setStatusFilter(tab.id)}
                   className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer ${
-                    statusFilter === tab.id ? 'bg-white text-[#0F1C3F] shadow-sm' : 'text-[#4B5563]'
+                    statusFilter === tab.id ? 'bg-white text-[#232B78] shadow-sm' : 'text-[#4B5563]'
                   }`}
                 >
                   {tab.label}
@@ -223,7 +223,7 @@ export default function FeedbackView() {
             </div>
           </div>
 
-          <div className="divide-y divide-[#E5ECF8]">
+          <div className="divide-y divide-[#E6EBF7]">
             {visibleItems.length === 0 ? (
               <div className="p-8 text-center text-sm text-[#6B7280]">
                 Chưa có phản hồi nào ở trạng thái này.
@@ -236,13 +236,13 @@ export default function FeedbackView() {
                   <article key={item.id} className="p-5 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                       <div className="flex flex-wrap items-center gap-2 text-[#6B7280]">
-                        <span className="font-medium text-[#0F1C3F]">
+                        <span className="font-medium text-[#232B78]">
                           {CATEGORY_LABELS[item.category]}
                         </span>
                         {item.referenceCode && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="font-mono text-[#208D79] font-semibold">
+                            <span className="font-mono text-[#1577AA] font-semibold">
                               {item.referenceCode}
                             </span>
                           </>
@@ -257,7 +257,7 @@ export default function FeedbackView() {
                     <p className="text-xs text-[#4B5563] leading-relaxed">{item.details}</p>
 
                     {item.adminNote && !isAdmin && (
-                      <div className="p-3 rounded-lg bg-[#EEFBF9] border border-[#208D79]/25 text-xs text-[#0F1C3F]">
+                      <div className="p-3 rounded-lg bg-[#EDF7FD] border border-[#1D95D1]/25 text-xs text-[#232B78]">
                         <strong>Phản hồi từ Admin:</strong> {item.adminNote}
                       </div>
                     )}
@@ -267,7 +267,7 @@ export default function FeedbackView() {
                     </div>
 
                     {isAdmin && (
-                      <div className="pt-3 border-t border-[#E5ECF8] space-y-2">
+                      <div className="pt-3 border-t border-[#E6EBF7] space-y-2">
                         {statusUpdateError && (
                           <p className="text-[11px] text-[#DC2626]">{statusUpdateError}</p>
                         )}
@@ -283,7 +283,7 @@ export default function FeedbackView() {
                               }))
                             }
                             placeholder="Ghi chú xử lý của Admin..."
-                            className="flex-1 px-3 py-1.5 text-xs border border-[#DFE6F7] rounded-[7px] focus:outline-none focus:border-[#208D79]"
+                            className="flex-1 px-3 py-1.5 text-xs border border-[#DCE2F2] rounded-[7px] focus:outline-none focus:border-[#1D95D1]"
                           />
                           <div className="flex items-center gap-1.5 shrink-0">
                             {(['open', 'in_progress', 'resolved'] as FeedbackStatus[]).map((nextSt) => (
@@ -308,8 +308,8 @@ export default function FeedbackView() {
                                 }}
                                 className={`px-2.5 py-1.5 text-xs rounded-[7px] font-medium cursor-pointer disabled:opacity-60 transition-colors ${
                                   item.status === nextSt
-                                    ? 'bg-[#142554] text-white'
-                                    : 'bg-[#EEF2FA] text-[#374151] hover:bg-[#DFE6F7]'
+                                    ? 'bg-[#232B78] text-white'
+                                    : 'bg-[#EEF1F9] text-[#374151] hover:bg-[#DCE2F2]'
                                 }`}
                               >
                                 {STATUS_LABELS[nextSt].label}

@@ -70,14 +70,14 @@ function formatDateTimeVN(iso: string | null | undefined): string {
 }
 
 const AUDIT_ACTION_LABELS: Record<AuditLogAction, { label: string; toneClass: string }> = {
-  lock_period: { label: 'Khóa sổ kỳ', toneClass: 'bg-[#EEF2FA] text-[#142554]' },
+  lock_period: { label: 'Khóa sổ kỳ', toneClass: 'bg-[#EEF1F9] text-[#232B78]' },
   unlock_period: { label: 'Mở khóa kỳ', toneClass: 'bg-[#FEF2F2] text-[#B91C1C]' },
-  relock_period: { label: 'Khóa lại kỳ', toneClass: 'bg-[#EEFBF9] text-[#176B5C]' },
+  relock_period: { label: 'Khóa lại kỳ', toneClass: 'bg-[#EDF7FD] text-[#1577AA]' },
   create_adjustment_transaction: { label: 'Bút toán điều chỉnh', toneClass: 'bg-[#FFFBEB] text-[#B45309]' },
   update_locked_transaction: { label: 'Sửa GD kỳ khóa', toneClass: 'bg-[#FEF2F2] text-[#991B1B]' },
   sync_preserved_app_enrichment: { label: 'Bảo toàn phần Web (Sync)', toneClass: 'bg-[#FFFBEB] text-[#B45309]' },
-  acknowledge_sync_review: { label: 'Xác nhận rà soát Sync', toneClass: 'bg-[#EEFBF9] text-[#176B5C]' },
-  update_investment_app_policy: { label: 'Chính sách Web Đầu tư', toneClass: 'bg-[#EEF2FA] text-[#142554]' },
+  acknowledge_sync_review: { label: 'Xác nhận rà soát Sync', toneClass: 'bg-[#EDF7FD] text-[#1577AA]' },
+  update_investment_app_policy: { label: 'Chính sách Web Đầu tư', toneClass: 'bg-[#EEF1F9] text-[#232B78]' },
   retire_legacy_manual_investment: { label: 'Gỡ ĐT nội bộ cũ', toneClass: 'bg-[#FEF2F2] text-[#991B1B]' },
 };
 
@@ -193,8 +193,8 @@ export default function AdminView() {
 
   if (currentUser.role !== 'admin') {
     return (
-      <div className="bg-white rounded-xl border border-[#DFE6F7] p-8 text-center">
-        <h1 className="font-editorial text-xl font-semibold text-[#0F1C3F]">
+      <div className="bg-white rounded-xl border border-[#DCE2F2] p-8 text-center">
+        <h1 className="font-editorial text-xl font-semibold text-[#232B78]">
           Khu vực dành riêng cho Quản trị viên
         </h1>
         <p className="mt-2 text-sm text-[#4B5563]">
@@ -310,8 +310,8 @@ export default function AdminView() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[#0F1C3F] text-balance">
-            Quản trị <span className="italic text-[#208D79]">Google Sheet</span> & tài khoản
+          <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[#232B78] text-balance">
+            Quản trị <span className="italic text-[#1577AA]">Google Sheet</span> & tài khoản
           </h1>
           <p className="mt-1 text-sm text-[#4B5563]">
             Kết nối bảng tính Google Sheet thực để đồng bộ tự động vào Firestore và quản lý danh sách Email Google của nhóm 3 người.
@@ -322,18 +322,18 @@ export default function AdminView() {
           href={KNA_DEFAULT_DRIVE_FOLDER}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] border border-[#DFE6F7] bg-white text-[#0F1C3F] hover:bg-[#F6F8FC] whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] border border-[#DCE2F2] bg-white text-[#232B78] hover:bg-[#F7F9FC] whitespace-nowrap shrink-0"
         >
           Mở thư mục Drive KNA
-          <ExternalLink className="w-3.5 h-3.5 text-[#208D79]" />
+          <ExternalLink className="w-3.5 h-3.5 text-[#1577AA]" />
         </a>
       </div>
 
       {/* Phần 1: Kết nối Google Sheet & Đầu mối đồng bộ phía máy chủ */}
-      <section className="bg-white rounded-xl border border-[#DFE6F7] p-6">
-        <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#E5ECF8]">
+      <section className="bg-white rounded-xl border border-[#DCE2F2] p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#E6EBF7]">
           <div>
-            <h2 className="text-sm font-semibold text-[#0F1C3F]">
+            <h2 className="text-sm font-semibold text-[#232B78]">
               Nguồn Google Sheet &amp; Đồng bộ tin cậy qua đầu mối máy chủ
             </h2>
             <p className="text-xs text-[#6B7280] mt-0.5">
@@ -345,7 +345,7 @@ export default function AdminView() {
               <button
                 type="button"
                 onClick={signInGoogle}
-                className="px-3 py-1.5 text-xs font-medium rounded-[7px] border border-[#208D79] text-[#208D79] hover:bg-[#EEFBF9] cursor-pointer"
+                className="px-3 py-1.5 text-xs font-medium rounded-[7px] border border-[#1D95D1] text-[#1577AA] hover:bg-[#EDF7FD] cursor-pointer"
               >
                 Kết nối quyền Google Sheets
               </button>
@@ -354,7 +354,7 @@ export default function AdminView() {
               type="button"
               disabled={isSyncingSheet}
               onClick={() => syncLiveGoogleSheetNow(false, 'manual')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-[7px] bg-[#208D79] hover:bg-[#27AF95] text-white disabled:opacity-60 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-[7px] bg-[#1D95D1] hover:bg-[#1577AA] text-white disabled:opacity-60 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isSyncingSheet ? 'animate-spin' : ''}`} />
               {isSyncingSheet ? 'Đang đồng bộ...' : 'Đồng bộ Sheet ngay'}
@@ -364,7 +364,7 @@ export default function AdminView() {
 
         <form onSubmit={handleSaveConfig} className="mt-5 space-y-4 text-xs">
           {configError && (
-            <div className="p-3 rounded-lg bg-[#FEF2F2] text-[#DC2626] border border-[#E7493E]/30">
+            <div className="p-3 rounded-lg bg-[#FEF2F2] text-[#DC2626] border border-[#DC2626]/30">
               {configError}
             </div>
           )}
@@ -402,20 +402,20 @@ export default function AdminView() {
               value={liveSheetUrl}
               onChange={(e) => setLiveSheetUrl(e.target.value)}
               placeholder="https://docs.google.com/spreadsheets/d/1AbCdEf.../edit"
-              className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] font-mono text-xs focus:outline-none focus:border-[#208D79]"
+              className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] font-mono text-xs focus:outline-none focus:border-[#1D95D1]"
             />
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <label className="flex items-start gap-2.5 p-3 rounded-lg bg-[#F6F8FC] border border-[#DFE6F7] cursor-pointer">
+            <label className="flex items-start gap-2.5 p-3 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] cursor-pointer">
               <input
                 type="checkbox"
                 checked={autoSyncEnabled}
                 onChange={(e) => setAutoSyncEnabled(e.target.checked)}
-                className="accent-[#208D79] w-4 h-4 mt-0.5 shrink-0"
+                className="accent-[#1D95D1] w-4 h-4 mt-0.5 shrink-0"
               />
               <span>
-                <span className="block font-medium text-[#0F1C3F]">
+                <span className="block font-medium text-[#232B78]">
                   {serverSyncCapabilities?.serverSchedulerConfigured
                     ? 'Kích hoạt cập nhật định kỳ qua đầu mối máy chủ'
                     : 'Cập nhật định kỳ khi ứng dụng đang hoạt động'}
@@ -434,7 +434,7 @@ export default function AdminView() {
                 id="sync-interval"
                 value={autoSyncIntervalSec}
                 onChange={(e) => setAutoSyncIntervalSec(Number(e.target.value))}
-                className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] bg-white focus:outline-none focus:border-[#208D79]"
+                className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] bg-white focus:outline-none focus:border-[#1D95D1]"
               >
                 <option value={15}>Mỗi 15 giây</option>
                 <option value={30}>Mỗi 30 giây (Khuyên dùng)</option>
@@ -453,7 +453,7 @@ export default function AdminView() {
                 onChange={(e) =>
                   setRecurringDateConvention(e.target.value as RecurringDateConvention)
                 }
-                className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] bg-white focus:outline-none focus:border-[#208D79]"
+                className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] bg-white focus:outline-none focus:border-[#1D95D1]"
               >
                 <option value="last_friday_of_month">
                   Thứ Sáu cuối cùng mỗi tháng (Mặc định KNA)
@@ -464,11 +464,11 @@ export default function AdminView() {
               </select>
               <p className="text-[11px] text-[#6B7280] mt-1 font-mono">
                 VD 31/01/2027 +1T →{' '}
-                <strong className="text-[#142554]">
+                <strong className="text-[#232B78]">
                   {formatDateVN(addMonthsISO('2027-01-31', 1, recurringDateConvention))}
                 </strong>
                 , +2T →{' '}
-                <strong className="text-[#142554]">
+                <strong className="text-[#232B78]">
                   {formatDateVN(addMonthsISO('2027-01-31', 2, recurringDateConvention))}
                 </strong>
               </p>
@@ -486,7 +486,7 @@ export default function AdminView() {
                   type="text"
                   value={tabContracts}
                   onChange={(e) => setTabContracts(e.target.value)}
-                  className="w-full px-2.5 py-1.5 border border-[#DFE6F7] rounded-[7px] focus:outline-none focus:border-[#208D79]"
+                  className="w-full px-2.5 py-1.5 border border-[#DCE2F2] rounded-[7px] focus:outline-none focus:border-[#1D95D1]"
                 />
               </div>
               <div>
@@ -495,7 +495,7 @@ export default function AdminView() {
                   type="text"
                   value={tabReceipts}
                   onChange={(e) => setTabReceipts(e.target.value)}
-                  className="w-full px-2.5 py-1.5 border border-[#DFE6F7] rounded-[7px] focus:outline-none focus:border-[#208D79]"
+                  className="w-full px-2.5 py-1.5 border border-[#DCE2F2] rounded-[7px] focus:outline-none focus:border-[#1D95D1]"
                 />
               </div>
               <div>
@@ -504,7 +504,7 @@ export default function AdminView() {
                   type="text"
                   value={tabExpenses}
                   onChange={(e) => setTabExpenses(e.target.value)}
-                  className="w-full px-2.5 py-1.5 border border-[#DFE6F7] rounded-[7px] focus:outline-none focus:border-[#208D79]"
+                  className="w-full px-2.5 py-1.5 border border-[#DCE2F2] rounded-[7px] focus:outline-none focus:border-[#1D95D1]"
                 />
               </div>
               <div>
@@ -513,7 +513,7 @@ export default function AdminView() {
                   type="text"
                   value={tabTransactions}
                   onChange={(e) => setTabTransactions(e.target.value)}
-                  className="w-full px-2.5 py-1.5 border border-[#DFE6F7] rounded-[7px] focus:outline-none focus:border-[#208D79]"
+                  className="w-full px-2.5 py-1.5 border border-[#DCE2F2] rounded-[7px] focus:outline-none focus:border-[#1D95D1]"
                 />
               </div>
               <div>
@@ -522,7 +522,7 @@ export default function AdminView() {
                   type="text"
                   value={tabInvestments}
                   onChange={(e) => setTabInvestments(e.target.value)}
-                  className="w-full px-2.5 py-1.5 border border-[#DFE6F7] rounded-[7px] focus:outline-none focus:border-[#208D79]"
+                  className="w-full px-2.5 py-1.5 border border-[#DCE2F2] rounded-[7px] focus:outline-none focus:border-[#1D95D1]"
                 />
               </div>
             </div>
@@ -532,7 +532,7 @@ export default function AdminView() {
             <button
               type="submit"
               disabled={savingConfig}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[7px] bg-[#142554] hover:bg-[#1C3475] text-white font-medium disabled:opacity-60 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white font-medium disabled:opacity-60 cursor-pointer"
             >
               <Save className="w-3.5 h-3.5" />
               {savingConfig ? 'Đang lưu...' : 'Lưu cấu hình Sheet & Ngày định kỳ'}
@@ -597,10 +597,10 @@ export default function AdminView() {
         ].sort((a, b) => (b.detectedAt || '').localeCompare(a.detectedAt || ''));
 
         return (
-          <section className="bg-white rounded-xl border border-[#DFE6F7] p-6 space-y-5">
-            <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#E5ECF8]">
+          <section className="bg-white rounded-xl border border-[#DCE2F2] p-6 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#E6EBF7]">
               <div>
-                <h2 className="text-sm font-semibold text-[#0F1C3F]">
+                <h2 className="text-sm font-semibold text-[#232B78]">
                   Thống nhất nguồn sửa dữ liệu (Sheet giữ sổ gốc · Web giữ phần bổ sung)
                 </h2>
                 <p className="text-xs text-[#6B7280] mt-1">
@@ -609,7 +609,7 @@ export default function AdminView() {
               </div>
               <span
                 className={`text-xs font-semibold ${
-                  reviewQueue.length > 0 ? 'text-[#B45309]' : 'text-[#208D79]'
+                  reviewQueue.length > 0 ? 'text-[#B45309]' : 'text-[#1577AA]'
                 }`}
               >
                 {reviewQueue.length > 0
@@ -620,20 +620,20 @@ export default function AdminView() {
 
             {/* Liên kết mở thẳng 5 tab nguồn Google Sheet kèm trạng thái #gid */}
             <div className="space-y-2">
-              <h3 className="text-xs font-semibold text-[#0F1C3F]">
+              <h3 className="text-xs font-semibold text-[#232B78]">
                 1. Liên kết mở đúng tab nguồn trên Google Sheet (tự động định vị #gid khi đồng bộ)
               </h3>
-              <div className="overflow-x-auto border border-[#DFE6F7] rounded-lg">
+              <div className="overflow-x-auto border border-[#DCE2F2] rounded-lg">
                 <table className="w-full text-xs">
                   <thead>
-                    <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-[#4B5563]">
+                    <tr className="bg-[#F7F9FC] border-b border-[#DCE2F2] text-[#4B5563]">
                       <th className="px-3.5 py-2 text-left font-medium">Phân hệ</th>
                       <th className="px-3 py-2 text-left font-medium">Tên tab nguồn</th>
                       <th className="px-3 py-2 text-left font-medium">Trạng thái định vị #gid</th>
                       <th className="px-3.5 py-2 text-right font-medium">Mở sửa sổ gốc</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E5ECF8]">
+                  <tbody className="divide-y divide-[#E6EBF7]">
                     {tabQuickLinks.map((item) => {
                       const link = buildGoogleSheetTabUrl({
                         sheetUrl: sheetBaseUrl,
@@ -642,12 +642,12 @@ export default function AdminView() {
                         fallbackUrl: KNA_DEFAULT_DRIVE_FOLDER,
                       });
                       return (
-                        <tr key={item.key} className="hover:bg-[#F6F8FC]">
-                          <td className="px-3.5 py-2 font-medium text-[#0F1C3F]">{item.label}</td>
+                        <tr key={item.key} className="hover:bg-[#F7F9FC]">
+                          <td className="px-3.5 py-2 font-medium text-[#232B78]">{item.label}</td>
                           <td className="px-3 py-2 text-[#374151]">{item.tabName}</td>
                           <td className="px-3 py-2 font-mono text-[11px]">
                             {link.isExactTab ? (
-                              <span className="text-[#208D79] font-semibold">
+                              <span className="text-[#1577AA] font-semibold">
                                 Đã khóa #gid={link.gid}
                               </span>
                             ) : (
@@ -662,7 +662,7 @@ export default function AdminView() {
                                 href={link.url}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 font-medium text-[#208D79] hover:text-[#176B5C]"
+                                className="inline-flex items-center gap-1 font-medium text-[#1577AA] hover:text-[#1577AA]"
                               >
                                 {link.isExactTab ? 'Mở đúng tab' : 'Mở Sheet'}
                                 <ExternalLink className="w-3 h-3" />
@@ -681,17 +681,17 @@ export default function AdminView() {
 
             {/* Hàng đợi rà soát thay đổi sau đồng bộ (giao dịch + đầu tư) */}
             <div className="space-y-2">
-              <h3 className="text-xs font-semibold text-[#0F1C3F] flex items-center gap-1.5">
+              <h3 className="text-xs font-semibold text-[#232B78] flex items-center gap-1.5">
                 <AlertTriangle
                   className={`w-3.5 h-3.5 ${
-                    reviewQueue.length > 0 ? 'text-[#D97706]' : 'text-[#208D79]'
+                    reviewQueue.length > 0 ? 'text-[#D97706]' : 'text-[#1577AA]'
                   }`}
                 />
                 2. Hàng đợi rà soát thay đổi trên dòng đã có xác nhận / bổ sung từ Web ({reviewQueue.length})
               </h3>
               {reviewQueue.length === 0 ? (
-                <div className="p-3.5 rounded-lg bg-[#EEFBF9] border border-[#208D79]/25 text-xs text-[#0F1C3F] flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-[#208D79] shrink-0" />
+                <div className="p-3.5 rounded-lg bg-[#EDF7FD] border border-[#1D95D1]/25 text-xs text-[#232B78] flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-[#1577AA] shrink-0" />
                   <span>
                     Không có bản ghi nào đang chờ rà soát sau đồng bộ. Mọi xác nhận đối chiếu và chính sách bổ sung trên Web đều đang khớp ổn định.
                   </span>
@@ -707,7 +707,7 @@ export default function AdminView() {
                         <th className="px-3.5 py-2 text-right font-medium">Thao tác</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#E5ECF8] bg-white">
+                    <tbody className="divide-y divide-[#E6EBF7] bg-white">
                       {reviewQueue.map((item) => {
                         const tabLink = buildGoogleSheetTabUrl({
                           sheetUrl: sheetBaseUrl,
@@ -718,7 +718,7 @@ export default function AdminView() {
                         return (
                           <tr key={item.key} className="hover:bg-[#FFFBEB]/40 align-top">
                             <td className="px-3.5 py-2.5">
-                              <p className="font-semibold text-[#0F1C3F]">
+                              <p className="font-semibold text-[#232B78]">
                                 {item.recordType === 'transaction' ? 'Giao dịch thu chi' : 'Đầu tư tài chính'}
                               </p>
                               <p className="font-mono text-[11px] text-[#4B5563] mt-0.5">
@@ -738,7 +738,7 @@ export default function AdminView() {
                                     href={tabLink.url}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#208D79] hover:text-[#176B5C]"
+                                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1577AA] hover:text-[#1577AA]"
                                   >
                                     Mở tab nguồn
                                     <ExternalLink className="w-3 h-3" />
@@ -758,7 +758,7 @@ export default function AdminView() {
                                       setAcknowledgingReviewKey(null);
                                     }
                                   }}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#142554] hover:bg-[#1C3475] text-white text-[11px] font-medium disabled:opacity-50 cursor-pointer"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#232B78] hover:bg-[#2D3791] text-white text-[11px] font-medium disabled:opacity-50 cursor-pointer"
                                 >
                                   <CheckCircle2 className="w-3 h-3" />
                                   {acknowledgingReviewKey === item.key ? 'Đang xử lý...' : 'Xác nhận đã rà soát'}
@@ -776,27 +776,27 @@ export default function AdminView() {
 
             {/* Ma trận phân định quyền ưu tiên dữ liệu (Google Sheet vs Web) */}
             <div className="space-y-2">
-              <h3 className="text-xs font-semibold text-[#0F1C3F]">
+              <h3 className="text-xs font-semibold text-[#232B78]">
                 3. Quy tắc ưu tiên &amp; chống ghi đè âm thầm khi đồng bộ
               </h3>
-              <div className="overflow-x-auto border border-[#DFE6F7] rounded-lg">
+              <div className="overflow-x-auto border border-[#DCE2F2] rounded-lg">
                 <table className="w-full text-xs">
                   <thead>
-                    <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-[#4B5563]">
+                    <tr className="bg-[#F7F9FC] border-b border-[#DCE2F2] text-[#4B5563]">
                       <th className="px-3.5 py-2 text-left font-medium">Phân hệ</th>
                       <th className="px-3 py-2 text-left font-medium">Sổ gốc do Google Sheet quản lý</th>
                       <th className="px-3 py-2 text-left font-medium">Phần bổ sung do Web giữ lại</th>
                       <th className="px-3.5 py-2 text-left font-medium">Khi đồng bộ phát hiện Sheet đổi</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E5ECF8] text-[#111827]">
+                  <tbody className="divide-y divide-[#E6EBF7] text-[#111827]">
                     {DATA_EDIT_GOVERNANCE_RULES.map((rule) => (
-                      <tr key={rule.id} className="align-top hover:bg-[#F6F8FC]">
-                        <td className="px-3.5 py-2.5 font-semibold text-[#0F1C3F] whitespace-nowrap">
+                      <tr key={rule.id} className="align-top hover:bg-[#F7F9FC]">
+                        <td className="px-3.5 py-2.5 font-semibold text-[#232B78] whitespace-nowrap">
                           {rule.domainLabel}
                         </td>
                         <td className="px-3 py-2.5 text-[#374151]">{rule.sheetOwnedFields}</td>
-                        <td className="px-3 py-2.5 text-[#142554]">{rule.webOwnedFields}</td>
+                        <td className="px-3 py-2.5 text-[#232B78]">{rule.webOwnedFields}</td>
                         <td className="px-3.5 py-2.5 text-[#4B5563]">{rule.syncConflictPolicy}</td>
                       </tr>
                     ))}
@@ -809,18 +809,18 @@ export default function AdminView() {
       })()}
 
       {/* Phần 1.5: Kiểm soát kỳ đã khóa sổ, Mở khóa tạm thời & Nhật ký kiểm toán (Audit Log) */}
-      <section className="bg-white rounded-xl border border-[#DFE6F7] p-6 space-y-5">
-        <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#E5ECF8]">
+      <section className="bg-white rounded-xl border border-[#DCE2F2] p-6 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#E6EBF7]">
           <div>
-            <h2 className="text-sm font-semibold text-[#0F1C3F] flex items-center gap-2">
-              <Lock className="w-4 h-4 text-[#142554]" />
+            <h2 className="text-sm font-semibold text-[#232B78] flex items-center gap-2">
+              <Lock className="w-4 h-4 text-[#232B78]" />
               Kiểm soát khóa sổ kỳ, Mở khóa tạm thời &amp; Nhật ký kiểm toán (Audit Log)
             </h2>
             <p className="text-xs text-[#6B7280] mt-1">
               Mọi thay đổi mốc khóa sổ, mở khóa tạm thời hoặc bút toán điều chỉnh đều bắt buộc lý do rõ ràng (≥ 10 ký tự) và được lưu vào nhật ký kiểm toán bất biến (<span className="font-mono">audit_logs</span>). Không cho phép sửa âm thầm kỳ đã khóa.
             </p>
           </div>
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#EEF2FA] text-[#142554] text-xs font-mono font-semibold">
+          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#EEF1F9] text-[#232B78] text-xs font-mono font-semibold">
             <Calendar className="w-3.5 h-3.5" />
             Đang khóa đến: {workspace.closedThroughDate ? formatDateVN(workspace.closedThroughDate) : 'Chưa khóa'}
           </span>
@@ -830,9 +830,9 @@ export default function AdminView() {
           {/* Cột trái: Thay đổi mốc khóa sổ (kèm lý do) */}
           <form
             onSubmit={handleApplyClosedDateWithAudit}
-            className="p-4 rounded-xl border border-[#DFE6F7] bg-[#F6F8FC]/60 space-y-3"
+            className="p-4 rounded-xl border border-[#DCE2F2] bg-[#F7F9FC]/60 space-y-3"
           >
-            <h3 className="font-semibold text-[#0F1C3F]">1. Cập nhật mốc ngày khóa sổ kế toán</h3>
+            <h3 className="font-semibold text-[#232B78]">1. Cập nhật mốc ngày khóa sổ kế toán</h3>
             {closedDateError && (
               <p className="p-2.5 rounded bg-[#FEF2F2] text-[#DC2626] border border-[#DC2626]/20">
                 {closedDateError}
@@ -848,7 +848,7 @@ export default function AdminView() {
                 value={closedThroughDate}
                 onChange={(e) => setClosedThroughDate(e.target.value)}
                 placeholder="2026-11-30"
-                className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] bg-white font-mono focus:outline-none focus:border-[#208D79]"
+                className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] bg-white font-mono focus:outline-none focus:border-[#1D95D1]"
               />
             </div>
             <div>
@@ -861,14 +861,14 @@ export default function AdminView() {
                 value={closedDateReason}
                 onChange={(e) => setClosedDateReason(e.target.value)}
                 placeholder="VD: Hoàn tất đối chiếu sao kê ngân hàng và chốt báo cáo tháng 12/2026..."
-                className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] bg-white focus:outline-none focus:border-[#208D79]"
+                className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] bg-white focus:outline-none focus:border-[#1D95D1]"
                 required
               />
             </div>
             <button
               type="submit"
               disabled={savingClosedDate}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[7px] bg-[#142554] hover:bg-[#1C3475] text-white font-medium disabled:opacity-60 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white font-medium disabled:opacity-60 cursor-pointer"
             >
               <Lock className="w-3.5 h-3.5" />
               {savingClosedDate ? 'Đang ghi nhận...' : 'Cập nhật mốc khóa sổ & Ghi Audit Log'}
@@ -876,8 +876,8 @@ export default function AdminView() {
           </form>
 
           {/* Cột phải: Mở khóa tạm thời có thời hạn */}
-          <div className="p-4 rounded-xl border border-[#DFE6F7] bg-[#F6F8FC]/60 space-y-3">
-            <h3 className="font-semibold text-[#0F1C3F]">2. Mở khóa tạm thời có thời hạn (cho Admin)</h3>
+          <div className="p-4 rounded-xl border border-[#DCE2F2] bg-[#F7F9FC]/60 space-y-3">
+            <h3 className="font-semibold text-[#232B78]">2. Mở khóa tạm thời có thời hạn (cho Admin)</h3>
             {activeUnlockWindow ? (
               <div className="p-3.5 rounded-lg bg-[#FEF2F2] border border-[#DC2626]/30 space-y-2">
                 <p className="font-semibold text-[#991B1B] flex items-center gap-1.5">
@@ -914,7 +914,7 @@ export default function AdminView() {
                       type="date"
                       value={unlockFromDate}
                       onChange={(e) => setUnlockFromDate(e.target.value)}
-                      className="w-full px-2.5 py-1.5 border border-[#DFE6F7] rounded-[7px] bg-white font-mono"
+                      className="w-full px-2.5 py-1.5 border border-[#DCE2F2] rounded-[7px] bg-white font-mono"
                       required
                     />
                   </div>
@@ -924,7 +924,7 @@ export default function AdminView() {
                       type="date"
                       value={unlockThroughDate}
                       onChange={(e) => setUnlockThroughDate(e.target.value)}
-                      className="w-full px-2.5 py-1.5 border border-[#DFE6F7] rounded-[7px] bg-white font-mono"
+                      className="w-full px-2.5 py-1.5 border border-[#DCE2F2] rounded-[7px] bg-white font-mono"
                       required
                     />
                   </div>
@@ -933,7 +933,7 @@ export default function AdminView() {
                     <select
                       value={unlockDurationMin}
                       onChange={(e) => setUnlockDurationMin(Number(e.target.value))}
-                      className="w-full px-2.5 py-1.5 border border-[#DFE6F7] rounded-[7px] bg-white"
+                      className="w-full px-2.5 py-1.5 border border-[#DCE2F2] rounded-[7px] bg-white"
                     >
                       <option value={15}>15 phút</option>
                       <option value={30}>30 phút</option>
@@ -950,7 +950,7 @@ export default function AdminView() {
                     value={unlockReason}
                     onChange={(e) => setUnlockReason(e.target.value)}
                     placeholder="VD: Rà soát chứng từ đối chiếu sao kê giấy đợt kiểm toán nội bộ tháng 11..."
-                    className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] bg-white focus:outline-none focus:border-[#DC2626]"
+                    className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] bg-white focus:outline-none focus:border-[#DC2626]"
                     required
                   />
                 </div>
@@ -969,17 +969,17 @@ export default function AdminView() {
 
         {/* Bảng Nhật ký kiểm toán bất biến */}
         <div className="space-y-2">
-          <h3 className="text-xs font-semibold text-[#0F1C3F] flex items-center gap-1.5">
-            <History className="w-3.5 h-3.5 text-[#208D79]" />
+          <h3 className="text-xs font-semibold text-[#232B78] flex items-center gap-1.5">
+            <History className="w-3.5 h-3.5 text-[#1577AA]" />
             Nhật ký kiểm toán khóa sổ &amp; điều chỉnh ({auditLogs.length} bản ghi bất biến)
           </h3>
           {auditLogs.length === 0 ? (
             <p className="text-xs text-[#6B7280] py-3">Chưa có bản ghi kiểm toán nào.</p>
           ) : (
-            <div className="overflow-x-auto border border-[#DFE6F7] rounded-lg">
+            <div className="overflow-x-auto border border-[#DCE2F2] rounded-lg">
               <table className="w-full text-xs">
                 <thead>
-                  <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-[#4B5563]">
+                  <tr className="bg-[#F7F9FC] border-b border-[#DCE2F2] text-[#4B5563]">
                     <th className="px-3.5 py-2 text-left font-medium">Thời gian</th>
                     <th className="px-3 py-2 text-left font-medium">Hành động</th>
                     <th className="px-3 py-2 text-left font-medium">Người thực hiện</th>
@@ -987,14 +987,14 @@ export default function AdminView() {
                     <th className="px-3.5 py-2 text-left font-medium">Thay đổi (Trước → Sau)</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E5ECF8]">
+                <tbody className="divide-y divide-[#E6EBF7]">
                   {auditLogs.slice(0, 30).map((log) => {
                     const meta = AUDIT_ACTION_LABELS[log.action] || {
                       label: log.action,
                       toneClass: 'bg-[#F1F5F9] text-[#374151]',
                     };
                     return (
-                      <tr key={log.id} className="hover:bg-[#F6F8FC]">
+                      <tr key={log.id} className="hover:bg-[#F7F9FC]">
                         <td className="px-3.5 py-2 font-mono text-[11px] text-[#4B5563] whitespace-nowrap">
                           {formatDateTimeVN(log.createdAt)}
                         </td>
@@ -1004,14 +1004,14 @@ export default function AdminView() {
                           </span>
                         </td>
                         <td className="px-3 py-2">
-                          <p className="font-medium text-[#0F1C3F]">{log.actorName}</p>
+                          <p className="font-medium text-[#232B78]">{log.actorName}</p>
                           <p className="text-[11px] font-mono text-[#6B7280]">{log.actorEmail}</p>
                         </td>
                         <td className="px-3 py-2 text-[#111827] max-w-xs">{log.reason}</td>
                         <td className="px-3.5 py-2 text-[11px] text-[#4B5563] max-w-sm">
-                          {log.summary && <p className="text-[#0F1C3F] font-medium">{log.summary}</p>}
+                          {log.summary && <p className="text-[#232B78] font-medium">{log.summary}</p>}
                           {log.beforeSnapshot && <p>Trước: {log.beforeSnapshot}</p>}
-                          {log.afterSnapshot && <p className="text-[#176B5C]">Sau: {log.afterSnapshot}</p>}
+                          {log.afterSnapshot && <p className="text-[#1577AA]">Sau: {log.afterSnapshot}</p>}
                         </td>
                       </tr>
                     );
@@ -1024,12 +1024,12 @@ export default function AdminView() {
       </section>
 
       {/* Phần 1A: 4 chỉ số đồng bộ tách biệt & Trạng thái sẵn sàng đầu mối máy chủ */}
-      <section className="bg-white rounded-xl border border-[#DFE6F7] p-6 space-y-5">
-        <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#E5ECF8]">
+      <section className="bg-white rounded-xl border border-[#DCE2F2] p-6 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#E6EBF7]">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <Server className="w-4 h-4 text-[#142554]" />
-              <h2 className="text-sm font-semibold text-[#0F1C3F]">
+              <Server className="w-4 h-4 text-[#232B78]" />
+              <h2 className="text-sm font-semibold text-[#232B78]">
                 Đầu mối đồng bộ máy chủ, 4 chỉ số vận hành &amp; Phần tích hợp còn thiếu
               </h2>
             </div>
@@ -1048,21 +1048,21 @@ export default function AdminView() {
                 setCheckingCapabilities(false);
               }
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[7px] border border-[#DFE6F7] bg-white hover:bg-[#F6F8FC] text-[#0F1C3F] disabled:opacity-50 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[7px] border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-[#232B78] disabled:opacity-50 cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 text-[#208D79] ${checkingCapabilities ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 text-[#1577AA] ${checkingCapabilities ? 'animate-spin' : ''}`} />
             Kiểm tra lại máy chủ
           </button>
         </div>
 
         {/* 4 chỉ số đồng bộ bắt buộc */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-          <div className="p-3.5 rounded-lg bg-[#F6F8FC] border border-[#DFE6F7] space-y-1">
+          <div className="p-3.5 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] space-y-1">
             <p className="text-[#6B7280] flex items-center gap-1.5">
               <Clock className="w-3.5 h-3.5 text-[#4B5563]" />
               1. Lần thử đồng bộ gần nhất
             </p>
-            <p className="font-mono tabular-nums font-semibold text-[#0F1C3F]">
+            <p className="font-mono tabular-nums font-semibold text-[#232B78]">
               {formatDateTimeVN(syncIndicators.lastAttemptAt)}
             </p>
             <p className="text-[11px] text-[#4B5563]">
@@ -1071,9 +1071,9 @@ export default function AdminView() {
             </p>
           </div>
 
-          <div className="p-3.5 rounded-lg bg-[#F6F8FC] border border-[#DFE6F7] space-y-1">
+          <div className="p-3.5 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] space-y-1">
             <p className="text-[#6B7280]">2. Lần đồng bộ thành công gần nhất</p>
-            <p className="font-mono tabular-nums font-semibold text-[#208D79]">
+            <p className="font-mono tabular-nums font-semibold text-[#1577AA]">
               {formatDateTimeVN(syncIndicators.lastSuccessAt)}
             </p>
             <p className="text-[11px] text-[#4B5563]">
@@ -1083,9 +1083,9 @@ export default function AdminView() {
             </p>
           </div>
 
-          <div className="p-3.5 rounded-lg bg-[#F6F8FC] border border-[#DFE6F7] space-y-1">
+          <div className="p-3.5 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] space-y-1">
             <p className="text-[#6B7280]">3. Phiên bản dữ liệu đang hiển thị</p>
-            <p className="text-base font-bold font-mono tabular-nums text-[#142554]">
+            <p className="text-base font-bold font-mono tabular-nums text-[#232B78]">
               v{syncIndicators.publishedVersion}
             </p>
             <p className="text-[11px] text-[#4B5563]">
@@ -1095,12 +1095,12 @@ export default function AdminView() {
             </p>
           </div>
 
-          <div className="p-3.5 rounded-lg bg-[#F6F8FC] border border-[#DFE6F7] space-y-1">
+          <div className="p-3.5 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] space-y-1">
             <p className="text-[#6B7280]">4. Trạng thái đầy đủ / thiếu / lỗi</p>
             <p
               className={`font-semibold text-sm ${
                 syncIndicators.completenessStatus === 'complete'
-                  ? 'text-[#208D79]'
+                  ? 'text-[#1577AA]'
                   : syncIndicators.completenessStatus === 'incomplete'
                     ? 'text-[#B45309]'
                     : syncIndicators.completenessStatus === 'error'
@@ -1132,9 +1132,9 @@ export default function AdminView() {
             <div
               className={`p-3.5 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-3 ${
                 syncIndicators.pausedDueToAuthError
-                  ? 'bg-[#FEF2F2] border-[#E7493E]/40 text-[#991B1B]'
+                  ? 'bg-[#FEF2F2] border-[#DC2626]/40 text-[#991B1B]'
                   : syncState?.status === 'running'
-                    ? 'bg-[#EEFBF9] border-[#208D79]/35 text-[#0F1C3F]'
+                    ? 'bg-[#EDF7FD] border-[#1D95D1]/35 text-[#232B78]'
                     : 'bg-[#FFFBEB] border-[#D97706]/35 text-[#92400E]'
               }`}
             >
@@ -1189,11 +1189,11 @@ export default function AdminView() {
         {/* Kiến trúc đầu mối máy chủ & Phần tích hợp còn thiếu */}
         <div className="space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-            <div className="p-3 rounded-lg border border-[#DFE6F7] bg-white">
+            <div className="p-3 rounded-lg border border-[#DCE2F2] bg-white">
               <p className="text-[#6B7280]">Đầu mối điều phối máy chủ</p>
               <p
                 className={`mt-1 font-semibold ${
-                  serverSyncCapabilities?.serverOrchestratorReady ? 'text-[#208D79]' : 'text-[#DC2626]'
+                  serverSyncCapabilities?.serverOrchestratorReady ? 'text-[#1577AA]' : 'text-[#DC2626]'
                 }`}
               >
                 {serverSyncCapabilities?.serverOrchestratorReady
@@ -1201,12 +1201,12 @@ export default function AdminView() {
                   : 'Chưa kết nối máy chủ'}
               </p>
             </div>
-            <div className="p-3 rounded-lg border border-[#DFE6F7] bg-white">
+            <div className="p-3 rounded-lg border border-[#DCE2F2] bg-white">
               <p className="text-[#6B7280]">Service Account đọc Sheet</p>
               <p
                 className={`mt-1 font-semibold ${
                   serverSyncCapabilities?.serverServiceAccountConfigured
-                    ? 'text-[#208D79]'
+                    ? 'text-[#1577AA]'
                     : 'text-[#B45309]'
                 }`}
               >
@@ -1215,12 +1215,12 @@ export default function AdminView() {
                   : 'Chưa cấu hình (dùng token phiên qua máy chủ)'}
               </p>
             </div>
-            <div className="p-3 rounded-lg border border-[#DFE6F7] bg-white">
+            <div className="p-3 rounded-lg border border-[#DCE2F2] bg-white">
               <p className="text-[#6B7280]">Bộ lập lịch tự động (Scheduler)</p>
               <p
                 className={`mt-1 font-semibold ${
                   serverSyncCapabilities?.serverSchedulerConfigured
-                    ? 'text-[#208D79]'
+                    ? 'text-[#1577AA]'
                     : 'text-[#B45309]'
                 }`}
               >
@@ -1229,12 +1229,12 @@ export default function AdminView() {
                   : 'Chưa gắn Cloud Scheduler / Cron'}
               </p>
             </div>
-            <div className="p-3 rounded-lg border border-[#DFE6F7] bg-white">
+            <div className="p-3 rounded-lg border border-[#DCE2F2] bg-white">
               <p className="text-[#6B7280]">Ghi Firestore tự động phía máy chủ</p>
               <p
                 className={`mt-1 font-semibold ${
                   serverSyncCapabilities?.firestoreServerWriterConfigured
-                    ? 'text-[#208D79]'
+                    ? 'text-[#1577AA]'
                     : 'text-[#B45309]'
                 }`}
               >
@@ -1262,10 +1262,10 @@ export default function AdminView() {
                     className="p-2.5 rounded bg-white border border-[#F59E0B]/30 flex flex-col sm:flex-row sm:items-start justify-between gap-2"
                   >
                     <div>
-                      <p className="font-semibold text-[#0F1C3F]">{item.label}</p>
+                      <p className="font-semibold text-[#232B78]">{item.label}</p>
                       <p className="text-[#4B5563] mt-0.5 leading-relaxed">{item.detail}</p>
                     </div>
-                    <code className="text-[11px] font-mono text-[#142554] bg-[#F6F8FC] border border-[#DFE6F7] px-2 py-1 rounded shrink-0">
+                    <code className="text-[11px] font-mono text-[#232B78] bg-[#F7F9FC] border border-[#DCE2F2] px-2 py-1 rounded shrink-0">
                       {item.envHint}
                     </code>
                   </li>
@@ -1280,15 +1280,15 @@ export default function AdminView() {
       </section>
 
       {/* Phần 1B: Báo cáo độ đầy đủ dữ liệu & chi tiết 5 tab bắt buộc */}
-      <section className="bg-white rounded-xl border border-[#DFE6F7] p-6 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#E5ECF8]">
+      <section className="bg-white rounded-xl border border-[#DCE2F2] p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#E6EBF7]">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-sm font-semibold text-[#0F1C3F]">
+              <h2 className="text-sm font-semibold text-[#232B78]">
                 Độ đầy đủ dữ liệu nguồn & Chi tiết 5 tab bắt buộc
               </h2>
               {reportAggregate.allRequiredTabsValid && isDatasetComplete ? (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EEFBF9] text-[#208D79] text-[11px] font-semibold">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EDF7FD] text-[#1577AA] text-[11px] font-semibold">
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   Đủ 5/5 tab & Toàn vẹn bản ghi
                 </span>
@@ -1309,40 +1309,40 @@ export default function AdminView() {
               type="button"
               disabled={isLoadingLedgers}
               onClick={() => reloadFullLiveLedgers(false)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[7px] border border-[#DFE6F7] bg-white hover:bg-[#F6F8FC] text-[#0F1C3F] disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[7px] border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-[#232B78] disabled:opacity-50 cursor-pointer"
             >
-              <Database className={`w-3.5 h-3.5 text-[#208D79] ${isLoadingLedgers ? 'animate-pulse' : ''}`} />
+              <Database className={`w-3.5 h-3.5 text-[#1577AA] ${isLoadingLedgers ? 'animate-pulse' : ''}`} />
               {isLoadingLedgers ? 'Đang tải đủ theo trang...' : 'Tải lại đủ dữ liệu Firestore'}
             </button>
           )}
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
-          <div className="p-3 rounded-lg bg-[#F6F8FC] border border-[#DFE6F7]">
+          <div className="p-3 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2]">
             <p className="text-[#6B7280]">Tổng dòng nguồn</p>
-            <p className="mt-1 text-base font-bold font-mono tabular-nums text-[#0F1C3F]">
+            <p className="mt-1 text-base font-bold font-mono tabular-nums text-[#232B78]">
               {reportAggregate.totalSourceRows.toLocaleString('vi-VN')}
             </p>
           </div>
-          <div className="p-3 rounded-lg bg-[#F6F8FC] border border-[#DFE6F7]">
+          <div className="p-3 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2]">
             <p className="text-[#6B7280]">Tổng dòng hợp lệ</p>
-            <p className="mt-1 text-base font-bold font-mono tabular-nums text-[#208D79]">
+            <p className="mt-1 text-base font-bold font-mono tabular-nums text-[#1577AA]">
               {reportAggregate.totalValidRows.toLocaleString('vi-VN')}
             </p>
           </div>
-          <div className="p-3 rounded-lg bg-[#F6F8FC] border border-[#DFE6F7]">
+          <div className="p-3 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2]">
             <p className="text-[#6B7280]">Tổng dòng lỗi / bỏ qua</p>
             <p
               className={`mt-1 text-base font-bold font-mono tabular-nums ${
-                reportAggregate.totalErrorRows > 0 ? 'text-[#DC2626]' : 'text-[#0F1C3F]'
+                reportAggregate.totalErrorRows > 0 ? 'text-[#DC2626]' : 'text-[#232B78]'
               }`}
             >
               {reportAggregate.totalErrorRows.toLocaleString('vi-VN')}
             </p>
           </div>
-          <div className="p-3 rounded-lg bg-[#F6F8FC] border border-[#DFE6F7]">
+          <div className="p-3 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2]">
             <p className="text-[#6B7280]">Nguồn tổng hợp KPI</p>
-            <p className="mt-1 text-sm font-semibold text-[#142554]">
+            <p className="mt-1 text-sm font-semibold text-[#232B78]">
               {reportAggregate.computedBy === 'backend_api'
                 ? `Backend API (v${reportAggregate.syncVersion})`
                 : reportAggregate.computedBy === 'demo'
@@ -1350,9 +1350,9 @@ export default function AdminView() {
                   : `Trình duyệt dự phòng (v${reportAggregate.syncVersion})`}
             </p>
           </div>
-          <div className="p-3 rounded-lg bg-[#F6F8FC] border border-[#DFE6F7] col-span-2 sm:col-span-1">
+          <div className="p-3 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] col-span-2 sm:col-span-1">
             <p className="text-[#6B7280]">Cập nhật gần nhất</p>
-            <p className="mt-1 text-xs font-mono tabular-nums font-semibold text-[#0F1C3F]">
+            <p className="mt-1 text-xs font-mono tabular-nums font-semibold text-[#232B78]">
               {reportAggregate.updatedAt
                 ? new Date(reportAggregate.updatedAt).toLocaleString('vi-VN')
                 : 'Chưa đồng bộ'}
@@ -1360,10 +1360,10 @@ export default function AdminView() {
           </div>
         </div>
 
-        <div className="overflow-x-auto border border-[#DFE6F7] rounded-lg">
+        <div className="overflow-x-auto border border-[#DCE2F2] rounded-lg">
           <table className="w-full text-xs">
             <thead>
-              <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-[#4B5563]">
+              <tr className="bg-[#F7F9FC] border-b border-[#DCE2F2] text-[#4B5563]">
                 <th className="px-3.5 py-2.5 text-left font-medium">Tab bắt buộc</th>
                 <th className="px-3 py-2.5 text-left font-medium">Trạng thái & Cấu trúc</th>
                 <th className="px-3 py-2.5 text-right font-medium">Vùng quét</th>
@@ -1374,7 +1374,7 @@ export default function AdminView() {
                 <th className="px-3.5 py-2.5 text-left font-medium">Chi tiết lỗi / Cột thiếu</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E5ECF8]">
+            <tbody className="divide-y divide-[#E6EBF7]">
               {reportAggregate.tabReports.map((tab) => {
                 const colKey = TAB_TO_COLLECTION[tab.tabKey];
                 const colStatus = collectionCompleteness[colKey];
@@ -1392,12 +1392,12 @@ export default function AdminView() {
                     ? 'text-[#DC2626]'
                     : tab.errorRows > 0
                       ? 'text-[#D97706]'
-                      : 'text-[#208D79]';
+                      : 'text-[#1577AA]';
 
                 return (
-                  <tr key={tab.tabKey} className="hover:bg-[#F6F8FC]">
+                  <tr key={tab.tabKey} className="hover:bg-[#F7F9FC]">
                     <td className="px-3.5 py-2.5 align-top">
-                      <p className="font-semibold text-[#0F1C3F]">{tab.expectedLabel}</p>
+                      <p className="font-semibold text-[#232B78]">{tab.expectedLabel}</p>
                       {tab.matchedTabName && tab.matchedTabName !== tab.expectedLabel && (
                         <p className="text-[11px] text-[#6B7280] font-mono">
                           Khớp: {tab.matchedTabName}
@@ -1421,10 +1421,10 @@ export default function AdminView() {
                         ? `${tab.scannedRows.toLocaleString('vi-VN')} × ${tab.scannedColumns}`
                         : '—'}
                     </td>
-                    <td className="px-3 py-2.5 align-top text-right font-mono tabular-nums text-[#0F1C3F] font-medium">
+                    <td className="px-3 py-2.5 align-top text-right font-mono tabular-nums text-[#232B78] font-medium">
                       {tab.sourceRows.toLocaleString('vi-VN')}
                     </td>
-                    <td className="px-3 py-2.5 align-top text-right font-mono tabular-nums text-[#208D79] font-semibold">
+                    <td className="px-3 py-2.5 align-top text-right font-mono tabular-nums text-[#1577AA] font-semibold">
                       {tab.validRows.toLocaleString('vi-VN')}
                     </td>
                     <td
@@ -1436,7 +1436,7 @@ export default function AdminView() {
                     </td>
                     <td
                       className={`px-3 py-2.5 align-top text-right font-mono tabular-nums ${
-                        colStatus && !colStatus.isComplete ? 'text-[#DC2626] font-semibold' : 'text-[#0F1C3F]'
+                        colStatus && !colStatus.isComplete ? 'text-[#DC2626] font-semibold' : 'text-[#232B78]'
                       }`}
                     >
                       {colStatus
@@ -1463,7 +1463,7 @@ export default function AdminView() {
                           )}
                         </ul>
                       ) : tab.missingColumns.length === 0 ? (
-                        <span className="text-[#208D79]">Chuẩn cấu trúc</span>
+                        <span className="text-[#1577AA]">Chuẩn cấu trúc</span>
                       ) : null}
                     </td>
                   </tr>
@@ -1475,7 +1475,7 @@ export default function AdminView() {
 
         {/* Cảnh báo nổi bật nếu bản đồng bộ mới CHƯA được công bố */}
         {reportAggregate.unpublishedSync && (
-          <div className="p-4 rounded-xl border border-[#E7493E]/50 bg-[#FEF2F2] text-xs space-y-3">
+          <div className="p-4 rounded-xl border border-[#DC2626]/50 bg-[#FEF2F2] text-xs space-y-3">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="flex items-start gap-2">
                 <ShieldAlert className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" />
@@ -1490,7 +1490,7 @@ export default function AdminView() {
                   </p>
                 </div>
               </div>
-              <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-white border border-[#E7493E]/30 text-[#991B1B]">
+              <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-white border border-[#DC2626]/30 text-[#991B1B]">
                 Nguồn {reportAggregate.unpublishedSync.totalSourceRows} · Hợp lệ{' '}
                 {reportAggregate.unpublishedSync.totalValidRows} · Lỗi{' '}
                 {reportAggregate.unpublishedSync.totalErrorRows}
@@ -1501,11 +1501,11 @@ export default function AdminView() {
                 <div
                   key={`unpub-${t.tabKey}`}
                   className={`p-2 rounded-lg border bg-white ${
-                    t.complete ? 'border-[#208D79]/30' : 'border-[#E7493E]/40'
+                    t.complete ? 'border-[#1D95D1]/30' : 'border-[#DC2626]/40'
                   }`}
                 >
-                  <p className="font-semibold text-[#0F1C3F] truncate">{t.expectedLabel}</p>
-                  <p className={`text-[11px] font-medium mt-0.5 ${t.complete ? 'text-[#208D79]' : 'text-[#DC2626]'}`}>
+                  <p className="font-semibold text-[#232B78] truncate">{t.expectedLabel}</p>
+                  <p className={`text-[11px] font-medium mt-0.5 ${t.complete ? 'text-[#1577AA]' : 'text-[#DC2626]'}`}>
                     {!t.exists
                       ? 'Thiếu tab'
                       : !t.headerFound || !t.structureValid
@@ -1538,11 +1538,11 @@ export default function AdminView() {
         });
 
         return (
-          <section className="bg-white rounded-xl border border-[#DFE6F7] p-6 space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#E5ECF8]">
+          <section className="bg-white rounded-xl border border-[#DCE2F2] p-6 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#E6EBF7]">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-sm font-semibold text-[#0F1C3F]">
+                  <h2 className="text-sm font-semibold text-[#232B78]">
                     Danh sách dòng cần xử lý — Tách riêng khỏi dữ liệu hợp lệ ({allValidationIssues.length} mục)
                   </h2>
                   {reportAggregate.unpublishedSync && (
@@ -1560,7 +1560,7 @@ export default function AdminView() {
                   value={issueTabFilter}
                   onChange={(e) => setIssueTabFilter(e.target.value as 'ALL' | RequiredSheetTabKey)}
                   aria-label="Lọc lỗi theo tab Google Sheet"
-                  className="px-2.5 py-1.5 border border-[#DFE6F7] rounded-[7px] bg-white text-[#0F1C3F]"
+                  className="px-2.5 py-1.5 border border-[#DCE2F2] rounded-[7px] bg-white text-[#232B78]"
                 >
                   <option value="ALL">Tất cả 5 tab ({allValidationIssues.length})</option>
                   <option value="contracts">Danh mục hợp đồng</option>
@@ -1575,7 +1575,7 @@ export default function AdminView() {
                     setIssueSeverityFilter(e.target.value as 'ALL' | 'error' | 'warning')
                   }
                   aria-label="Lọc theo mức độ lỗi"
-                  className="px-2.5 py-1.5 border border-[#DFE6F7] rounded-[7px] bg-white text-[#0F1C3F]"
+                  className="px-2.5 py-1.5 border border-[#DCE2F2] rounded-[7px] bg-white text-[#232B78]"
                 >
                   <option value="ALL">Tất cả mức độ</option>
                   <option value="error">Lỗi cách ly ({errorCount})</option>
@@ -1585,14 +1585,14 @@ export default function AdminView() {
             </div>
 
             {filteredIssues.length === 0 ? (
-              <div className="p-4 rounded-lg bg-[#EEFBF9] border border-[#208D79]/25 text-xs text-[#0F1C3F]">
+              <div className="p-4 rounded-lg bg-[#EDF7FD] border border-[#1D95D1]/25 text-xs text-[#232B78]">
                 Không có dòng lỗi hay cảnh báo nào khớp bộ lọc hiện tại. Toàn bộ dữ liệu đầu vào đạt chuẩn kiểm định.
               </div>
             ) : (
-              <div className="overflow-x-auto border border-[#DFE6F7] rounded-lg max-h-[420px] overflow-y-auto">
+              <div className="overflow-x-auto border border-[#DCE2F2] rounded-lg max-h-[420px] overflow-y-auto">
                 <table className="w-full text-xs">
                   <thead className="sticky top-0 z-10">
-                    <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-[#4B5563]">
+                    <tr className="bg-[#F7F9FC] border-b border-[#DCE2F2] text-[#4B5563]">
                       <th className="px-3 py-2 text-left font-medium">Tab nguồn</th>
                       <th className="px-3 py-2 text-right font-medium">Dòng</th>
                       <th className="px-3 py-2 text-left font-medium">ID / Mã</th>
@@ -1602,13 +1602,13 @@ export default function AdminView() {
                       <th className="px-3 py-2 text-left font-medium">Chi tiết cần sửa trên Sheet</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E5ECF8]">
+                  <tbody className="divide-y divide-[#E6EBF7]">
                     {filteredIssues.map((iss, idx) => (
-                      <tr key={`${iss.tabKey}-${iss.rowNumber}-${iss.field}-${idx}`} className="hover:bg-[#F6F8FC]">
-                        <td className="px-3 py-2 font-medium text-[#0F1C3F] whitespace-nowrap">
+                      <tr key={`${iss.tabKey}-${iss.rowNumber}-${iss.field}-${idx}`} className="hover:bg-[#F7F9FC]">
+                        <td className="px-3 py-2 font-medium text-[#232B78] whitespace-nowrap">
                           {iss.tabName}
                         </td>
-                        <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-[#142554]">
+                        <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-[#232B78]">
                           {iss.rowNumber > 0 ? `#${iss.rowNumber}` : '—'}
                         </td>
                         <td className="px-3 py-2 font-mono text-[11px] text-[#374151] whitespace-nowrap">
@@ -1617,7 +1617,7 @@ export default function AdminView() {
                             <span className="block text-[10px] text-[#6B7280]">{iss.recordCode}</span>
                           )}
                         </td>
-                        <td className="px-3 py-2 font-semibold text-[#0F1C3F] whitespace-nowrap">
+                        <td className="px-3 py-2 font-semibold text-[#232B78] whitespace-nowrap">
                           {iss.field}
                         </td>
                         <td className="px-3 py-2 font-mono text-[11px] text-[#6B7280] max-w-[140px] truncate">
@@ -1658,25 +1658,25 @@ export default function AdminView() {
         const statusBadge = (status: SyncBatchRecord['status']) => {
           switch (status) {
             case 'completed':
-              return { label: 'Hoàn tất (Đã công bố)', cls: 'text-[#208D79]' };
+              return { label: 'Hoàn tất (Đã công bố)', cls: 'text-[#1577AA]' };
             case 'partial_error':
               return { label: 'Lỗi một phần / Chưa công bố', cls: 'text-[#B45309]' };
             case 'failed':
               return { label: 'Thất bại giữa lô', cls: 'text-[#DC2626]' };
             case 'in_progress':
-              return { label: 'Đang chạy / Dở dang', cls: 'text-[#142554]' };
+              return { label: 'Đang chạy / Dở dang', cls: 'text-[#232B78]' };
             default:
               return { label: 'Xem trước', cls: 'text-[#6B7280]' };
           }
         };
 
         return (
-          <section className="bg-white rounded-xl border border-[#DFE6F7] p-6 space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#E5ECF8]">
+          <section className="bg-white rounded-xl border border-[#DCE2F2] p-6 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#E6EBF7]">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <History className="w-4 h-4 text-[#142554]" />
-                  <h2 className="text-sm font-semibold text-[#0F1C3F]">
+                  <History className="w-4 h-4 text-[#232B78]" />
+                  <h2 className="text-sm font-semibold text-[#232B78]">
                     Nhật ký các lô đồng bộ ({sortedBatches.length} lô · {failedOrPartialCount} lô lỗi/chưa đủ)
                   </h2>
                 </div>
@@ -1690,7 +1690,7 @@ export default function AdminView() {
                   setBatchStatusFilter(e.target.value as 'ALL' | SyncBatchRecord['status'])
                 }
                 aria-label="Lọc nhật ký lô đồng bộ theo trạng thái"
-                className="px-2.5 py-1.5 text-xs border border-[#DFE6F7] rounded-[7px] bg-white text-[#0F1C3F]"
+                className="px-2.5 py-1.5 text-xs border border-[#DCE2F2] rounded-[7px] bg-white text-[#232B78]"
               >
                 <option value="ALL">Tất cả lô ({sortedBatches.length})</option>
                 <option value="completed">Hoàn tất</option>
@@ -1701,14 +1701,14 @@ export default function AdminView() {
             </div>
 
             {filteredBatches.length === 0 ? (
-              <div className="p-4 rounded-lg bg-[#F6F8FC] border border-[#DFE6F7] text-xs text-[#4B5563]">
+              <div className="p-4 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] text-xs text-[#4B5563]">
                 Chưa có bản ghi lô đồng bộ nào khớp bộ lọc hiện tại.
               </div>
             ) : (
-              <div className="overflow-x-auto border border-[#DFE6F7] rounded-lg max-h-[420px] overflow-y-auto">
+              <div className="overflow-x-auto border border-[#DCE2F2] rounded-lg max-h-[420px] overflow-y-auto">
                 <table className="w-full text-xs">
                   <thead className="sticky top-0 z-10">
-                    <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-[#4B5563]">
+                    <tr className="bg-[#F7F9FC] border-b border-[#DCE2F2] text-[#4B5563]">
                       <th className="px-3 py-2 text-left font-medium">Thời gian</th>
                       <th className="px-3 py-2 text-left font-medium">Trạng thái lô</th>
                       <th className="px-3 py-2 text-left font-medium">Nguồn &amp; Người chạy</th>
@@ -1718,7 +1718,7 @@ export default function AdminView() {
                       <th className="px-3 py-2 text-left font-medium">Tóm tắt &amp; Chi tiết lỗi</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E5ECF8]">
+                  <tbody className="divide-y divide-[#E6EBF7]">
                     {filteredBatches.map((batch) => {
                       const badge = statusBadge(batch.status);
                       const srcRows = batch.sourceRows ?? batch.totalRows;
@@ -1730,8 +1730,8 @@ export default function AdminView() {
                           : '—';
 
                       return (
-                        <tr key={batch.id} className="hover:bg-[#F6F8FC] align-top">
-                          <td className="px-3 py-2.5 font-mono tabular-nums text-[11px] text-[#0F1C3F] whitespace-nowrap">
+                        <tr key={batch.id} className="hover:bg-[#F7F9FC] align-top">
+                          <td className="px-3 py-2.5 font-mono tabular-nums text-[11px] text-[#232B78] whitespace-nowrap">
                             <div>{formatDateTimeVN(batch.startedAt || batch.createdAt)}</div>
                             {batch.finishedAt && batch.finishedAt !== batch.startedAt && (
                               <div className="text-[10px] text-[#6B7280]">
@@ -1746,7 +1746,7 @@ export default function AdminView() {
                             </div>
                           </td>
                           <td className="px-3 py-2.5 whitespace-nowrap">
-                            <div className="font-medium text-[#0F1C3F] flex items-center gap-1.5">
+                            <div className="font-medium text-[#232B78] flex items-center gap-1.5">
                               {batch.source === 'demo_sample' ? (
                                 <>
                                   <span className="text-[10px] font-semibold uppercase tracking-wide text-[#92400E] bg-[#FEF3C7] px-1.5 py-0.5 rounded">
@@ -1764,13 +1764,13 @@ export default function AdminView() {
                               {batch.actorEmail || batch.createdByUid}
                             </div>
                           </td>
-                          <td className="px-3 py-2.5 text-center font-mono tabular-nums text-[#142554] whitespace-nowrap">
+                          <td className="px-3 py-2.5 text-center font-mono tabular-nums text-[#232B78] whitespace-nowrap">
                             {verText}
                           </td>
                           <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
-                            <span className="text-[#0F1C3F]">{srcRows}</span>
+                            <span className="text-[#232B78]">{srcRows}</span>
                             <span className="text-[#9CA3AF]"> / </span>
-                            <span className="text-[#208D79] font-semibold">{valRows}</span>
+                            <span className="text-[#1577AA] font-semibold">{valRows}</span>
                             <span className="text-[#9CA3AF]"> / </span>
                             <span
                               className={
@@ -1792,7 +1792,7 @@ export default function AdminView() {
                           <td className="px-3 py-2.5 text-[#111827] max-w-md leading-relaxed">
                             {batch.summary && <p>{batch.summary}</p>}
                             {batch.errorDetails && (
-                              <p className="mt-1 text-[11px] text-[#991B1B] bg-[#FEF2F2] border border-[#E7493E]/25 rounded px-2 py-1">
+                              <p className="mt-1 text-[11px] text-[#991B1B] bg-[#FEF2F2] border border-[#DC2626]/25 rounded px-2 py-1">
                                 {batch.errorDetails}
                               </p>
                             )}
@@ -1809,10 +1809,10 @@ export default function AdminView() {
       })()}
 
       {/* Phần 2: Phân quyền 3 lớp độc lập & Danh sách Email Google (Lớp 2) */}
-      <section className="bg-white rounded-xl border border-[#DFE6F7] p-6 space-y-5">
+      <section className="bg-white rounded-xl border border-[#DCE2F2] p-6 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold text-[#0F1C3F]">
+            <h2 className="text-sm font-semibold text-[#232B78]">
               Phân quyền truy cập 3 lớp &amp; Danh sách Email hiệu lực ({allowedEmails.length})
             </h2>
             <p className="text-xs text-[#6B7280] mt-0.5">
@@ -1820,15 +1820,15 @@ export default function AdminView() {
             </p>
           </div>
           <span className="text-[11px] font-mono text-[#4B5563]">
-            Admin gốc: <strong className="text-[#0F1C3F]">{BOOTSTRAP_ADMIN_EMAIL}</strong>
+            Admin gốc: <strong className="text-[#232B78]">{BOOTSTRAP_ADMIN_EMAIL}</strong>
           </span>
         </div>
 
         {/* Kiểm tra riêng 3 lớp quyền độc lập */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs">
-          <div className="p-3.5 rounded-lg bg-[#F6F8FC] border border-[#DFE6F7] space-y-1.5">
+          <div className="p-3.5 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-[#0F1C3F]">Lớp 1 · Nền tảng AI Studio</span>
+              <span className="font-semibold text-[#232B78]">Lớp 1 · Nền tảng AI Studio</span>
               <span className="text-[11px] font-semibold text-[#D97706]">Kiểm tra thủ công</span>
             </div>
             <p className="text-[#4B5563] leading-relaxed">
@@ -1836,22 +1836,22 @@ export default function AdminView() {
             </p>
           </div>
 
-          <div className="p-3.5 rounded-lg bg-[#EEFBF9] border border-[#208D79]/30 space-y-1.5">
+          <div className="p-3.5 rounded-lg bg-[#EDF7FD] border border-[#1D95D1]/30 space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-[#0F1C3F]">Lớp 2 · Ứng dụng &amp; Firestore</span>
-              <span className="text-[11px] font-semibold text-[#208D79]">Đồng bộ tức thời</span>
+              <span className="font-semibold text-[#232B78]">Lớp 2 · Ứng dụng &amp; Firestore</span>
+              <span className="text-[11px] font-semibold text-[#1577AA]">Đồng bộ tức thời</span>
             </div>
             <p className="text-[#4B5563] leading-relaxed">
               Quản lý ở bảng bên dưới. Đổi vai trò cập nhật ngay quyền thực tế; khóa/xóa email chặn trực tiếp Firestore Rules, dừng listener và xóa sạch dữ liệu trên phiên đang mở.
             </p>
           </div>
 
-          <div className="p-3.5 rounded-lg bg-[#F6F8FC] border border-[#DFE6F7] space-y-1.5">
+          <div className="p-3.5 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-[#0F1C3F]">Lớp 3 · Google Drive / Sheets</span>
+              <span className="font-semibold text-[#232B78]">Lớp 3 · Google Drive / Sheets</span>
               <span
                 className={`text-[11px] font-semibold ${
-                  sheetsTokenAvailable ? 'text-[#208D79]' : 'text-[#D97706]'
+                  sheetsTokenAvailable ? 'text-[#1577AA]' : 'text-[#D97706]'
                 }`}
               >
                 {sheetsTokenAvailable ? 'Phiên đã kết nối Sheets' : 'Kiểm tra chia sẻ Drive'}
@@ -1863,7 +1863,7 @@ export default function AdminView() {
                 href={workspace.liveSheetUrl || KNA_DEFAULT_DRIVE_FOLDER}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-[#208D79] font-medium underline hover:text-[#142554]"
+                className="text-[#1577AA] font-medium underline hover:text-[#232B78]"
               >
                 Mở kiểm tra quyền Drive
               </a>
@@ -1873,7 +1873,7 @@ export default function AdminView() {
 
         <form onSubmit={handleAddEmail} className="grid grid-cols-1 md:grid-cols-12 gap-3 text-xs items-end">
           {emailError && (
-            <div className="md:col-span-12 p-3 rounded-lg bg-[#FEF2F2] text-[#DC2626] border border-[#E7493E]/30">
+            <div className="md:col-span-12 p-3 rounded-lg bg-[#FEF2F2] text-[#DC2626] border border-[#DC2626]/30">
               {emailError}
             </div>
           )}
@@ -1887,7 +1887,7 @@ export default function AdminView() {
               value={newEmail}
               onChange={(e) => setNewEmail(e.target.value)}
               placeholder="congsukna@gmail.com"
-              className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] focus:outline-none focus:border-[#208D79]"
+              className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] focus:outline-none focus:border-[#1D95D1]"
               required
             />
           </div>
@@ -1901,7 +1901,7 @@ export default function AdminView() {
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
               placeholder="VD: Nguyễn Văn A (Phụ trách Sheet)"
-              className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] focus:outline-none focus:border-[#208D79]"
+              className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] focus:outline-none focus:border-[#1D95D1]"
             />
           </div>
           <div className="md:col-span-2">
@@ -1912,7 +1912,7 @@ export default function AdminView() {
               id="allow-role"
               value={newRole}
               onChange={(e) => setNewRole(e.target.value as 'admin' | 'member')}
-              className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] bg-white focus:outline-none focus:border-[#208D79]"
+              className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] bg-white focus:outline-none focus:border-[#1D95D1]"
             >
               <option value="member">Thành viên</option>
               <option value="admin">Quản trị viên</option>
@@ -1922,7 +1922,7 @@ export default function AdminView() {
             <button
               type="submit"
               disabled={savingEmail}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-[7px] bg-[#208D79] hover:bg-[#27AF95] text-white font-medium disabled:opacity-60 cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-[7px] bg-[#1D95D1] hover:bg-[#1577AA] text-white font-medium disabled:opacity-60 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               Cấp Lớp 2
@@ -1930,10 +1930,10 @@ export default function AdminView() {
           </div>
         </form>
 
-        <div className="overflow-x-auto border border-[#DFE6F7] rounded-lg">
+        <div className="overflow-x-auto border border-[#DCE2F2] rounded-lg">
           <table className="w-full text-xs">
             <thead>
-              <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-[#4B5563]">
+              <tr className="bg-[#F7F9FC] border-b border-[#DCE2F2] text-[#4B5563]">
                 <th className="px-4 py-2.5 text-left font-medium">Email Google</th>
                 <th className="px-4 py-2.5 text-left font-medium">Họ tên</th>
                 <th className="px-4 py-2.5 text-left font-medium">Vai trò hiệu lực (Lớp 2)</th>
@@ -1941,18 +1941,18 @@ export default function AdminView() {
                 <th className="px-4 py-2.5 text-right font-medium">Thao tác</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E5ECF8]">
+            <tbody className="divide-y divide-[#E6EBF7]">
               {allowedEmails.map((entry) => {
                 const isRoot = entry.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL;
                 return (
-                  <tr key={entry.id} className="hover:bg-[#F6F8FC]">
-                    <td className="px-4 py-3 font-mono text-[#0F1C3F] font-medium">
+                  <tr key={entry.id} className="hover:bg-[#F7F9FC]">
+                    <td className="px-4 py-3 font-mono text-[#232B78] font-medium">
                       {entry.email}
                     </td>
                     <td className="px-4 py-3 text-[#111827]">{entry.displayName}</td>
                     <td className="px-4 py-3 text-[#4B5563]">
                       {isRoot ? (
-                        <span className="font-semibold text-[#142554]">
+                        <span className="font-semibold text-[#232B78]">
                           Quản trị viên gốc (Bất biến)
                         </span>
                       ) : (
@@ -1975,7 +1975,7 @@ export default function AdminView() {
                               );
                             }
                           }}
-                          className="px-2.5 py-1 border border-[#DFE6F7] rounded-[6px] bg-white text-[#0F1C3F] text-xs font-medium focus:outline-none focus:border-[#208D79]"
+                          className="px-2.5 py-1 border border-[#DCE2F2] rounded-[6px] bg-white text-[#232B78] text-xs font-medium focus:outline-none focus:border-[#1D95D1]"
                         >
                           <option value="member">Thành viên nhóm</option>
                           <option value="admin">Quản trị viên (Admin)</option>
@@ -1983,7 +1983,7 @@ export default function AdminView() {
                       )}
                     </td>
                     <td className="px-4 py-3">
-                      <span className={entry.active ? 'text-[#208D79] font-semibold' : 'text-[#DC2626] font-semibold'}>
+                      <span className={entry.active ? 'text-[#1577AA] font-semibold' : 'text-[#DC2626] font-semibold'}>
                         {entry.active ? 'Đang hiệu lực' : 'Đã khóa (Chặn Rules)'}
                       </span>
                     </td>
@@ -2038,7 +2038,7 @@ export default function AdminView() {
                                 );
                               }
                             }}
-                            className="font-medium text-[#142554] hover:text-[#208D79] cursor-pointer"
+                            className="font-medium text-[#232B78] hover:text-[#1577AA] cursor-pointer"
                           >
                             {entry.active ? 'Khóa ngay' : 'Mở lại'}
                           </button>
@@ -2062,54 +2062,54 @@ export default function AdminView() {
       </section>
 
       {/* Phần 3: Hướng dẫn cấu trúc cột KNA_ROW_ID bất biến trên Google Sheet */}
-      <section className="bg-white rounded-xl border border-[#DFE6F7] p-6 space-y-4">
+      <section className="bg-white rounded-xl border border-[#DCE2F2] p-6 space-y-4">
         <div>
-          <h2 className="text-sm font-semibold text-[#0F1C3F]">
-            Hướng dẫn cấu trúc mã dòng bất biến <span className="font-mono text-[#208D79]">KNA_ROW_ID</span> trên Google Sheet
+          <h2 className="text-sm font-semibold text-[#232B78]">
+            Hướng dẫn cấu trúc mã dòng bất biến <span className="font-mono text-[#1577AA]">KNA_ROW_ID</span> trên Google Sheet
           </h2>
           <p className="text-xs text-[#6B7280] mt-0.5 leading-relaxed">
-            Mỗi dòng dữ liệu nguồn được định danh bằng cột <strong className="font-mono text-[#0F1C3F]">KNA_ROW_ID</strong>. Khi đồng bộ, ứng dụng sẽ tự động khởi tạo và ghi mã này một lần lên Google Sheet đối với các dòng chưa có mã. Từ đó, nhóm có thể sắp xếp lại thứ tự, chèn thêm dòng mới, sửa ngày, sửa số tiền hoặc diễn giải mà không phát sinh bản ghi trùng.
+            Mỗi dòng dữ liệu nguồn được định danh bằng cột <strong className="font-mono text-[#232B78]">KNA_ROW_ID</strong>. Khi đồng bộ, ứng dụng sẽ tự động khởi tạo và ghi mã này một lần lên Google Sheet đối với các dòng chưa có mã. Từ đó, nhóm có thể sắp xếp lại thứ tự, chèn thêm dòng mới, sửa ngày, sửa số tiền hoặc diễn giải mà không phát sinh bản ghi trùng.
           </p>
         </div>
 
-        <div className="overflow-x-auto border border-[#DFE6F7] rounded-lg">
+        <div className="overflow-x-auto border border-[#DCE2F2] rounded-lg">
           <table className="w-full text-xs">
             <thead>
-              <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-[#4B5563]">
+              <tr className="bg-[#F7F9FC] border-b border-[#DCE2F2] text-[#4B5563]">
                 <th className="px-4 py-2.5 text-left font-medium">Tab Google Sheet</th>
                 <th className="px-4 py-2.5 text-left font-medium">Tiêu đề cột định danh</th>
                 <th className="px-4 py-2.5 text-left font-medium">Định dạng mã tự cấp</th>
                 <th className="px-4 py-2.5 text-left font-medium">Quy tắc an toàn khi sửa/xóa dòng</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E5ECF8] text-[#111827]">
+            <tbody className="divide-y divide-[#E6EBF7] text-[#111827]">
               <tr>
                 <td className="px-4 py-2.5 font-medium">{tabContracts}</td>
-                <td className="px-4 py-2.5 font-mono text-[#208D79]">KNA_ROW_ID</td>
+                <td className="px-4 py-2.5 font-mono text-[#1577AA]">KNA_ROW_ID</td>
                 <td className="px-4 py-2.5 font-mono">KNA-HD-xxxxxxxx</td>
                 <td className="px-4 py-2.5 text-[#4B5563]">Không sửa hoặc xóa mã sau khi đã cấp; xóa dòng sẽ chuyển bản ghi sang trạng thái vô hiệu có lịch sử.</td>
               </tr>
               <tr>
                 <td className="px-4 py-2.5 font-medium">{tabReceipts}</td>
-                <td className="px-4 py-2.5 font-mono text-[#208D79]">KNA_ROW_ID · ID giao dịch / Mã sao kê</td>
+                <td className="px-4 py-2.5 font-mono text-[#1577AA]">KNA_ROW_ID · ID giao dịch / Mã sao kê</td>
                 <td className="px-4 py-2.5 font-mono">KNA-TTN-xxxxxxxx</td>
                 <td className="px-4 py-2.5 text-[#4B5563]">Chỉ dùng để phân bổ N–N vào hợp đồng/đợt thu (không cộng lặp vào tiền thực). Điền cột <strong>ID giao dịch</strong> (mã <span className="font-mono">KNA-GD-...</span>) hoặc <strong>Mã sao kê</strong> khớp tab Giao dịch thu chi.</td>
               </tr>
               <tr>
                 <td className="px-4 py-2.5 font-medium">{tabExpenses}</td>
-                <td className="px-4 py-2.5 font-mono text-[#208D79]">KNA_ROW_ID</td>
+                <td className="px-4 py-2.5 font-mono text-[#1577AA]">KNA_ROW_ID</td>
                 <td className="px-4 py-2.5 font-mono">KNA-CP-xxxxxxxx</td>
                 <td className="px-4 py-2.5 text-[#4B5563]">Giữ nguyên mã khi cập nhật số phát sinh (O) hoặc đã chi (V).</td>
               </tr>
               <tr>
                 <td className="px-4 py-2.5 font-medium">{tabTransactions}</td>
-                <td className="px-4 py-2.5 font-mono text-[#208D79]">KNA_ROW_ID · Mã sao kê</td>
+                <td className="px-4 py-2.5 font-mono text-[#1577AA]">KNA_ROW_ID · Mã sao kê</td>
                 <td className="px-4 py-2.5 font-mono">KNA-GD-xxxxxxxx</td>
                 <td className="px-4 py-2.5 text-[#4B5563]"><strong>Sổ tiền thực duy nhất</strong> (số dư, đối chiếu tháng, thực tế 13 tuần). Giao dịch kỳ khóa sổ không bao giờ bị tự động vô hiệu.</td>
               </tr>
               <tr>
                 <td className="px-4 py-2.5 font-medium">{tabInvestments}</td>
-                <td className="px-4 py-2.5 font-mono text-[#208D79]">KNA_ROW_ID</td>
+                <td className="px-4 py-2.5 font-mono text-[#1577AA]">KNA_ROW_ID</td>
                 <td className="px-4 py-2.5 font-mono">KNA-DT-xxxxxxxx</td>
                 <td className="px-4 py-2.5 text-[#4B5563]">Sổ gốc vị thế (vốn gốc, NAV, lợi suất, ngày) quản lý tập trung tại Google Sheet; trên Web chỉ bổ sung chính sách đáo hạn, thuế/phí % và lịch dòng tiền. Nếu Sheet thay đổi dòng đã bổ sung Web sẽ giữ phần Web, ghi lịch sử và gắn cờ rà soát.</td>
               </tr>
@@ -2122,10 +2122,10 @@ export default function AdminView() {
       </section>
 
       {/* Phần 4: Báo cáo phát hiện bản ghi nghi trùng (dữ liệu cũ & đối soát) */}
-      <section className="bg-white rounded-xl border border-[#DFE6F7] p-6 space-y-4">
+      <section className="bg-white rounded-xl border border-[#DCE2F2] p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <h2 className="text-sm font-semibold text-[#0F1C3F]">
+            <h2 className="text-sm font-semibold text-[#232B78]">
               Báo cáo bản ghi nghi trùng ({suspectedDuplicates.length} nhóm)
             </h2>
             <p className="text-xs text-[#6B7280] mt-0.5">
@@ -2135,7 +2135,7 @@ export default function AdminView() {
         </div>
 
         {suspectedDuplicates.length === 0 ? (
-          <div className="p-4 rounded-lg bg-[#EEFBF9] border border-[#208D79]/25 text-xs text-[#0F1C3F]">
+          <div className="p-4 rounded-lg bg-[#EDF7FD] border border-[#1D95D1]/25 text-xs text-[#232B78]">
             Chưa phát hiện nhóm bản ghi nghi trùng nào trên toàn bộ sổ sách đang hoạt động.
           </div>
         ) : (
@@ -2143,19 +2143,19 @@ export default function AdminView() {
             {suspectedDuplicates.map((group) => (
               <div
                 key={group.id}
-                className="rounded-lg border border-[#DFE6F7] overflow-hidden text-xs"
+                className="rounded-lg border border-[#DCE2F2] overflow-hidden text-xs"
               >
-                <div className="px-4 py-2.5 bg-[#FFFBEB] border-b border-[#DFE6F7] flex flex-wrap items-center justify-between gap-2">
+                <div className="px-4 py-2.5 bg-[#FFFBEB] border-b border-[#DCE2F2] flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className={`font-semibold ${group.severity === 'high' ? 'text-[#DC2626]' : 'text-[#B45309]'}`}>
                       {group.severity === 'high' ? 'Nghi trùng cao' : 'Cần đối chiếu'}
                     </span>
                     <span aria-hidden="true">·</span>
-                    <span className="font-semibold text-[#0F1C3F]">{group.summaryLabel}</span>
+                    <span className="font-semibold text-[#232B78]">{group.summaryLabel}</span>
                   </div>
                   <span className="text-[#4B5563]">{group.reason}</span>
                 </div>
-                <div className="divide-y divide-[#E5ECF8]">
+                <div className="divide-y divide-[#E6EBF7]">
                   {group.entries.map((entry) => (
                     <div
                       key={entry.id}
@@ -2171,7 +2171,7 @@ export default function AdminView() {
                         </p>
                       </div>
                       <div className="text-right font-mono tabular-nums shrink-0">
-                        <p className="font-semibold text-[#0F1C3F]">{formatVND(entry.amount)}</p>
+                        <p className="font-semibold text-[#232B78]">{formatVND(entry.amount)}</p>
                         {entry.date && <p className="text-[11px] text-[#6B7280]">{formatDateVN(entry.date)}</p>}
                       </div>
                     </div>

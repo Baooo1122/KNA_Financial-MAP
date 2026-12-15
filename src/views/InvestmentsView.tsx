@@ -26,6 +26,7 @@ import {
   YAxis,
 } from 'recharts';
 import { DataCompletenessBanner } from '../components/DataCompletenessBanner.tsx';
+import { KnaEntityGlyph } from '../components/KnaBrandAssets.tsx';
 import { TablePagination } from '../components/TablePagination.tsx';
 import { useFinance } from '../context/FinanceContext.tsx';
 import { KNA_DEFAULT_DRIVE_FOLDER } from '../domain/demoData.ts';
@@ -57,9 +58,9 @@ const ASSET_LABELS: Record<InvestmentAssetClass, string> = {
 };
 
 const ASSET_COLORS: Record<InvestmentAssetClass, string> = {
-  term_deposit: '#142554',
-  bond: '#208D79',
-  equity_fund: '#2FD0B2',
+  term_deposit: '#232B78',
+  bond: '#1D95D1',
+  equity_fund: '#DF8B42',
   capital_project: '#5B7DD8',
 };
 
@@ -380,8 +381,8 @@ export default function InvestmentsView() {
     <div className="space-y-6">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
-          <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[#0F1C3F] text-balance">
-            Đầu tư <span className="italic text-[#208D79]">tài chính</span> K Capital
+          <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[#232B78] text-balance">
+            Đầu tư <span className="italic text-[#1577AA]">tài chính</span> K Capital
           </h1>
           <p className="mt-1 text-sm text-[#4B5563]">
             Sổ gốc vị thế đầu tư quản lý tập trung trên Google Sheet; trên Web bổ sung chính sách vận hành, thuế/phí và lịch dòng tiền dự báo 13 tuần.
@@ -399,7 +400,7 @@ export default function InvestmentsView() {
                   ? `Mở thẳng tab "${investmentTabName}" (#gid=${investmentTabLink.gid}) trên Google Sheet`
                   : `Mở Google Sheet để nhập/sửa tab "${investmentTabName}"`
               }
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-[7px] bg-[#208D79] hover:bg-[#27AF95] text-white transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-[7px] bg-[#1D95D1] hover:bg-[#1577AA] text-white transition-colors whitespace-nowrap shrink-0"
             >
               Mở tab {investmentTabName} trên Sheet
               <ExternalLink className="w-3.5 h-3.5" />
@@ -408,7 +409,7 @@ export default function InvestmentsView() {
             <button
               type="button"
               onClick={() => setActiveTab('admin')}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-[7px] bg-[#142554] hover:bg-[#1C3475] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               Kết nối Google Sheet trong Quản trị
             </button>
@@ -417,9 +418,9 @@ export default function InvestmentsView() {
             type="button"
             disabled={isSyncingSheet}
             onClick={() => syncLiveGoogleSheetNow(false)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] border border-[#DFE6F7] bg-white text-[#0F1C3F] hover:bg-[#F6F8FC] transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] border border-[#DCE2F2] bg-white text-[#232B78] hover:bg-[#F7F9FC] transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 text-[#208D79] ${isSyncingSheet ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 text-[#1577AA] ${isSyncingSheet ? 'animate-spin' : ''}`} />
             {isSyncingSheet ? 'Đang đồng bộ...' : 'Đồng bộ Sheet'}
           </button>
         </div>
@@ -433,16 +434,16 @@ export default function InvestmentsView() {
       />
 
       {/* Quy ước thống nhất một nguồn dữ liệu: Sheet giữ sổ gốc · Web giữ phần bổ sung */}
-      <section className="rounded-xl border border-[#DFE6F7] bg-white px-5 py-3.5 text-xs flex flex-wrap items-center justify-between gap-3">
+      <section className="rounded-xl border border-[#DCE2F2] bg-white px-5 py-3.5 text-xs flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1 max-w-3xl">
-          <p className="font-semibold text-[#0F1C3F]">
+          <p className="font-semibold text-[#232B78]">
             Thống nhất nguồn sửa dữ liệu · Sổ gốc Google Sheet &amp; Bổ sung vận hành trên Web
           </p>
           <p className="text-[#4B5563] leading-relaxed">
             Thêm mới hoặc sửa <strong>Vốn gốc, Giá trị NAV, Lợi suất, Lãi thực nhận, Ngày</strong> thực hiện trực tiếp tại tab{' '}
-            <strong className="text-[#0F1C3F]">{investmentTabName}</strong>{' '}
+            <strong className="text-[#232B78]">{investmentTabName}</strong>{' '}
             {investmentTabLink.isExactTab ? (
-              <span className="font-mono text-[#208D79]">(#gid={investmentTabLink.gid})</span>
+              <span className="font-mono text-[#1577AA]">(#gid={investmentTabLink.gid})</span>
             ) : (
               <span className="text-[#6B7280]">(tự động định vị đúng #gid sau lần đồng bộ tiếp theo)</span>
             )}
@@ -483,17 +484,17 @@ export default function InvestmentsView() {
       )}
 
       {/* Nguyên tắc tách bạch NAV Đầu tư và Số dư tiền theo sổ */}
-      <section className="rounded-xl border border-[#142554]/20 bg-[#F6F8FC] px-5 py-3.5 text-xs flex flex-wrap items-center justify-between gap-3">
+      <section className="rounded-xl border border-[#232B78]/20 bg-[#F7F9FC] px-5 py-3.5 text-xs flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-start gap-2.5">
-          <ShieldCheck className="w-4 h-4 text-[#142554] shrink-0 mt-0.5" />
-          <p className="text-[#142554] leading-relaxed">
+          <ShieldCheck className="w-4 h-4 text-[#232B78] shrink-0 mt-0.5" />
+          <p className="text-[#232B78] leading-relaxed">
             <strong>Phân biệt NAV và Số dư tiền theo sổ:</strong> Cổ phiếu &amp; chứng chỉ quỹ không có ngày đáo hạn nên chỉ ghi nhận tại <strong>NAV ({formatVND(stats.totalNav, true)})</strong>, không tự cộng vào số dư tiền theo sổ. Chỉ các sự kiện dòng tiền được lập lịch rõ ràng bên dưới (cổ tức, lãi, rút vốn sau thuế/phí) và chưa ghi nhận thực tế mới được đưa vào <strong>Dự báo 13 tuần</strong>.
           </p>
         </div>
         <button
           type="button"
           onClick={openCreateCfModal}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[7px] bg-[#142554] hover:bg-[#1C3475] text-white font-medium whitespace-nowrap cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white font-medium whitespace-nowrap cursor-pointer"
         >
           <CalendarClock className="w-3.5 h-3.5" />
           Lập lịch dòng tiền ĐT
@@ -502,33 +503,33 @@ export default function InvestmentsView() {
 
       {/* 4 KPI Danh mục */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-white rounded-xl border border-[#DFE6F7] p-5">
+        <div className="bg-white rounded-xl border border-[#DCE2F2] p-5">
           <p className="text-xs font-medium text-[#4B5563]">Tổng vốn gốc giải ngân</p>
-          <p className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-[#0F1C3F]">
+          <p className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-[#232B78]">
             {formatVND(stats.totalPrincipal, true)}
           </p>
           <p className="mt-1 text-xs text-[#6B7280]">{scopedInvestments.length} vị thế đang nắm giữ</p>
         </div>
-        <div className="bg-white rounded-xl border border-[#DFE6F7] p-5">
+        <div className="bg-white rounded-xl border border-[#DCE2F2] p-5">
           <p className="text-xs font-medium text-[#4B5563]">Giá trị ròng (NAV) hiện tại</p>
-          <p className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-[#142554]">
+          <p className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-[#232B78]">
             {formatVND(stats.totalNav, true)}
           </p>
-          <p className="mt-1 text-xs font-mono tabular-nums text-[#208D79]">
+          <p className="mt-1 text-xs font-mono tabular-nums text-[#1577AA]">
             {stats.unrealizedGain >= 0 ? '+' : ''}
             {formatVND(stats.unrealizedGain, true)} chênh lệch giá trị
           </p>
         </div>
-        <div className="bg-white rounded-xl border border-[#DFE6F7] p-5">
+        <div className="bg-white rounded-xl border border-[#DCE2F2] p-5">
           <p className="text-xs font-medium text-[#4B5563]">Thu nhập & Lãi thực nhận</p>
-          <p className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-[#208D79]">
+          <p className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-[#1577AA]">
             {formatVND(stats.totalRealized, true)}
           </p>
           <p className="mt-1 text-xs text-[#6B7280]">Đã ghi nhận về tài khoản quỹ</p>
         </div>
-        <div className="bg-white rounded-xl border border-[#DFE6F7] p-5">
+        <div className="bg-white rounded-xl border border-[#DCE2F2] p-5">
           <p className="text-xs font-medium text-[#4B5563]">Lợi suất kỳ vọng gia quyền</p>
-          <p className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-[#0F1C3F]">
+          <p className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-[#232B78]">
             {stats.weightedYield}%<span className="text-sm font-normal text-[#6B7280]"> /năm</span>
           </p>
           <p className="mt-1 text-xs text-[#6B7280]">Tính theo tỷ trọng NAV danh mục</p>
@@ -536,7 +537,7 @@ export default function InvestmentsView() {
       </div>
 
       {/* Bộ lọc lớp tài sản */}
-      <div className="flex items-center gap-1 p-1 bg-[#EEF2FA] rounded-lg w-fit overflow-x-auto max-w-full">
+      <div className="flex items-center gap-1 p-1 bg-[#EEF1F9] rounded-lg w-fit overflow-x-auto max-w-full">
         {(
           [
             { id: 'ALL', label: 'Tất cả tài sản' },
@@ -551,7 +552,7 @@ export default function InvestmentsView() {
             type="button"
             onClick={() => setClassFilter(tab.id)}
             className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 cursor-pointer ${
-              classFilter === tab.id ? 'bg-white text-[#0F1C3F] shadow-sm' : 'text-[#4B5563] hover:text-[#0F1C3F]'
+              classFilter === tab.id ? 'bg-white text-[#232B78] shadow-sm' : 'text-[#4B5563] hover:text-[#232B78]'
             }`}
           >
             {tab.label}
@@ -561,8 +562,8 @@ export default function InvestmentsView() {
 
       {/* 2 Biểu đồ trực quan */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <section className="lg:col-span-5 bg-white rounded-xl border border-[#DFE6F7] p-5">
-          <h2 className="text-sm font-semibold text-[#0F1C3F]">Cơ cấu phân bổ tài sản</h2>
+        <section className="lg:col-span-5 bg-white rounded-xl border border-[#DCE2F2] p-5">
+          <h2 className="text-sm font-semibold text-[#232B78]">Cơ cấu phân bổ tài sản</h2>
           <p className="text-xs text-[#6B7280] mt-0.5">Tỷ trọng theo giá trị NAV hiện tại</p>
           <div className="h-[220px] w-full mt-3">
             <ResponsiveContainer width="100%" height="100%">
@@ -581,19 +582,19 @@ export default function InvestmentsView() {
                 </Pie>
                 <Tooltip
                   formatter={(v: unknown) => [formatVND(Number(v)), 'Giá trị NAV']}
-                  contentStyle={{ borderRadius: 8, borderColor: '#DFE6F7', fontSize: 12 }}
+                  contentStyle={{ borderRadius: 8, borderColor: '#DCE2F2', fontSize: 12 }}
                 />
               </PieChart>
             </ResponsiveContainer>
           </div>
-          <div className="mt-2 space-y-2 border-t border-[#E5ECF8] pt-3">
+          <div className="mt-2 space-y-2 border-t border-[#E6EBF7] pt-3">
             {allocationData.map((a) => (
               <div key={a.cls} className="flex items-center justify-between text-xs">
                 <span className="flex items-center gap-2 text-[#374151]">
                   <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: a.color }} />
                   {a.name}
                 </span>
-                <span className="font-mono tabular-nums font-medium text-[#0F1C3F]">
+                <span className="font-mono tabular-nums font-medium text-[#232B78]">
                   {formatVND(a.value, true)} ({a.pct}%)
                 </span>
               </div>
@@ -601,13 +602,13 @@ export default function InvestmentsView() {
           </div>
         </section>
 
-        <section className="lg:col-span-7 bg-white rounded-xl border border-[#DFE6F7] p-5">
-          <h2 className="text-sm font-semibold text-[#0F1C3F]">So sánh Vốn gốc vs Giá trị NAV</h2>
+        <section className="lg:col-span-7 bg-white rounded-xl border border-[#DCE2F2] p-5">
+          <h2 className="text-sm font-semibold text-[#232B78]">So sánh Vốn gốc vs Giá trị NAV</h2>
           <p className="text-xs text-[#6B7280] mt-0.5">Hiệu quả tăng trưởng từng mã đầu tư (triệu VND)</p>
           <div className="h-[275px] w-full mt-3">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={positionComparisonData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#E5ECF8" vertical={false} />
+                <CartesianGrid strokeDasharray="3 3" stroke="#E6EBF7" vertical={false} />
                 <XAxis dataKey="code" tick={{ fontSize: 11, fill: '#4B5563' }} axisLine={false} tickLine={false} />
                 <YAxis tick={{ fontSize: 11, fill: '#4B5563' }} axisLine={false} tickLine={false} tickFormatter={(v) => `${v}tr`} />
                 <Tooltip
@@ -615,11 +616,11 @@ export default function InvestmentsView() {
                     `${new Intl.NumberFormat('vi-VN').format(Number(v))} tr ₫`,
                     name === 'vonGoc' ? 'Vốn gốc' : 'Giá trị NAV',
                   ]}
-                  contentStyle={{ borderRadius: 8, borderColor: '#DFE6F7', fontSize: 12 }}
+                  contentStyle={{ borderRadius: 8, borderColor: '#DCE2F2', fontSize: 12 }}
                 />
                 <Legend wrapperStyle={{ fontSize: 12 }} formatter={(v) => (v === 'vonGoc' ? 'Vốn gốc' : 'Giá trị NAV')} />
-                <Bar dataKey="vonGoc" fill="#BECCF0" radius={[4, 4, 0, 0]} maxBarSize={32} />
-                <Bar dataKey="giaTriNav" fill="#208D79" radius={[4, 4, 0, 0]} maxBarSize={32} />
+                <Bar dataKey="vonGoc" fill="#C8D3F5" radius={[4, 4, 0, 0]} maxBarSize={32} />
+                <Bar dataKey="giaTriNav" fill="#1D95D1" radius={[4, 4, 0, 0]} maxBarSize={32} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -627,14 +628,14 @@ export default function InvestmentsView() {
       </div>
 
       {/* Bảng chi tiết Danh mục đầu tư */}
-      <section className="bg-white rounded-xl border border-[#DFE6F7] overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#E5ECF8]">
-          <h2 className="text-sm font-semibold text-[#0F1C3F]">Chi tiết danh mục & Lịch đáo hạn</h2>
+      <section className="bg-white rounded-xl border border-[#DCE2F2] overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#E6EBF7]">
+          <h2 className="text-sm font-semibold text-[#232B78]">Chi tiết danh mục & Lịch đáo hạn</h2>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-xs text-[#4B5563]">
+              <tr className="bg-[#F7F9FC] border-b border-[#DCE2F2] text-xs text-[#4B5563]">
                 <th className="px-4 py-3 text-left font-medium">Mã & Tên khoản đầu tư</th>
                 <th className="px-4 py-3 text-left font-medium">Loại & Đối tác</th>
                 <th className="px-4 py-3 text-right font-medium">Vốn gốc</th>
@@ -644,7 +645,7 @@ export default function InvestmentsView() {
                 <th className="px-4 py-3 text-right font-medium">Nguồn sửa & Bổ sung Web</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E5ECF8]">
+            <tbody className="divide-y divide-[#E6EBF7]">
               {paginatedInvestments.items.map((inv) => {
                 const gain = inv.currentValue - inv.principalAmount;
                 const isSheetManaged = isSheetManagedRecord(inv, 'inv-sh-');
@@ -652,15 +653,24 @@ export default function InvestmentsView() {
                 return (
                   <tr
                     key={inv.id}
-                    className={`hover:bg-[#EEFBF9]/40 transition-colors ${
+                    className={`hover:bg-[#EDF7FD]/40 transition-colors ${
                       inv.syncReviewRequired ? 'bg-[#FFFBEB]/55' : isRemoved ? 'bg-[#F9FAFB] opacity-80' : ''
                     }`}
                   >
                     <td className="px-4 py-3 align-top">
-                      <p className="font-mono text-xs font-semibold text-[#208D79]">
-                        {inv.code} · {entityShortName(inv.entityId)}
-                      </p>
-                      <p className="font-medium text-[#0F1C3F] mt-0.5">{inv.name}</p>
+                      <div className="flex items-start gap-2.5">
+                        <KnaEntityGlyph
+                          entityId={inv.entityId}
+                          entityName={entityShortName(inv.entityId)}
+                          className="h-6 w-12 mt-0.5"
+                        />
+                        <div className="min-w-0">
+                          <p className="font-mono text-xs font-semibold text-[#1577AA]">
+                            {inv.code} · {entityShortName(inv.entityId)}
+                          </p>
+                          <p className="font-medium text-[#232B78] mt-0.5">{inv.name}</p>
+                        </div>
+                      </div>
                       <p className="text-[11px] text-[#6B7280] mt-0.5">
                         {isSheetManaged ? (
                           <span>
@@ -676,7 +686,7 @@ export default function InvestmentsView() {
                       </p>
                       {inv.note && <p className="text-xs text-[#6B7280] mt-0.5">{inv.note}</p>}
                       {inv.appEnrichmentNote && (
-                        <p className="text-[11px] text-[#142554] mt-0.5">
+                        <p className="text-[11px] text-[#232B78] mt-0.5">
                           Ghi chú Web: {inv.appEnrichmentNote}
                         </p>
                       )}
@@ -691,7 +701,7 @@ export default function InvestmentsView() {
                             type="button"
                             disabled={acknowledgingId === inv.id}
                             onClick={() => handleAcknowledgeReview(inv.id)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#142554] hover:bg-[#1C3475] text-white font-medium disabled:opacity-50 cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#232B78] hover:bg-[#2D3791] text-white font-medium disabled:opacity-50 cursor-pointer"
                           >
                             <CheckCircle2 className="w-3 h-3" />
                             {acknowledgingId === inv.id ? 'Đang xác nhận...' : 'Xác nhận đã rà soát'}
@@ -706,23 +716,23 @@ export default function InvestmentsView() {
                     <td className="px-4 py-3 align-top text-right font-mono tabular-nums text-[#4B5563]">
                       {formatVND(inv.principalAmount)}
                     </td>
-                    <td className="px-4 py-3 align-top text-right font-mono tabular-nums font-semibold text-[#0F1C3F]">
+                    <td className="px-4 py-3 align-top text-right font-mono tabular-nums font-semibold text-[#232B78]">
                       <p>{formatVND(inv.currentValue)}</p>
-                      <p className={`text-xs ${gain >= 0 ? 'text-[#208D79]' : 'text-[#DC2626]'}`}>
+                      <p className={`text-xs ${gain >= 0 ? 'text-[#1577AA]' : 'text-[#DC2626]'}`}>
                         {gain >= 0 ? '+' : ''}
                         {formatVND(gain, true)}
                       </p>
                     </td>
                     <td className="px-4 py-3 align-top text-right font-mono tabular-nums text-xs">
-                      <p className="font-semibold text-[#142554]">{inv.expectedYieldPct}%/năm</p>
-                      <p className="text-[#208D79] mt-0.5">Thực nhận: {formatVND(inv.realizedIncome, true)}</p>
+                      <p className="font-semibold text-[#232B78]">{inv.expectedYieldPct}%/năm</p>
+                      <p className="text-[#1577AA] mt-0.5">Thực nhận: {formatVND(inv.realizedIncome, true)}</p>
                     </td>
                     <td className="px-4 py-3 align-top text-xs font-mono tabular-nums text-[#4B5563]">
                       <p>{formatDateVN(inv.startDate)}</p>
-                      <p className="text-[#0F1C3F] mt-0.5">
+                      <p className="text-[#232B78] mt-0.5">
                         → {inv.maturityDate ? formatDateVN(inv.maturityDate) : 'Không có đáo hạn (Mở)'}
                       </p>
-                      <p className="mt-0.5 font-sans text-[11px] text-[#142554]">
+                      <p className="mt-0.5 font-sans text-[11px] text-[#232B78]">
                         {inv.maturityDate
                           ? inv.maturityAction === 'withdraw'
                             ? 'Rút tiền về quỹ'
@@ -748,7 +758,7 @@ export default function InvestmentsView() {
                             href={investmentTabLink.url}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 font-medium text-[#208D79] hover:text-[#176B5C]"
+                            className="inline-flex items-center gap-1 font-medium text-[#1577AA] hover:text-[#1577AA]"
                           >
                             Mở tab nguồn
                             <ExternalLink className="w-3 h-3" />
@@ -757,7 +767,7 @@ export default function InvestmentsView() {
                         <button
                           type="button"
                           onClick={() => openPolicyModal(inv)}
-                          className="inline-flex items-center gap-1 font-medium text-[#142554] hover:text-[#208D79] cursor-pointer"
+                          className="inline-flex items-center gap-1 font-medium text-[#232B78] hover:text-[#1577AA] cursor-pointer"
                         >
                           <SlidersHorizontal className="w-3 h-3" />
                           Chính sách Web
@@ -799,10 +809,10 @@ export default function InvestmentsView() {
       </section>
 
       {/* Lịch dòng tiền đầu tư dự kiến (kết nối vào Dự báo 13 tuần) */}
-      <section className="bg-white rounded-xl border border-[#DFE6F7] overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#E5ECF8] flex flex-wrap items-center justify-between gap-2">
+      <section className="bg-white rounded-xl border border-[#DCE2F2] overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#E6EBF7] flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-semibold text-[#0F1C3F]">
+            <h2 className="text-sm font-semibold text-[#232B78]">
               Lịch dòng tiền đầu tư dự kiến (Cổ tức / Lãi / Rút vốn / Thuế phí / Tái tục)
             </h2>
             <p className="text-xs text-[#6B7280] mt-0.5">
@@ -812,7 +822,7 @@ export default function InvestmentsView() {
           <button
             type="button"
             onClick={openCreateCfModal}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[7px] bg-[#208D79] hover:bg-[#27AF95] text-white text-xs font-medium cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[7px] bg-[#1D95D1] hover:bg-[#1577AA] text-white text-xs font-medium cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             Thêm lịch dòng tiền
@@ -827,7 +837,7 @@ export default function InvestmentsView() {
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
               <thead>
-                <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-[#4B5563]">
+                <tr className="bg-[#F7F9FC] border-b border-[#DCE2F2] text-[#4B5563]">
                   <th className="px-4 py-2.5 text-left font-medium">Ngày & Khoản ĐT</th>
                   <th className="px-3 py-2.5 text-left font-medium">Loại sự kiện</th>
                   <th className="px-3 py-2.5 text-right font-medium">Giá trị gộp</th>
@@ -837,17 +847,17 @@ export default function InvestmentsView() {
                   <th className="px-4 py-2.5 text-right font-medium">Thao tác</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E5ECF8]">
+              <tbody className="divide-y divide-[#E6EBF7]">
                 {scopedCashflows.map((ev) => {
                   const isOut = ev.eventType === 'tax_or_fee';
                   const netAmt = isOut
                     ? -(ev.taxAndFeeAmount > 0 ? ev.taxAndFeeAmount : ev.grossAmount)
                     : Math.max(0, ev.grossAmount - ev.taxAndFeeAmount);
                   return (
-                    <tr key={ev.id} className="hover:bg-[#F6F8FC]">
+                    <tr key={ev.id} className="hover:bg-[#F7F9FC]">
                       <td className="px-4 py-2.5 font-mono">
-                        <p className="font-semibold text-[#0F1C3F]">{formatDateVN(ev.scheduledDate)}</p>
-                        <p className="text-[11px] text-[#208D79]">{ev.investmentCode}</p>
+                        <p className="font-semibold text-[#232B78]">{formatDateVN(ev.scheduledDate)}</p>
+                        <p className="text-[11px] text-[#1577AA]">{ev.investmentCode}</p>
                       </td>
                       <td className="px-3 py-2.5">
                         <p className="font-medium text-[#111827]">{CF_EVENT_LABELS[ev.eventType]}</p>
@@ -864,8 +874,8 @@ export default function InvestmentsView() {
                           ev.handling !== 'withdraw_to_cash' || ev.settledTransactionId
                             ? 'text-[#9CA3AF]'
                             : netAmt >= 0
-                              ? 'text-[#208D79]'
-                              : 'text-[#E7493E]'
+                              ? 'text-[#1577AA]'
+                              : 'text-[#DC2626]'
                         }`}
                       >
                         {ev.handling !== 'withdraw_to_cash' || ev.settledTransactionId
@@ -873,9 +883,9 @@ export default function InvestmentsView() {
                           : `${netAmt >= 0 ? '+' : ''}${formatVND(netAmt, true)}`}
                       </td>
                       <td className="px-3 py-2.5">
-                        <p className="font-medium text-[#142554]">{CF_HANDLING_LABELS[ev.handling]}</p>
+                        <p className="font-medium text-[#232B78]">{CF_HANDLING_LABELS[ev.handling]}</p>
                         {ev.settledTransactionId && (
-                          <p className="text-[11px] font-mono text-[#208D79]">
+                          <p className="text-[11px] font-mono text-[#1577AA]">
                             Đã đối chiếu GD thực: {ev.settledTransactionId}
                           </p>
                         )}
@@ -884,7 +894,7 @@ export default function InvestmentsView() {
                         <button
                           type="button"
                           onClick={() => openEditCfModal(ev)}
-                          className="text-[#208D79] hover:text-[#176B5C] font-medium mr-3 inline-flex items-center gap-1 cursor-pointer"
+                          className="text-[#1577AA] hover:text-[#1577AA] font-medium mr-3 inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Edit3 className="w-3 h-3" />
                           Sửa
@@ -909,15 +919,15 @@ export default function InvestmentsView() {
 
       {/* Dòng tiền khác liên quan đến đầu tư từ Google Sheet */}
       {otherFinanceTx.length > 0 && (
-        <section className="bg-white rounded-xl border border-[#DFE6F7] p-5">
-          <h2 className="text-sm font-semibold text-[#0F1C3F]">
+        <section className="bg-white rounded-xl border border-[#DCE2F2] p-5">
+          <h2 className="text-sm font-semibold text-[#232B78]">
             Nhật ký Dòng tiền khác (Giải ngân & Thu lãi thực tế từ sổ giao dịch)
           </h2>
-          <div className="mt-3 divide-y divide-[#E5ECF8]">
+          <div className="mt-3 divide-y divide-[#E6EBF7]">
             {otherFinanceTx.map((tx) => (
               <div key={tx.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div>
-                  <span className="font-mono text-[#0F1C3F] font-semibold">{formatDateVN(tx.date)}</span>
+                  <span className="font-mono text-[#232B78] font-semibold">{formatDateVN(tx.date)}</span>
                   <span className="mx-2 text-[#9CA3AF]">·</span>
                   <span className="font-mono text-[#6B7280]">{tx.id}</span>
                   <span className="mx-2 text-[#9CA3AF]">·</span>
@@ -925,7 +935,7 @@ export default function InvestmentsView() {
                 </div>
                 <span
                   className={`font-mono tabular-nums font-semibold ${
-                    tx.direction === 'inflow' ? 'text-[#208D79]' : 'text-[#E7493E]'
+                    tx.direction === 'inflow' ? 'text-[#1577AA]' : 'text-[#DC2626]'
                   }`}
                 >
                   {tx.direction === 'inflow' ? '+' : '-'}
@@ -940,18 +950,18 @@ export default function InvestmentsView() {
       {/* Modal chỉ chỉnh sửa CHÍNH SÁCH VẬN HÀNH TRÊN WEB (không tạo nguồn cạnh tranh sổ gốc Sheet) */}
       {editingPolicyInv && (
         <div
-          className="fixed inset-0 z-50 bg-[#0F1C3F]/55 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-[#232B78]/55 flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           onClick={() => setEditingPolicyInv(null)}
         >
           <div
-            className="w-full max-w-lg bg-white rounded-xl border border-[#DFE6F7] overflow-hidden"
+            className="w-full max-w-lg bg-white rounded-xl border border-[#DCE2F2] overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-6 py-4 border-b border-[#DFE6F7] flex items-center justify-between">
+            <div className="px-6 py-4 border-b border-[#DCE2F2] flex items-center justify-between">
               <div>
-                <h2 className="font-editorial text-lg font-semibold text-[#0F1C3F]">
+                <h2 className="font-editorial text-lg font-semibold text-[#232B78]">
                   Chính sách vận hành Web · {editingPolicyInv.code}
                 </h2>
                 <p className="text-xs text-[#6B7280] mt-0.5">
@@ -961,22 +971,22 @@ export default function InvestmentsView() {
               <button
                 type="button"
                 onClick={() => setEditingPolicyInv(null)}
-                className="p-1.5 rounded-lg text-[#4B5563] hover:bg-[#F6F8FC] cursor-pointer"
+                className="p-1.5 rounded-lg text-[#4B5563] hover:bg-[#F7F9FC] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <form onSubmit={handleSavePolicy} className="p-6 space-y-4 text-xs">
               {policyError && (
-                <div className="p-3 rounded-lg bg-[#FEF2F2] text-[#DC2626] border border-[#E7493E]/30">
+                <div className="p-3 rounded-lg bg-[#FEF2F2] text-[#DC2626] border border-[#DC2626]/30">
                   {policyError}
                 </div>
               )}
 
               {/* Tóm tắt số liệu Sổ gốc (Chỉ đọc — sửa trên Google Sheet) */}
-              <div className="p-3.5 rounded-lg bg-[#F6F8FC] border border-[#DFE6F7] space-y-1.5">
+              <div className="p-3.5 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-[#0F1C3F]">
+                  <span className="font-semibold text-[#232B78]">
                     Sổ gốc từ Google Sheet (chỉ đọc trên Web)
                   </span>
                   {investmentTabLink.url && (
@@ -984,7 +994,7 @@ export default function InvestmentsView() {
                       href={investmentTabLink.url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-[#208D79] hover:text-[#176B5C] font-medium"
+                      className="inline-flex items-center gap-1 text-[#1577AA] hover:text-[#1577AA] font-medium"
                     >
                       Sửa số liệu gốc trên Sheet
                       <ExternalLink className="w-3 h-3" />
@@ -1007,7 +1017,7 @@ export default function InvestmentsView() {
                   value={policyMaturityAction}
                   disabled={!editingPolicyInv.maturityDate}
                   onChange={(e) => setPolicyMaturityAction(e.target.value as InvestmentMaturityAction)}
-                  className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] bg-white disabled:bg-[#F3F4F6] disabled:text-[#6B7280] focus:outline-none focus:border-[#208D79]"
+                  className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] bg-white disabled:bg-[#F3F4F6] disabled:text-[#6B7280] focus:outline-none focus:border-[#1D95D1]"
                 >
                   {(Object.entries(MATURITY_ACTION_LABELS) as Array<[InvestmentMaturityAction, string]>).map(
                     ([k, v]) => (
@@ -1033,7 +1043,7 @@ export default function InvestmentsView() {
                   value={policyTaxFeePct}
                   onChange={(e) => setPolicyTaxFeePct(e.target.value)}
                   placeholder="5"
-                  className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] font-mono focus:outline-none focus:border-[#208D79]"
+                  className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] font-mono focus:outline-none focus:border-[#1D95D1]"
                 />
               </div>
 
@@ -1047,7 +1057,7 @@ export default function InvestmentsView() {
                   value={policyNote}
                   onChange={(e) => setPolicyNote(e.target.value)}
                   placeholder="VD: Giữ dài hạn đến hết Q2/2027, chỉ rút cổ tức tiền mặt..."
-                  className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] focus:outline-none focus:border-[#208D79]"
+                  className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] focus:outline-none focus:border-[#1D95D1]"
                 />
               </div>
 
@@ -1055,14 +1065,14 @@ export default function InvestmentsView() {
                 <button
                   type="button"
                   onClick={() => setEditingPolicyInv(null)}
-                  className="px-4 py-2 rounded-[7px] border border-[#DFE6F7] text-[#4B5563] hover:bg-[#F6F8FC] cursor-pointer"
+                  className="px-4 py-2 rounded-[7px] border border-[#DCE2F2] text-[#4B5563] hover:bg-[#F7F9FC] cursor-pointer"
                 >
                   Hủy
                 </button>
                 <button
                   type="submit"
                   disabled={savingPolicy}
-                  className="px-4 py-2 rounded-[7px] bg-[#142554] hover:bg-[#1C3475] text-white font-medium disabled:opacity-60 cursor-pointer"
+                  className="px-4 py-2 rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white font-medium disabled:opacity-60 cursor-pointer"
                 >
                   {savingPolicy ? 'Đang lưu...' : 'Lưu chính sách Web & Ghi lịch sử'}
                 </button>
@@ -1075,30 +1085,30 @@ export default function InvestmentsView() {
       {/* Modal gỡ bản ghi nội bộ cũ (Admin, bắt buộc nhập lý do + audit log) */}
       {retiringInv && (
         <div
-          className="fixed inset-0 z-50 bg-[#0F1C3F]/55 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-[#232B78]/55 flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           onClick={() => setRetiringInv(null)}
         >
           <div
-            className="w-full max-w-md bg-white rounded-xl border border-[#DFE6F7] overflow-hidden"
+            className="w-full max-w-md bg-white rounded-xl border border-[#DCE2F2] overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-6 py-4 border-b border-[#DFE6F7] flex items-center justify-between">
-              <h2 className="font-editorial text-lg font-semibold text-[#0F1C3F]">
+            <div className="px-6 py-4 border-b border-[#DCE2F2] flex items-center justify-between">
+              <h2 className="font-editorial text-lg font-semibold text-[#232B78]">
                 Gỡ bản ghi nội bộ cũ · {retiringInv.code}
               </h2>
               <button
                 type="button"
                 onClick={() => setRetiringInv(null)}
-                className="p-1.5 rounded-lg text-[#4B5563] hover:bg-[#F6F8FC] cursor-pointer"
+                className="p-1.5 rounded-lg text-[#4B5563] hover:bg-[#F7F9FC] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <form onSubmit={handleRetireLegacy} className="p-6 space-y-4 text-xs">
               {retireError && (
-                <div className="p-3 rounded-lg bg-[#FEF2F2] text-[#DC2626] border border-[#E7493E]/30">
+                <div className="p-3 rounded-lg bg-[#FEF2F2] text-[#DC2626] border border-[#DC2626]/30">
                   {retireError}
                 </div>
               )}
@@ -1115,14 +1125,14 @@ export default function InvestmentsView() {
                   value={retireReason}
                   onChange={(e) => setRetireReason(e.target.value)}
                   placeholder="VD: Đã nhập đầy đủ vị thế KCAP-01 lên tab Đầu tư tài chính trên Google Sheet và đồng bộ thành công."
-                  className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] focus:outline-none focus:border-[#DC2626]"
+                  className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] focus:outline-none focus:border-[#DC2626]"
                 />
               </div>
               <div className="pt-2 flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setRetiringInv(null)}
-                  className="px-4 py-2 rounded-[7px] border border-[#DFE6F7] text-[#4B5563] hover:bg-[#F6F8FC] cursor-pointer"
+                  className="px-4 py-2 rounded-[7px] border border-[#DCE2F2] text-[#4B5563] hover:bg-[#F7F9FC] cursor-pointer"
                 >
                   Hủy
                 </button>
@@ -1142,30 +1152,30 @@ export default function InvestmentsView() {
       {/* Modal lập lịch dòng tiền đầu tư dự kiến */}
       {showCfModal && (
         <div
-          className="fixed inset-0 z-50 bg-[#0F1C3F]/55 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-[#232B78]/55 flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           onClick={() => setShowCfModal(false)}
         >
           <div
-            className="w-full max-w-lg bg-white rounded-xl border border-[#DFE6F7] overflow-hidden"
+            className="w-full max-w-lg bg-white rounded-xl border border-[#DCE2F2] overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-6 py-4 border-b border-[#DFE6F7] flex items-center justify-between">
-              <h2 className="font-editorial text-lg font-semibold text-[#0F1C3F]">
+            <div className="px-6 py-4 border-b border-[#DCE2F2] flex items-center justify-between">
+              <h2 className="font-editorial text-lg font-semibold text-[#232B78]">
                 {editingCfId ? 'Cập nhật lịch dòng tiền đầu tư' : 'Thêm lịch dòng tiền đầu tư dự kiến'}
               </h2>
               <button
                 type="button"
                 onClick={() => setShowCfModal(false)}
-                className="p-1.5 rounded-lg text-[#4B5563] hover:bg-[#F6F8FC] cursor-pointer"
+                className="p-1.5 rounded-lg text-[#4B5563] hover:bg-[#F7F9FC] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <form onSubmit={handleSaveCf} className="p-6 space-y-4 text-xs">
               {cfError && (
-                <div className="p-3 rounded-lg bg-[#FEF2F2] text-[#DC2626] border border-[#E7493E]/30">
+                <div className="p-3 rounded-lg bg-[#FEF2F2] text-[#DC2626] border border-[#DC2626]/30">
                   {cfError}
                 </div>
               )}
@@ -1174,7 +1184,7 @@ export default function InvestmentsView() {
                 <select
                   value={cfInvestmentId}
                   onChange={(e) => setCfInvestmentId(e.target.value)}
-                  className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] bg-white focus:outline-none focus:border-[#208D79]"
+                  className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] bg-white focus:outline-none focus:border-[#1D95D1]"
                   required
                 >
                   {investments
@@ -1192,7 +1202,7 @@ export default function InvestmentsView() {
                   <select
                     value={cfEventType}
                     onChange={(e) => setCfEventType(e.target.value as InvestmentCashflowEventType)}
-                    className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] bg-white focus:outline-none focus:border-[#208D79]"
+                    className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] bg-white focus:outline-none focus:border-[#1D95D1]"
                   >
                     {(Object.entries(CF_EVENT_LABELS) as Array<[InvestmentCashflowEventType, string]>).map(
                       ([k, v]) => (
@@ -1209,7 +1219,7 @@ export default function InvestmentsView() {
                     type="date"
                     value={cfScheduledDate}
                     onChange={(e) => setCfScheduledDate(e.target.value)}
-                    className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] font-mono focus:outline-none focus:border-[#208D79]"
+                    className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] font-mono focus:outline-none focus:border-[#1D95D1]"
                     required
                   />
                 </div>
@@ -1222,7 +1232,7 @@ export default function InvestmentsView() {
                     value={cfGrossText}
                     onChange={(e) => setCfGrossText(e.target.value)}
                     placeholder="28,000,000"
-                    className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] font-mono focus:outline-none focus:border-[#208D79]"
+                    className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] font-mono focus:outline-none focus:border-[#1D95D1]"
                     required
                   />
                 </div>
@@ -1233,7 +1243,7 @@ export default function InvestmentsView() {
                     value={cfTaxFeeText}
                     onChange={(e) => setCfTaxFeeText(e.target.value)}
                     placeholder="1,400,000"
-                    className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] font-mono focus:outline-none focus:border-[#208D79]"
+                    className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] font-mono focus:outline-none focus:border-[#1D95D1]"
                   />
                 </div>
               </div>
@@ -1242,7 +1252,7 @@ export default function InvestmentsView() {
                 <select
                   value={cfHandling}
                   onChange={(e) => setCfHandling(e.target.value as InvestmentCashflowHandling)}
-                  className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] bg-white focus:outline-none focus:border-[#208D79]"
+                  className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] bg-white focus:outline-none focus:border-[#1D95D1]"
                 >
                   {(Object.entries(CF_HANDLING_LABELS) as Array<[InvestmentCashflowHandling, string]>).map(
                     ([k, v]) => (
@@ -1260,7 +1270,7 @@ export default function InvestmentsView() {
                 <select
                   value={cfSettledTxId}
                   onChange={(e) => setCfSettledTxId(e.target.value)}
-                  className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] bg-white focus:outline-none focus:border-[#208D79]"
+                  className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] bg-white focus:outline-none focus:border-[#1D95D1]"
                 >
                   <option value="">Chưa nhận thực tế (đưa vào dự báo nếu chọn Nhận tiền mặt)</option>
                   {otherFinanceTx.map((tx) => (
@@ -1278,21 +1288,21 @@ export default function InvestmentsView() {
                   maxLength={400}
                   onChange={(e) => setCfNote(e.target.value)}
                   placeholder="VD: Cổ tức tiền mặt quý 1/2027 sau thuế 5%"
-                  className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] focus:outline-none focus:border-[#208D79]"
+                  className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] focus:outline-none focus:border-[#1D95D1]"
                 />
               </div>
               <div className="pt-2 flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setShowCfModal(false)}
-                  className="px-4 py-2 rounded-[7px] border border-[#DFE6F7] text-[#4B5563] hover:bg-[#F6F8FC] cursor-pointer"
+                  className="px-4 py-2 rounded-[7px] border border-[#DCE2F2] text-[#4B5563] hover:bg-[#F7F9FC] cursor-pointer"
                 >
                   Hủy
                 </button>
                 <button
                   type="submit"
                   disabled={savingCf}
-                  className="px-4 py-2 rounded-[7px] bg-[#142554] hover:bg-[#1C3475] text-white font-medium disabled:opacity-60 cursor-pointer"
+                  className="px-4 py-2 rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white font-medium disabled:opacity-60 cursor-pointer"
                 >
                   {savingCf ? 'Đang lưu...' : 'Lưu lịch dòng tiền'}
                 </button>

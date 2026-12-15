@@ -35,6 +35,7 @@ import {
   type DashboardActionItem,
   type DashboardDrilldownKind,
 } from '../components/DashboardKpiDrilldownDrawer.tsx';
+import { KnaEntityGlyph } from '../components/KnaBrandAssets.tsx';
 import {
   DashboardSkeleton,
   EmptyStateCard,
@@ -137,10 +138,10 @@ const ASSET_CLASS_LABELS: Record<InvestmentAssetClass, string> = {
 };
 
 const ASSET_CLASS_COLORS: Record<InvestmentAssetClass, string> = {
-  term_deposit: '#142554',
-  bond: '#208D79',
-  equity_fund: '#2FD0B2',
-  capital_project: '#5B7DD8',
+  term_deposit: '#232B78',
+  bond: '#1D95D1',
+  equity_fund: '#DF8B42',
+  capital_project: '#5661B3',
 };
 
 export default function DashboardView() {
@@ -598,9 +599,9 @@ export default function DashboardView() {
       allocationAnalysis,
     ).filter((r) => entityFilter === 'ALL' || r.entityId === entityFilter);
     const counts = {
-      early_or_ontime: { label: 'Đúng / sớm hạn', count: 0, amount: 0, fill: '#208D79' },
+      early_or_ontime: { label: 'Đúng / sớm hạn', count: 0, amount: 0, fill: '#1D95D1' },
       late_1_7: { label: 'Trễ 1–7 ngày', count: 0, amount: 0, fill: '#D97706' },
-      late_over_7: { label: 'Trễ > 7 ngày', count: 0, amount: 0, fill: '#E7493E' },
+      late_over_7: { label: 'Trễ > 7 ngày', count: 0, amount: 0, fill: '#DC2626' },
     };
     let delaySum = 0;
     let delayCount = 0;
@@ -756,15 +757,15 @@ export default function DashboardView() {
               <button
                 type="button"
                 onClick={() => setDrilldownKind('book_balance')}
-                className="group p-4 rounded-lg bg-[#F6F8FC] border border-[#DFE6F7] hover:border-[#208D79] text-left transition-colors cursor-pointer"
+                className="group p-4 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] hover:border-[#1D95D1] text-left transition-colors cursor-pointer"
               >
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-xs font-medium text-[#4B5563]">
                     1. Số dư tiền theo sổ ({formatDateVN(cutoffDateISO)})
                   </p>
-                  <ArrowUpRight className="w-3.5 h-3.5 text-[#9CA3AF] group-hover:text-[#208D79] shrink-0" />
+                  <ArrowUpRight className="w-3.5 h-3.5 text-[#9CA3AF] group-hover:text-[#1577AA] shrink-0" />
                 </div>
-                <p className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-[#0F1C3F]">
+                <p className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-[#232B78]">
                   {formatVND(kpiSummary.bookBalance, true)}
                 </p>
                 <p className="mt-1 text-[11px] text-[#6B7280] font-mono tabular-nums">
@@ -779,18 +780,18 @@ export default function DashboardView() {
                 className={`group p-4 rounded-lg border text-left transition-colors cursor-pointer ${
                   lowestPoint && lowestPoint.amount < 0
                     ? 'bg-[#FEF2F2] border-[#DC2626]/35 hover:border-[#DC2626]'
-                    : 'bg-[#F6F8FC] border-[#DFE6F7] hover:border-[#208D79]'
+                    : 'bg-[#F7F9FC] border-[#DCE2F2] hover:border-[#1D95D1]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-xs font-medium text-[#4B5563]">
                     2. Số dư thấp nhất (13 tuần tới)
                   </p>
-                  <ArrowUpRight className="w-3.5 h-3.5 text-[#9CA3AF] group-hover:text-[#208D79] shrink-0" />
+                  <ArrowUpRight className="w-3.5 h-3.5 text-[#9CA3AF] group-hover:text-[#1577AA] shrink-0" />
                 </div>
                 <p
                   className={`mt-1.5 text-2xl font-semibold font-mono tabular-nums ${
-                    lowestPoint && lowestPoint.amount < 0 ? 'text-[#DC2626]' : 'text-[#142554]'
+                    lowestPoint && lowestPoint.amount < 0 ? 'text-[#DC2626]' : 'text-[#232B78]'
                   }`}
                 >
                   {lowestPoint ? formatVND(lowestPoint.amount, true) : '—'}
@@ -806,17 +807,17 @@ export default function DashboardView() {
               <button
                 type="button"
                 onClick={() => setDrilldownKind('due_inflow_outflow')}
-                className="group p-4 rounded-lg bg-[#F6F8FC] border border-[#DFE6F7] hover:border-[#208D79] text-left transition-colors cursor-pointer"
+                className="group p-4 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] hover:border-[#1D95D1] text-left transition-colors cursor-pointer"
               >
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-xs font-medium text-[#4B5563]">3. Thu / Chi đến hạn</p>
-                  <ArrowUpRight className="w-3.5 h-3.5 text-[#9CA3AF] group-hover:text-[#208D79] shrink-0" />
+                  <ArrowUpRight className="w-3.5 h-3.5 text-[#9CA3AF] group-hover:text-[#1577AA] shrink-0" />
                 </div>
                 <div className="mt-1.5 space-y-0.5 font-mono tabular-nums">
-                  <p className="text-base font-semibold text-[#208D79]">
+                  <p className="text-base font-semibold text-[#1577AA]">
                     Thu: {formatVND(kpiSummary.totalReceivable, true)}
                   </p>
-                  <p className="text-base font-semibold text-[#E7493E]">
+                  <p className="text-base font-semibold text-[#DC2626]">
                     Chi: {formatVND(kpiSummary.totalRemainingExpense, true)}
                   </p>
                 </div>
@@ -832,20 +833,20 @@ export default function DashboardView() {
                 className={`group p-4 rounded-lg border text-left transition-colors cursor-pointer ${
                   kpiSummary.urgentActionCount > 0
                     ? 'bg-[#FFFBEB] border-[#D97706]/35 hover:border-[#D97706]'
-                    : 'bg-[#F6F8FC] border-[#DFE6F7] hover:border-[#208D79]'
+                    : 'bg-[#F7F9FC] border-[#DCE2F2] hover:border-[#1D95D1]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-xs font-medium text-[#4B5563]">4. Khoản cần xử lý</p>
-                  <ArrowUpRight className="w-3.5 h-3.5 text-[#9CA3AF] group-hover:text-[#208D79] shrink-0" />
+                  <ArrowUpRight className="w-3.5 h-3.5 text-[#9CA3AF] group-hover:text-[#1577AA] shrink-0" />
                 </div>
                 <p
                   className={`mt-1.5 text-2xl font-semibold font-mono tabular-nums ${
                     kpiSummary.urgentActionCount > 0
                       ? 'text-[#B45309]'
                       : actionItems.length > 0
-                        ? 'text-[#0F1C3F]'
-                        : 'text-[#208D79]'
+                        ? 'text-[#232B78]'
+                        : 'text-[#1577AA]'
                   }`}
                 >
                   {actionItems.length} mục
@@ -862,17 +863,17 @@ export default function DashboardView() {
             <button
               type="button"
               onClick={() => setDrilldownKind('investments')}
-              className="w-full px-4 py-2.5 rounded-lg border border-[#E5ECF8] bg-white hover:bg-[#F8FAFE] flex flex-wrap items-center justify-between gap-2 text-xs text-left transition-colors cursor-pointer"
+              className="w-full px-4 py-2.5 rounded-lg border border-[#E6EBF7] bg-white hover:bg-[#F8FAFE] flex flex-wrap items-center justify-between gap-2 text-xs text-left transition-colors cursor-pointer"
             >
               <span className="text-[#4B5563]">
-                <strong className="text-[#142554]">5. Danh mục Đầu tư tài chính (NAV tách riêng tiền theo sổ):</strong>{' '}
-                <span className="font-mono tabular-nums font-semibold text-[#142554]">
+                <strong className="text-[#232B78]">5. Danh mục Đầu tư tài chính (NAV tách riêng tiền theo sổ):</strong>{' '}
+                <span className="font-mono tabular-nums font-semibold text-[#232B78]">
                   {formatVND(kpiSummary.totalInvestmentNav, true)}
                 </span>
                 <span className="text-[#9CA3AF] mx-1.5">·</span>
                 <span
                   className={`font-mono tabular-nums ${
-                    kpiSummary.investmentGain >= 0 ? 'text-[#208D79]' : 'text-[#DC2626]'
+                    kpiSummary.investmentGain >= 0 ? 'text-[#1577AA]' : 'text-[#DC2626]'
                   }`}
                 >
                   {kpiSummary.investmentGain >= 0 ? '+' : ''}
@@ -880,7 +881,7 @@ export default function DashboardView() {
                   %/năm)
                 </span>
               </span>
-              <span className="font-medium text-[#208D79] inline-flex items-center gap-1 whitespace-nowrap">
+              <span className="font-medium text-[#1577AA] inline-flex items-center gap-1 whitespace-nowrap">
                 Xem cấu thành
                 <ArrowUpRight className="w-3.5 h-3.5" />
               </span>
@@ -907,7 +908,7 @@ export default function DashboardView() {
               </div>
             ) : (
               <>
-                <div className="divide-y divide-[#E5ECF8]">
+                <div className="divide-y divide-[#E6EBF7]">
                   {actionItems.slice(0, 6).map((item) => (
                     <button
                       key={item.id}
@@ -923,11 +924,11 @@ export default function DashboardView() {
                             item.targetTab === 'contracts' || item.targetTab === 'expenses',
                         })
                       }
-                      className="w-full py-2.5 px-2 -mx-2 rounded-lg flex items-center justify-between gap-3 text-left hover:bg-[#EEFBF9]/60 transition-colors cursor-pointer"
+                      className="w-full py-2.5 px-2 -mx-2 rounded-lg flex items-center justify-between gap-3 text-left hover:bg-[#EDF7FD]/60 transition-colors cursor-pointer"
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 text-xs text-[#4B5563]">
-                          <span className="font-mono font-semibold text-[#0F1C3F]">{item.code}</span>
+                          <span className="font-mono font-semibold text-[#232B78]">{item.code}</span>
                           <span aria-hidden="true">·</span>
                           <span
                             className={
@@ -945,22 +946,22 @@ export default function DashboardView() {
                         <p className="text-xs text-[#6B7280] truncate">{item.detail}</p>
                       </div>
                       <div className="shrink-0 text-right flex items-center gap-2">
-                        <span className="font-mono tabular-nums text-sm font-semibold text-[#0F1C3F]">
+                        <span className="font-mono tabular-nums text-sm font-semibold text-[#232B78]">
                           {formatVND(item.amount, true)}
                         </span>
-                        <ArrowUpRight className="w-4 h-4 text-[#208D79]" />
+                        <ArrowUpRight className="w-4 h-4 text-[#1577AA]" />
                       </div>
                     </button>
                   ))}
                 </div>
-                <div className="pt-2 border-t border-[#DFE6F7] flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="pt-2 border-t border-[#DCE2F2] flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="text-[#6B7280]">
                     Đang hiển thị {Math.min(6, actionItems.length)}/{actionItems.length} mục cần xử lý
                   </span>
                   <button
                     type="button"
                     onClick={() => setDrilldownKind('action_required')}
-                    className="font-medium text-[#208D79] hover:text-[#176B5C] inline-flex items-center gap-1 cursor-pointer"
+                    className="font-medium text-[#1577AA] hover:text-[#1577AA] inline-flex items-center gap-1 cursor-pointer"
                   >
                     Xem toàn bộ danh sách &amp; nguồn
                     <ArrowUpRight className="w-3.5 h-3.5" />
@@ -996,7 +997,7 @@ export default function DashboardView() {
                     </Pie>
                     <Tooltip
                       formatter={(value: unknown) => [formatVND(Number(value), true), 'Giá trị NAV']}
-                      contentStyle={{ borderRadius: 8, borderColor: '#DFE6F7', fontSize: 12 }}
+                      contentStyle={{ borderRadius: 8, borderColor: '#DCE2F2', fontSize: 12 }}
                     />
                   </PieChart>
                 </ResponsiveContainer>
@@ -1012,17 +1013,17 @@ export default function DashboardView() {
                     />
                     {s.name}
                   </span>
-                  <span className="font-mono tabular-nums text-[#0F1C3F] font-medium">
+                  <span className="font-mono tabular-nums text-[#232B78] font-medium">
                     {formatVND(s.value, true)} ({s.pct}%)
                   </span>
                 </div>
               ))}
-              <div className="pt-2 border-t border-[#DFE6F7] flex items-center justify-between text-xs">
+              <div className="pt-2 border-t border-[#DCE2F2] flex items-center justify-between text-xs">
                 <span className="text-[#4B5563]">Lợi suất gia quyền</span>
                 <button
                   type="button"
                   onClick={() => setActiveTab('investments')}
-                  className="font-semibold text-[#208D79] hover:text-[#176B5C] inline-flex items-center gap-1 cursor-pointer"
+                  className="font-semibold text-[#1577AA] hover:text-[#1577AA] inline-flex items-center gap-1 cursor-pointer"
                 >
                   {investmentPieData.weightedYield}%/năm · Chi tiết
                   <ArrowUpRight className="w-3.5 h-3.5" />
@@ -1045,7 +1046,7 @@ export default function DashboardView() {
                   }))}
                   margin={{ top: 8, right: 12, left: 0, bottom: 0 }}
                 >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E5ECF8" vertical={false} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E6EBF7" vertical={false} />
                   <XAxis
                     dataKey="label"
                     tick={{ fontSize: 12, fill: '#374151' }}
@@ -1063,7 +1064,7 @@ export default function DashboardView() {
                       `${new Intl.NumberFormat('vi-VN').format(Number(value))} triệu ₫`,
                       name === 'daThu' ? 'Đã thu theo lịch' : 'Còn phải thu',
                     ]}
-                    contentStyle={{ borderRadius: 8, borderColor: '#DFE6F7', fontSize: 12 }}
+                    contentStyle={{ borderRadius: 8, borderColor: '#DCE2F2', fontSize: 12 }}
                   />
                   <Legend
                     wrapperStyle={{ fontSize: 12 }}
@@ -1072,7 +1073,7 @@ export default function DashboardView() {
                   <Bar
                     dataKey="daThu"
                     stackId="rev"
-                    fill="#208D79"
+                    fill="#1D95D1"
                     radius={[0, 0, 4, 4]}
                     maxBarSize={48}
                     className="cursor-pointer"
@@ -1084,7 +1085,7 @@ export default function DashboardView() {
                   <Bar
                     dataKey="conThu"
                     stackId="rev"
-                    fill="#BECCF0"
+                    fill="#C8D3F5"
                     radius={[4, 4, 0, 0]}
                     maxBarSize={48}
                     className="cursor-pointer"
@@ -1096,9 +1097,9 @@ export default function DashboardView() {
                 </BarChart>
               </ResponsiveContainer>
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#DFE6F7] text-xs text-[#4B5563]">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#DCE2F2] text-xs text-[#4B5563]">
               <span>Bấm vào cột để lọc chéo toàn Dashboard theo loại hợp đồng</span>
-              <span className="font-mono tabular-nums text-[#0F1C3F]">
+              <span className="font-mono tabular-nums text-[#232B78]">
                 Định kỳ: {revenueMixData[0].count} HĐ · Dự án: {revenueMixData[1].count} HĐ
               </span>
             </div>
@@ -1119,7 +1120,7 @@ export default function DashboardView() {
                   }))}
                   margin={{ top: 8, right: 12, left: 0, bottom: 0 }}
                 >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E5ECF8" vertical={false} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E6EBF7" vertical={false} />
                   <XAxis
                     dataKey="label"
                     tick={{ fontSize: 12, fill: '#374151' }}
@@ -1141,7 +1142,7 @@ export default function DashboardView() {
                           ? 'Nghĩa vụ phát sinh'
                           : 'Đã thanh toán',
                     ]}
-                    contentStyle={{ borderRadius: 8, borderColor: '#DFE6F7', fontSize: 12 }}
+                    contentStyle={{ borderRadius: 8, borderColor: '#DCE2F2', fontSize: 12 }}
                   />
                   <Legend
                     wrapperStyle={{ fontSize: 12 }}
@@ -1166,7 +1167,7 @@ export default function DashboardView() {
                   />
                   <Bar
                     dataKey="phatSinh"
-                    fill="#142554"
+                    fill="#232B78"
                     radius={[4, 4, 0, 0]}
                     maxBarSize={28}
                     className="cursor-pointer"
@@ -1175,23 +1176,23 @@ export default function DashboardView() {
                       if (pt) setCrossExpensePlan((prev) => (prev === pt ? null : pt));
                     }}
                   />
-                  <Bar dataKey="daChi" fill="#208D79" radius={[4, 4, 0, 0]} maxBarSize={28} />
+                  <Bar dataKey="daChi" fill="#1D95D1" radius={[4, 4, 0, 0]} maxBarSize={28} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
-            <div className="pt-2 border-t border-[#DFE6F7] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="pt-2 border-t border-[#DCE2F2] flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="text-[#4B5563]">
                 Cố định:{' '}
-                <strong className="font-mono tabular-nums text-[#0F1C3F]">
+                <strong className="font-mono tabular-nums text-[#232B78]">
                   {formatVND(expenseDisciplineData.fixedTotal, true)}
                 </strong>
                 {' · '}
                 Biến đổi:{' '}
-                <strong className="font-mono tabular-nums text-[#0F1C3F]">
+                <strong className="font-mono tabular-nums text-[#232B78]">
                   {formatVND(expenseDisciplineData.variableTotal, true)}
                 </strong>
               </span>
-              <span className="font-mono tabular-nums text-[#E7493E]">
+              <span className="font-mono tabular-nums text-[#DC2626]">
                 Chênh lệch phát sinh so với dự kiến:{' '}
                 {expenseDisciplineData.totalVariance >= 0 ? '+' : ''}
                 {formatVND(expenseDisciplineData.totalVariance, true)}
@@ -1216,7 +1217,7 @@ export default function DashboardView() {
                   }))}
                   margin={{ top: 8, right: 12, left: 0, bottom: 0 }}
                 >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E5ECF8" vertical={false} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E6EBF7" vertical={false} />
                   <XAxis
                     dataKey="label"
                     tick={{ fontSize: 11, fill: '#4B5563' }}
@@ -1238,7 +1239,7 @@ export default function DashboardView() {
                           ? 'Dòng tiền đầu tư khác'
                           : 'Ngoại lệ chuyển nội bộ',
                     ]}
-                    contentStyle={{ borderRadius: 8, borderColor: '#DFE6F7', fontSize: 12 }}
+                    contentStyle={{ borderRadius: 8, borderColor: '#DCE2F2', fontSize: 12 }}
                   />
                   <Legend
                     wrapperStyle={{ fontSize: 12 }}
@@ -1250,15 +1251,15 @@ export default function DashboardView() {
                           : 'Ngoại lệ chuyển nội bộ'
                     }
                   />
-                  <Bar dataKey="hoatDongThuan" fill="#208D79" radius={[4, 4, 0, 0]} maxBarSize={26} />
-                  <Bar dataKey="dongTienKhac" fill="#142554" radius={[4, 4, 0, 0]} maxBarSize={26} />
+                  <Bar dataKey="hoatDongThuan" fill="#1D95D1" radius={[4, 4, 0, 0]} maxBarSize={26} />
+                  <Bar dataKey="dongTienKhac" fill="#232B78" radius={[4, 4, 0, 0]} maxBarSize={26} />
                   <Bar dataKey="noiBo" fill="#D97706" radius={[4, 4, 0, 0]} maxBarSize={26} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
-            <div className="pt-2 border-t border-[#DFE6F7] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="pt-2 border-t border-[#DCE2F2] flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[#4B5563]">
-                <span className="font-medium text-[#208D79]">
+                <span className="font-medium text-[#1577AA]">
                   Đã đối chiếu ({selectedYear}): {monthlyStatusSummary.reconciled}/
                   {monthlyStatusSummary.totalActive} tháng
                 </span>
@@ -1276,7 +1277,7 @@ export default function DashboardView() {
               <button
                 type="button"
                 onClick={() => openArchiveView({ subTab: 'reconciliation' })}
-                className="font-medium text-[#208D79] hover:text-[#176B5C] inline-flex items-center gap-1 cursor-pointer"
+                className="font-medium text-[#1577AA] hover:text-[#1577AA] inline-flex items-center gap-1 cursor-pointer"
               >
                 Đối chiếu sao kê
                 <ArrowUpRight className="w-3.5 h-3.5" />
@@ -1298,7 +1299,7 @@ export default function DashboardView() {
                   }))}
                   margin={{ top: 4, right: 16, left: 10, bottom: 0 }}
                 >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E5ECF8" horizontal={false} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E6EBF7" horizontal={false} />
                   <XAxis
                     type="number"
                     tick={{ fontSize: 11, fill: '#4B5563' }}
@@ -1319,7 +1320,7 @@ export default function DashboardView() {
                       `${new Intl.NumberFormat('vi-VN').format(Number(value))} triệu ₫`,
                       'Giá trị thực thu',
                     ]}
-                    contentStyle={{ borderRadius: 8, borderColor: '#DFE6F7', fontSize: 12 }}
+                    contentStyle={{ borderRadius: 8, borderColor: '#DCE2F2', fontSize: 12 }}
                   />
                   <Bar dataKey="trieu" radius={[0, 4, 4, 0]} maxBarSize={24}>
                     {receiptTimeliness.chart.map((entry) => (
@@ -1329,9 +1330,9 @@ export default function DashboardView() {
                 </BarChart>
               </ResponsiveContainer>
             </div>
-            <div className="pt-2 border-t border-[#DFE6F7] flex items-center justify-between text-xs text-[#4B5563]">
+            <div className="pt-2 border-t border-[#DCE2F2] flex items-center justify-between text-xs text-[#4B5563]">
               <span>Tổng số giao dịch thực thu: {receiptTimeliness.rows.length} dòng</span>
-              <span className="font-mono tabular-nums text-[#0F1C3F]">
+              <span className="font-mono tabular-nums text-[#232B78]">
                 Lệch trung bình:{' '}
                 {receiptTimeliness.avgDelay > 0
                   ? `+${receiptTimeliness.avgDelay}`
@@ -1347,7 +1348,7 @@ export default function DashboardView() {
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
-                <tr className="border-b border-[#DFE6F7] text-xs text-[#4B5563]">
+                <tr className="border-b border-[#DCE2F2] text-xs text-[#4B5563]">
                   <th className="py-2 text-left font-medium">Pháp nhân</th>
                   <th className="py-2 text-right font-medium">Số dư tiền theo sổ</th>
                   <th className="py-2 text-right font-medium">Phải thu</th>
@@ -1355,7 +1356,7 @@ export default function DashboardView() {
                   <th className="py-2 text-right font-medium">NAV Đầu tư</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E5ECF8]">
+              <tbody className="divide-y divide-[#E6EBF7]">
                 {entityTreasuryRows.map((row) => {
                   const isActive = entityFilter === row.entity.id;
                   return (
@@ -1363,23 +1364,32 @@ export default function DashboardView() {
                       key={row.entity.id}
                       onClick={() => setEntityFilter(isActive ? 'ALL' : row.entity.id)}
                       className={`cursor-pointer transition-colors ${
-                        isActive ? 'bg-[#EEFBF9]' : 'hover:bg-[#F6F8FC]'
+                        isActive ? 'bg-[#EDF7FD]' : 'hover:bg-[#F7F9FC]'
                       }`}
                     >
                       <td className="py-2.5 pr-2">
-                        <p className="font-medium text-[#0F1C3F]">{row.entity.shortName}</p>
-                        <p className="text-xs text-[#6B7280] font-mono">{row.entity.code}</p>
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <KnaEntityGlyph
+                            entityId={row.entity.id}
+                            entityName={row.entity.name || row.entity.shortName}
+                            className="h-7 w-14"
+                          />
+                          <div className="min-w-0">
+                            <p className="font-medium text-[#232B78] truncate">{row.entity.shortName}</p>
+                            <p className="text-xs text-[#6B7280] font-mono">{row.entity.code}</p>
+                          </div>
+                        </div>
                       </td>
                       <td className="py-2.5 text-right font-mono tabular-nums text-[#111827]">
                         {formatVND(row.cash, true)}
                       </td>
-                      <td className="py-2.5 text-right font-mono tabular-nums text-[#208D79]">
+                      <td className="py-2.5 text-right font-mono tabular-nums text-[#16A34A]">
                         {formatVND(row.receivable, true)}
                       </td>
-                      <td className="py-2.5 text-right font-mono tabular-nums text-[#E7493E]">
+                      <td className="py-2.5 text-right font-mono tabular-nums text-[#DC2626]">
                         {formatVND(row.payable, true)}
                       </td>
-                      <td className="py-2.5 text-right font-mono tabular-nums text-[#142554]">
+                      <td className="py-2.5 text-right font-mono tabular-nums text-[#232B78]">
                         {formatVND(row.nav, true)}
                       </td>
                     </tr>
@@ -1398,13 +1408,13 @@ export default function DashboardView() {
   return (
     <div className="space-y-4 sm:space-y-5">
       {/* Banner điều hành gọn nhẹ (trên mobile giảm chiều cao tối đa để KPI lên ngay màn hình đầu) */}
-      <section className="rounded-xl bg-gradient-to-br from-[#0F1C3F] via-[#142554] to-[#1C3475] text-white p-4 sm:p-5">
+      <section className="rounded-xl bg-gradient-to-br from-[#1A2060] via-[#232B78] to-[#2D3791] text-white p-4 sm:p-5">
         <div className="flex items-start sm:items-end justify-between gap-3">
           <div className="space-y-1 min-w-0">
             <h1 className="font-editorial text-xl sm:text-2xl font-semibold tracking-tight text-balance">
-              Dashboard <span className="italic text-[#2FD0B2]">quản trị</span> tài chính
+              Dashboard <span className="italic text-[#DF8B42]">quản trị</span> tài chính
             </h1>
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] sm:text-xs text-[#BECCF0]">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] sm:text-xs text-[#C8D3F5]">
               <span className="truncate">{entityLabel}</span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">
@@ -1431,7 +1441,7 @@ export default function DashboardView() {
               onClick={() => setIsCustomizing((prev) => !prev)}
               className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 isCustomizing
-                  ? 'bg-[#2FD0B2] text-[#0F1C3F]'
+                  ? 'bg-[#DF8B42] text-white'
                   : 'bg-white/10 text-white hover:bg-white/20 border border-white/15'
               }`}
             >
@@ -1445,7 +1455,7 @@ export default function DashboardView() {
             <button
               type="button"
               onClick={() => setShowWidgetDrawer(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] bg-[#208D79] hover:bg-[#27AF95] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] bg-[#1D95D1] hover:bg-[#1577AA] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <LayoutGrid className="w-3.5 h-3.5" />
               Widget ({visibleWidgets.length}/{dashboardLayout.widgets.length})
@@ -1466,7 +1476,7 @@ export default function DashboardView() {
             </button>
 
             {showMobileActionsMenu && (
-              <div className="absolute right-0 mt-2 w-60 rounded-xl bg-white text-[#0F1C3F] border border-[#DFE6F7] shadow-lg p-2 z-40 space-y-1 text-xs">
+              <div className="absolute right-0 mt-2 w-60 rounded-xl bg-white text-[#232B78] border border-[#DCE2F2] shadow-lg p-2 z-40 space-y-1 text-xs">
                 <p className="px-2.5 py-1 text-[11px] font-semibold text-[#6B7280]">
                   Bố cục mẫu nhanh
                 </p>
@@ -1482,8 +1492,8 @@ export default function DashboardView() {
                     }}
                     className={`w-full min-h-[40px] px-2.5 py-2 rounded-lg text-left font-medium flex items-center justify-between cursor-pointer ${
                       dashboardLayout.activePreset === presetKey
-                        ? 'bg-[#EEFBF9] text-[#176B5C]'
-                        : 'hover:bg-[#F6F8FC] text-[#0F1C3F]'
+                        ? 'bg-[#EDF7FD] text-[#1577AA]'
+                        : 'hover:bg-[#F7F9FC] text-[#232B78]'
                     }`}
                   >
                     <span>{DASHBOARD_PRESETS[presetKey].label}</span>
@@ -1492,16 +1502,16 @@ export default function DashboardView() {
                     )}
                   </button>
                 ))}
-                <div className="border-t border-[#E5ECF8] my-1" />
+                <div className="border-t border-[#E6EBF7] my-1" />
                 <button
                   type="button"
                   onClick={() => {
                     setIsCustomizing((prev) => !prev);
                     setShowMobileActionsMenu(false);
                   }}
-                  className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-left font-medium hover:bg-[#F6F8FC] flex items-center gap-2 cursor-pointer"
+                  className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-left font-medium hover:bg-[#F7F9FC] flex items-center gap-2 cursor-pointer"
                 >
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#208D79]" />
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#1577AA]" />
                   {isCustomizing ? 'Hoàn tất sắp xếp thẻ' : 'Sắp xếp thứ tự thẻ'}
                 </button>
                 <button
@@ -1510,9 +1520,9 @@ export default function DashboardView() {
                     setShowWidgetDrawer(true);
                     setShowMobileActionsMenu(false);
                   }}
-                  className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-left font-medium hover:bg-[#F6F8FC] flex items-center gap-2 cursor-pointer"
+                  className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-left font-medium hover:bg-[#F7F9FC] flex items-center gap-2 cursor-pointer"
                 >
-                  <LayoutGrid className="w-3.5 h-3.5 text-[#208D79]" />
+                  <LayoutGrid className="w-3.5 h-3.5 text-[#1577AA]" />
                   Thư viện Widget ({visibleWidgets.length}/{dashboardLayout.widgets.length})
                 </button>
                 <button
@@ -1521,7 +1531,7 @@ export default function DashboardView() {
                     resetDashboardLayout();
                     setShowMobileActionsMenu(false);
                   }}
-                  className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-left font-medium hover:bg-[#F6F8FC] text-[#4B5563] flex items-center gap-2 cursor-pointer"
+                  className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-left font-medium hover:bg-[#F7F9FC] text-[#4B5563] flex items-center gap-2 cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   Khôi phục mặc định
@@ -1544,7 +1554,7 @@ export default function DashboardView() {
 
       {/* Thanh Preset bố cục nhanh trên desktop & Bộ lọc chéo */}
       <div className="hidden sm:flex sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-1 bg-[#EEF2FA] rounded-lg overflow-x-auto">
+        <div className="flex items-center gap-1 p-1 bg-[#EEF1F9] rounded-lg overflow-x-auto">
           {(['executive', 'receivables_cost', 'capital_treasury'] as Array<
             Exclude<DashboardPresetId, 'custom'>
           >).map((presetKey) => {
@@ -1556,8 +1566,8 @@ export default function DashboardView() {
                 onClick={() => applyDashboardPreset(presetKey)}
                 className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   active
-                    ? 'bg-white text-[#0F1C3F] shadow-xs'
-                    : 'text-[#4B5563] hover:text-[#0F1C3F]'
+                    ? 'bg-white text-[#232B78] shadow-xs'
+                    : 'text-[#4B5563] hover:text-[#232B78]'
                 }`}
               >
                 {DASHBOARD_PRESETS[presetKey].label}
@@ -1568,7 +1578,7 @@ export default function DashboardView() {
 
         <div className="flex flex-wrap items-center gap-3 text-xs">
           {(crossContractType || crossExpensePlan) && (
-            <div className="flex items-center gap-2 text-[#0F1C3F]">
+            <div className="flex items-center gap-2 text-[#232B78]">
               <span>
                 Lọc chéo:{' '}
                 <strong>
@@ -1594,7 +1604,7 @@ export default function DashboardView() {
                   setCrossContractType(null);
                   setCrossExpensePlan(null);
                 }}
-                className="text-[#208D79] hover:text-[#176B5C] font-medium underline cursor-pointer"
+                className="text-[#1577AA] hover:text-[#1577AA] font-medium underline cursor-pointer"
               >
                 Bỏ lọc
               </button>
@@ -1605,7 +1615,7 @@ export default function DashboardView() {
             <button
               type="button"
               onClick={resetDashboardLayout}
-              className="inline-flex items-center gap-1 text-[#4B5563] hover:text-[#0F1C3F] font-medium cursor-pointer"
+              className="inline-flex items-center gap-1 text-[#4B5563] hover:text-[#232B78] font-medium cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               Khôi phục mặc định
@@ -1615,7 +1625,7 @@ export default function DashboardView() {
       </div>
 
       {isCustomizing && (
-        <div className="rounded-lg bg-[#EEFBF9] border border-[#208D79]/30 px-4 py-2.5 text-xs text-[#0F1C3F] flex flex-wrap items-center justify-between gap-2">
+        <div className="rounded-lg bg-[#EDF7FD] border border-[#1D95D1]/30 px-4 py-2.5 text-xs text-[#232B78] flex flex-wrap items-center justify-between gap-2">
           <span>
             Trên máy tính: kéo thả trực tiếp các thẻ hoặc đổi độ rộng. Trên điện thoại: bấm nút{' '}
             <strong>Lên / Xuống / Ẩn</strong> ngay ở tiêu đề thẻ hoặc sắp xếp trong Thư viện Widget.
@@ -1623,7 +1633,7 @@ export default function DashboardView() {
           <button
             type="button"
             onClick={() => setIsCustomizing(false)}
-            className="font-semibold text-[#176B5C] hover:underline cursor-pointer shrink-0"
+            className="font-semibold text-[#1577AA] hover:underline cursor-pointer shrink-0"
           >
             Hoàn tất
           </button>
@@ -1683,24 +1693,24 @@ export default function DashboardView() {
                 }}
                 className={`${colClass} bg-white rounded-xl border transition-all duration-150 ${
                   isDropTarget
-                    ? 'border-[#208D79] border-dashed ring-2 ring-[#208D79]/25'
-                    : 'border-[#DFE6F7]'
+                    ? 'border-[#1D95D1] border-dashed ring-2 ring-[#1D95D1]/25'
+                    : 'border-[#DCE2F2]'
                 } ${isBeingDragged ? 'opacity-50 scale-[0.99]' : 'opacity-100'} ${
                   isCustomizing ? 'lg:cursor-grab lg:active:cursor-grabbing' : ''
                 }`}
               >
-                <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-[#E5ECF8] flex items-start justify-between gap-3">
+                <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-[#E6EBF7] flex items-start justify-between gap-3">
                   <div className="flex items-start gap-2.5 min-w-0">
                     {isCustomizing && (
                       <span
-                        className="hidden lg:inline-block mt-0.5 text-[#208D79] shrink-0"
+                        className="hidden lg:inline-block mt-0.5 text-[#1577AA] shrink-0"
                         title="Kéo để thay đổi vị trí"
                       >
                         <GripVertical className="w-4 h-4" />
                       </span>
                     )}
                     <div className="min-w-0">
-                      <h2 className="text-sm font-semibold text-[#0F1C3F] truncate">{meta.title}</h2>
+                      <h2 className="text-sm font-semibold text-[#232B78] truncate">{meta.title}</h2>
                       <p className="text-xs text-[#6B7280] mt-0.5 truncate">{meta.subtitle}</p>
                     </div>
                   </div>
@@ -1712,7 +1722,7 @@ export default function DashboardView() {
                         disabled={idx === 0}
                         onClick={() => moveWidgetByStep(widget.id, -1)}
                         aria-label={`Đưa ${meta.title} lên trên`}
-                        className="min-w-[40px] min-h-[40px] sm:min-w-[32px] sm:min-h-[32px] flex items-center justify-center rounded-lg hover:bg-[#EEF2FA] text-[#4B5563] disabled:opacity-30 cursor-pointer"
+                        className="min-w-[40px] min-h-[40px] sm:min-w-[32px] sm:min-h-[32px] flex items-center justify-center rounded-lg hover:bg-[#EEF1F9] text-[#4B5563] disabled:opacity-30 cursor-pointer"
                       >
                         <ArrowUp className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                       </button>
@@ -1721,7 +1731,7 @@ export default function DashboardView() {
                         disabled={idx === visibleWidgets.length - 1}
                         onClick={() => moveWidgetByStep(widget.id, 1)}
                         aria-label={`Đưa ${meta.title} xuống dưới`}
-                        className="min-w-[40px] min-h-[40px] sm:min-w-[32px] sm:min-h-[32px] flex items-center justify-center rounded-lg hover:bg-[#EEF2FA] text-[#4B5563] disabled:opacity-30 cursor-pointer"
+                        className="min-w-[40px] min-h-[40px] sm:min-w-[32px] sm:min-h-[32px] flex items-center justify-center rounded-lg hover:bg-[#EEF1F9] text-[#4B5563] disabled:opacity-30 cursor-pointer"
                       >
                         <ArrowDown className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                       </button>
@@ -1730,7 +1740,7 @@ export default function DashboardView() {
                           type="button"
                           onClick={() => toggleWidgetSpan(widget.id)}
                           title={widget.span === 12 ? 'Thu gọn 1/2 hàng' : 'Mở rộng toàn hàng'}
-                          className="hidden lg:flex w-8 h-8 items-center justify-center rounded-lg hover:bg-[#EEF2FA] text-[#4B5563] cursor-pointer"
+                          className="hidden lg:flex w-8 h-8 items-center justify-center rounded-lg hover:bg-[#EEF1F9] text-[#4B5563] cursor-pointer"
                         >
                           {widget.span === 12 ? (
                             <Columns2 className="w-3.5 h-3.5" />
@@ -1754,7 +1764,7 @@ export default function DashboardView() {
                         <button
                           type="button"
                           onClick={() => setActiveTab('forecast')}
-                          className="text-xs font-medium text-[#208D79] hover:text-[#176B5C] inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                          className="text-xs font-medium text-[#1577AA] hover:text-[#1577AA] inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
                         >
                           Mở dự báo
                           <ArrowUpRight className="w-3.5 h-3.5" />
@@ -1764,7 +1774,7 @@ export default function DashboardView() {
                         <button
                           type="button"
                           onClick={() => setDrilldownKind('action_required')}
-                          className="text-xs font-medium text-[#208D79] hover:text-[#176B5C] inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                          className="text-xs font-medium text-[#1577AA] hover:text-[#1577AA] inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
                         >
                           Tất cả ({actionItems.length})
                           <ArrowUpRight className="w-3.5 h-3.5" />
@@ -1804,19 +1814,19 @@ export default function DashboardView() {
       {/* Ngăn kéo Thư viện Widget (hỗ trợ sắp xếp Lên / Xuống & Ẩn / Hiện thân thiện chạm mobile ≥ 44px) */}
       {showWidgetDrawer && (
         <div
-          className="fixed inset-0 z-50 bg-[#0F1C3F]/55 flex justify-end"
+          className="fixed inset-0 z-50 bg-[#232B78]/55 flex justify-end"
           role="dialog"
           aria-modal="true"
           aria-label="Thư viện & Thứ tự Widget Dashboard"
           onClick={() => setShowWidgetDrawer(false)}
         >
           <div
-            className="w-full max-w-md bg-white h-full flex flex-col border-l border-[#DFE6F7]"
+            className="w-full max-w-md bg-white h-full flex flex-col border-l border-[#DCE2F2]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 sm:px-6 py-4 border-b border-[#DFE6F7] flex items-center justify-between">
+            <div className="px-5 sm:px-6 py-4 border-b border-[#DCE2F2] flex items-center justify-between">
               <div>
-                <h2 className="font-editorial text-lg font-semibold text-[#0F1C3F]">
+                <h2 className="font-editorial text-lg font-semibold text-[#232B78]">
                   Thư viện &amp; Thứ tự Widget
                 </h2>
                 <p className="text-xs text-[#6B7280]">
@@ -1827,7 +1837,7 @@ export default function DashboardView() {
                 type="button"
                 onClick={() => setShowWidgetDrawer(false)}
                 aria-label="Đóng"
-                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[#4B5563] hover:bg-[#F6F8FC] cursor-pointer"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[#4B5563] hover:bg-[#F7F9FC] cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1840,12 +1850,12 @@ export default function DashboardView() {
                   <div
                     key={w.id}
                     className={`p-3.5 rounded-xl border space-y-2.5 ${
-                      w.visible ? 'border-[#208D79]/40 bg-[#EEFBF9]/40' : 'border-[#DFE6F7] bg-white'
+                      w.visible ? 'border-[#1D95D1]/40 bg-[#EDF7FD]/40' : 'border-[#DCE2F2] bg-white'
                     }`}
                   >
                     <div className="min-w-0">
                       <p className="text-[11px] text-[#6B7280]">{meta.category}</p>
-                      <p className="text-sm font-semibold text-[#0F1C3F] mt-0.5">{meta.title}</p>
+                      <p className="text-sm font-semibold text-[#232B78] mt-0.5">{meta.title}</p>
                       <p className="text-xs text-[#4B5563] mt-0.5">{meta.subtitle}</p>
                     </div>
                     <div className="flex items-center justify-between gap-2 pt-1">
@@ -1855,7 +1865,7 @@ export default function DashboardView() {
                           disabled={idx === 0}
                           onClick={() => moveWidgetByStep(w.id, -1, true)}
                           aria-label={`Đưa ${meta.title} lên`}
-                          className="min-h-[40px] px-2.5 rounded-lg border border-[#DFE6F7] bg-white hover:bg-[#F6F8FC] text-xs font-medium text-[#374151] inline-flex items-center gap-1 disabled:opacity-35 cursor-pointer"
+                          className="min-h-[40px] px-2.5 rounded-lg border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-xs font-medium text-[#374151] inline-flex items-center gap-1 disabled:opacity-35 cursor-pointer"
                         >
                           <ArrowUp className="w-3.5 h-3.5" />
                           Lên
@@ -1865,7 +1875,7 @@ export default function DashboardView() {
                           disabled={idx === dashboardLayout.widgets.length - 1}
                           onClick={() => moveWidgetByStep(w.id, 1, true)}
                           aria-label={`Đưa ${meta.title} xuống`}
-                          className="min-h-[40px] px-2.5 rounded-lg border border-[#DFE6F7] bg-white hover:bg-[#F6F8FC] text-xs font-medium text-[#374151] inline-flex items-center gap-1 disabled:opacity-35 cursor-pointer"
+                          className="min-h-[40px] px-2.5 rounded-lg border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-xs font-medium text-[#374151] inline-flex items-center gap-1 disabled:opacity-35 cursor-pointer"
                         >
                           <ArrowDown className="w-3.5 h-3.5" />
                           Xuống
@@ -1876,8 +1886,8 @@ export default function DashboardView() {
                         onClick={() => toggleWidgetVisibility(w.id)}
                         className={`min-h-[40px] inline-flex items-center gap-1.5 px-3 rounded-[7px] text-xs font-medium shrink-0 cursor-pointer transition-colors ${
                           w.visible
-                            ? 'bg-[#208D79] text-white hover:bg-[#27AF95]'
-                            : 'bg-[#EEF2FA] text-[#374151] hover:bg-[#DFE6F7]'
+                            ? 'bg-[#1D95D1] text-white hover:bg-[#1577AA]'
+                            : 'bg-[#EEF1F9] text-[#374151] hover:bg-[#DCE2F2]'
                         }`}
                       >
                         {w.visible ? (
@@ -1893,11 +1903,11 @@ export default function DashboardView() {
               })}
             </div>
 
-            <div className="px-5 sm:px-6 py-4 border-t border-[#DFE6F7] flex items-center justify-between">
+            <div className="px-5 sm:px-6 py-4 border-t border-[#DCE2F2] flex items-center justify-between">
               <button
                 type="button"
                 onClick={resetDashboardLayout}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#4B5563] hover:text-[#0F1C3F] cursor-pointer"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#4B5563] hover:text-[#232B78] cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 Khôi phục mặc định
@@ -1905,7 +1915,7 @@ export default function DashboardView() {
               <button
                 type="button"
                 onClick={() => setShowWidgetDrawer(false)}
-                className="px-4 py-2 text-xs font-medium rounded-[7px] bg-[#142554] text-white hover:bg-[#1C3475] cursor-pointer"
+                className="px-4 py-2 text-xs font-medium rounded-[7px] bg-[#232B78] text-white hover:bg-[#2D3791] cursor-pointer"
               >
                 Xong
               </button>

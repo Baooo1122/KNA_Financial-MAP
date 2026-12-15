@@ -153,15 +153,15 @@ export function CashflowSplitCharts({
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[#4B5563]">
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-xs bg-[#208D79]" aria-hidden="true" />
+            <span className="w-2.5 h-2.5 rounded-xs bg-[#1D95D1]" aria-hidden="true" />
             Thu tiền mặt
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-xs bg-[#E7493E]" aria-hidden="true" />
+            <span className="w-2.5 h-2.5 rounded-xs bg-[#DC2626]" aria-hidden="true" />
             Chi tiền mặt
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-3 h-0.5 bg-[#142554]" aria-hidden="true" />
+            <span className="w-3 h-0.5 bg-[#232B78]" aria-hidden="true" />
             {balanceSeriesLabel}
           </span>
           {showBaseline && (
@@ -181,7 +181,7 @@ export function CashflowSplitCharts({
             }}
             className={`font-mono tabular-nums text-xs inline-flex items-center gap-1.5 ${
               onSelectWeek ? 'hover:underline cursor-pointer' : 'cursor-default'
-            } ${lowestPoint.amount < 0 ? 'text-[#DC2626] font-semibold' : 'text-[#0F1C3F] font-medium'}`}
+            } ${lowestPoint.amount < 0 ? 'text-[#DC2626] font-semibold' : 'text-[#232B78] font-medium'}`}
           >
             <span>
               Đáy 13 tuần: <strong>{formatVND(lowestPoint.amount, true)}</strong> tại{' '}
@@ -197,7 +197,7 @@ export function CashflowSplitCharts({
       {/* Biểu đồ 1: Lưu chuyển Thu – Chi từng tuần */}
       <div className="pt-1">
         <div className="flex items-center justify-between gap-2 mb-1.5">
-          <p className="text-xs font-semibold text-[#0F1C3F]">1. Lưu chuyển Thu – Chi theo tuần</p>
+          <p className="text-xs font-semibold text-[#232B78]">1. Lưu chuyển Thu – Chi theo tuần</p>
           <span className="text-[11px] text-[#6B7280] font-mono tabular-nums">{flowUnitLabel}</span>
         </div>
         <div className={`${flowHeight} w-full`}>
@@ -214,7 +214,7 @@ export function CashflowSplitCharts({
                 }
               }}
             >
-              <CartesianGrid strokeDasharray="3 3" stroke="#E5ECF8" vertical={false} />
+              <CartesianGrid strokeDasharray="3 3" stroke="#E6EBF7" vertical={false} />
               <XAxis
                 dataKey="label"
                 tick={{ fontSize: 11, fill: '#6B7280' }}
@@ -229,27 +229,27 @@ export function CashflowSplitCharts({
                 tickFormatter={(v) => formatAxisTick(Number(v), flowUseBillion)}
               />
               <Tooltip
-                cursor={{ fill: '#EEF2FA', fillOpacity: 0.55 }}
+                cursor={{ fill: '#EEF1F9', fillOpacity: 0.55 }}
                 content={({ active, payload }) => {
                   if (!active || !payload || payload.length === 0) return null;
                   const point = payload[0]?.payload as SplitChartPoint | undefined;
                   if (!point) return null;
                   return (
-                    <div className="bg-white border border-[#DFE6F7] rounded-lg px-3 py-2.5 shadow-sm text-xs space-y-1">
-                      <p className="font-semibold text-[#0F1C3F]">
+                    <div className="bg-white border border-[#DCE2F2] rounded-lg px-3 py-2.5 shadow-sm text-xs space-y-1">
+                      <p className="font-semibold text-[#232B78]">
                         {point.label} · {point.fullRange}
                       </p>
                       <div className="flex items-center justify-between gap-4 font-mono tabular-nums">
-                        <span className="text-[#208D79]">Thu tiền mặt:</span>
-                        <strong className="text-[#0F1C3F]">{formatVND(point.inflowRaw)}</strong>
+                        <span className="text-[#1D95D1]">Thu tiền mặt:</span>
+                        <strong className="text-[#232B78]">{formatVND(point.inflowRaw)}</strong>
                       </div>
                       <div className="flex items-center justify-between gap-4 font-mono tabular-nums">
-                        <span className="text-[#E7493E]">Chi tiền mặt:</span>
-                        <strong className="text-[#0F1C3F]">{formatVND(point.outflowRaw)}</strong>
+                        <span className="text-[#DC2626]">Chi tiền mặt:</span>
+                        <strong className="text-[#232B78]">{formatVND(point.outflowRaw)}</strong>
                       </div>
-                      <div className="pt-1 border-t border-[#E5ECF8] flex items-center justify-between gap-4 font-mono tabular-nums">
+                      <div className="pt-1 border-t border-[#E6EBF7] flex items-center justify-between gap-4 font-mono tabular-nums">
                         <span className="text-[#4B5563]">Dòng tiền thuần tuần:</span>
-                        <strong className={point.netRaw >= 0 ? 'text-[#208D79]' : 'text-[#DC2626]'}>
+                        <strong className={point.netRaw >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'}>
                           {point.netRaw >= 0 ? '+' : ''}
                           {formatVND(point.netRaw)}
                         </strong>
@@ -261,14 +261,14 @@ export function CashflowSplitCharts({
               <Bar
                 dataKey="inflowScaled"
                 name="Thu tiền mặt"
-                fill="#208D79"
+                fill="#1D95D1"
                 radius={[3, 3, 0, 0]}
                 maxBarSize={20}
               />
               <Bar
                 dataKey="outflowScaled"
                 name="Chi tiền mặt"
-                fill="#E7493E"
+                fill="#DC2626"
                 radius={[3, 3, 0, 0]}
                 maxBarSize={20}
               />
@@ -278,9 +278,9 @@ export function CashflowSplitCharts({
       </div>
 
       {/* Đường phân cách mảnh nối hai biểu đồ chung trục thời gian */}
-      <div className="border-t border-[#E5ECF8] pt-3">
+      <div className="border-t border-[#E6EBF7] pt-3">
         <div className="flex items-center justify-between gap-2 mb-1.5">
-          <p className="text-xs font-semibold text-[#0F1C3F]">
+          <p className="text-xs font-semibold text-[#232B78]">
             2. {balanceSeriesLabel}{' '}
             <span className="font-normal text-[#6B7280]">(chưa trừ tiền bị hạn chế sử dụng)</span>
           </p>
@@ -304,11 +304,11 @@ export function CashflowSplitCharts({
             >
               <defs>
                 <linearGradient id={`${syncId}-balance-fill`} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#142554" stopOpacity={0.14} />
-                  <stop offset="95%" stopColor="#142554" stopOpacity={0.01} />
+                  <stop offset="5%" stopColor="#232B78" stopOpacity={0.14} />
+                  <stop offset="95%" stopColor="#232B78" stopOpacity={0.01} />
                 </linearGradient>
               </defs>
-              <CartesianGrid strokeDasharray="3 3" stroke="#E5ECF8" vertical={false} />
+              <CartesianGrid strokeDasharray="3 3" stroke="#E6EBF7" vertical={false} />
               <XAxis
                 dataKey="label"
                 tick={{ fontSize: 11, fill: '#4B5563' }}
@@ -329,14 +329,14 @@ export function CashflowSplitCharts({
                   if (!point) return null;
                   const isLowest = lowestPoint && point.weekIndex === lowestPoint.weekIndex;
                   return (
-                    <div className="bg-white border border-[#DFE6F7] rounded-lg px-3 py-2.5 shadow-sm text-xs space-y-1">
-                      <p className="font-semibold text-[#0F1C3F]">
+                    <div className="bg-white border border-[#DCE2F2] rounded-lg px-3 py-2.5 shadow-sm text-xs space-y-1">
+                      <p className="font-semibold text-[#232B78]">
                         {point.label} · {point.fullRange}
                         {isLowest ? ' (Số dư thấp nhất)' : ''}
                       </p>
                       <div className="flex items-center justify-between gap-4 font-mono tabular-nums">
                         <span className="text-[#4B5563]">{balanceSeriesLabel}:</span>
-                        <strong className={point.closingRaw < 0 ? 'text-[#DC2626]' : 'text-[#0F1C3F]'}>
+                        <strong className={point.closingRaw < 0 ? 'text-[#DC2626]' : 'text-[#232B78]'}>
                           {formatVND(point.closingRaw)}
                         </strong>
                       </div>
@@ -374,18 +374,18 @@ export function CashflowSplitCharts({
                 type="monotone"
                 dataKey="closingScaled"
                 name={balanceSeriesLabel}
-                stroke="#142554"
+                stroke="#232B78"
                 strokeWidth={2.4}
                 fill={`url(#${syncId}-balance-fill)`}
-                dot={{ r: 3, fill: '#142554', strokeWidth: 0 }}
-                activeDot={{ r: 5, fill: '#2FD0B2', stroke: '#0F1C3F', strokeWidth: 2 }}
+                dot={{ r: 3, fill: '#232B78', strokeWidth: 0 }}
+                activeDot={{ r: 5, fill: '#DF8B42', stroke: '#232B78', strokeWidth: 2 }}
               />
               {lowestChartPoint && (
                 <ReferenceDot
                   x={lowestChartPoint.label}
                   y={lowestChartPoint.closingScaled}
                   r={6}
-                  fill={lowestChartPoint.closingRaw < 0 ? '#DC2626' : '#D97706'}
+                  fill={lowestChartPoint.closingRaw < 0 ? '#DC2626' : '#DF8B42'}
                   stroke="#FFFFFF"
                   strokeWidth={2}
                 />

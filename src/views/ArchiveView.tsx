@@ -53,7 +53,7 @@ function getAllocationStatusMeta(status: AllocationResolutionStatus): {
 } {
   switch (status) {
     case 'matched':
-      return { label: 'Đã khớp giao dịch', toneClass: 'text-[#208D79]' };
+      return { label: 'Đã khớp giao dịch', toneClass: 'text-[#1577AA]' };
     case 'capped_over_allocation':
       return { label: 'Vượt mức — Đã chặn phần vượt', toneClass: 'text-[#DC2626]' };
     case 'blocked_over_allocation':
@@ -80,7 +80,7 @@ function getAllocationStatusMeta(status: AllocationResolutionStatus): {
 function getReconciliationStatusTone(status: ReconciliationStatus): string {
   switch (status) {
     case 'reconciled':
-      return 'text-[#208D79]';
+      return 'text-[#1577AA]';
     case 'discrepancy':
       return 'text-[#DC2626]';
     case 'unreconciled':
@@ -94,7 +94,7 @@ function getReconciliationStatusTone(status: ReconciliationStatus): string {
 function getTransferStatusTone(status: InternalTransferStatus): string {
   switch (status) {
     case 'matched':
-      return 'text-[#208D79]';
+      return 'text-[#1577AA]';
     case 'cross_period':
     case 'missing_code':
       return 'text-[#D97706]';
@@ -597,8 +597,8 @@ export default function ArchiveView() {
       {/* Tiêu đề & Liên kết nguồn Google Sheet gốc */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
-          <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[#0F1C3F] text-balance">
-            Lưu trữ <span className="italic text-[#208D79]">sổ sách</span> KNA
+          <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[#232B78] text-balance">
+            Lưu trữ <span className="italic text-[#1577AA]">sổ sách</span> KNA
           </h1>
           <p className="mt-1 text-sm text-[#4B5563]">
             Sổ gốc tài chính nhập và sửa trực tiếp trên từng tab Google Sheet; phần xác nhận đối chiếu và mốc sao kê trên Web được tự động bảo toàn khi đồng bộ.
@@ -615,19 +615,19 @@ export default function ArchiveView() {
                 ? `Mở đúng tab "${activeFocusMeta.tabLabel}" (#gid=${activeSheetTabLink.gid}) trên Google Sheet`
                 : `Mở Google Sheet để sửa tab "${activeFocusMeta.tabLabel}"`
             }
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] border border-[#DFE6F7] bg-white text-[#0F1C3F] hover:bg-[#F6F8FC] transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] border border-[#DCE2F2] bg-white text-[#232B78] hover:bg-[#F7F9FC] transition-colors whitespace-nowrap shrink-0"
           >
             Mở tab {activeFocusMeta.tabLabel}
             {activeSheetTabLink.isExactTab && (
               <span className="font-mono text-[10px] text-[#6B7280]">#{activeSheetTabLink.gid}</span>
             )}
-            <ExternalLink className="w-3.5 h-3.5 text-[#208D79]" />
+            <ExternalLink className="w-3.5 h-3.5 text-[#1577AA]" />
           </a>
           <button
             type="button"
             disabled={isSyncingSheet}
             onClick={() => syncLiveGoogleSheetNow(false)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] bg-[#208D79] hover:bg-[#27AF95] text-white transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] bg-[#1D95D1] hover:bg-[#1577AA] text-white transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncingSheet ? 'animate-spin' : ''}`} />
             {isSyncingSheet ? 'Đang đồng bộ...' : 'Đồng bộ ngay'}
@@ -676,13 +676,13 @@ export default function ArchiveView() {
                 <tbody className="divide-y divide-amber-100">
                   {activeTabValidationIssues.map((iss, idx) => (
                     <tr key={`${iss.tabKey}-${iss.rowNumber}-${iss.field}-${idx}`}>
-                      <td className="px-3 py-1.5 text-right font-mono font-semibold text-[#142554]">
+                      <td className="px-3 py-1.5 text-right font-mono font-semibold text-[#232B78]">
                         {iss.rowNumber > 0 ? `#${iss.rowNumber}` : '—'}
                       </td>
                       <td className="px-3 py-1.5 font-mono text-[11px] text-[#374151] whitespace-nowrap">
                         {iss.knaRowId || iss.recordCode || 'Chưa có ID'}
                       </td>
-                      <td className="px-3 py-1.5 font-semibold text-[#0F1C3F] whitespace-nowrap">
+                      <td className="px-3 py-1.5 font-semibold text-[#232B78] whitespace-nowrap">
                         {iss.field}
                       </td>
                       <td className="px-3 py-1.5 font-mono text-[11px] text-[#6B7280] max-w-[120px] truncate">
@@ -700,7 +700,7 @@ export default function ArchiveView() {
 
       {/* Thanh chuyển 4 sổ + Bộ lọc tìm kiếm */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-1 bg-[#EEF2FA] rounded-lg overflow-x-auto">
+        <div className="flex items-center gap-1 p-1 bg-[#EEF1F9] rounded-lg overflow-x-auto">
           {(
             [
               { id: 'contracts', label: `Danh mục hợp đồng (${contractRows.length})` },
@@ -718,8 +718,8 @@ export default function ArchiveView() {
               onClick={() => setSubTab(t.id)}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 subTab === t.id
-                  ? 'bg-white text-[#0F1C3F] shadow-sm'
-                  : 'text-[#4B5563] hover:text-[#0F1C3F]'
+                  ? 'bg-white text-[#232B78] shadow-sm'
+                  : 'text-[#4B5563] hover:text-[#232B78]'
               }`}
             >
               {t.label}
@@ -735,14 +735,14 @@ export default function ArchiveView() {
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder="Tìm mã, khách hàng, mã nhóm..."
-              className="w-full sm:w-64 pl-8 pr-8 py-1.5 text-xs bg-white border border-[#DFE6F7] rounded-[7px] text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#208D79]"
+              className="w-full sm:w-64 pl-8 pr-8 py-1.5 text-xs bg-white border border-[#DCE2F2] rounded-[7px] text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#1D95D1]"
             />
             {searchTerm && (
               <button
                 type="button"
                 onClick={() => setSearchTerm('')}
                 aria-label="Xóa tìm kiếm"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#6B7280] hover:text-[#0F1C3F] cursor-pointer"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#6B7280] hover:text-[#232B78] cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -754,8 +754,8 @@ export default function ArchiveView() {
             onClick={() => setOnlyNeedsAttention((v) => !v)}
             className={`px-3 py-1.5 text-xs font-medium rounded-[7px] border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               onlyNeedsAttention
-                ? 'bg-[#FEF2F2] border-[#E7493E]/40 text-[#DC2626]'
-                : 'bg-white border-[#DFE6F7] text-[#4B5563] hover:text-[#0F1C3F]'
+                ? 'bg-[#FEF2F2] border-[#DC2626]/40 text-[#DC2626]'
+                : 'bg-white border-[#DCE2F2] text-[#4B5563] hover:text-[#232B78]'
             }`}
           >
             {onlyNeedsAttention ? 'Đang lọc: Cần xử lý' : 'Chỉ xem Cần xử lý'}
@@ -767,7 +767,7 @@ export default function ArchiveView() {
             className={`px-3 py-1.5 text-xs font-medium rounded-[7px] border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               showRemovedRecords
                 ? 'bg-[#F3F4F6] border-[#6B7280] text-[#111827]'
-                : 'bg-white border-[#DFE6F7] text-[#4B5563] hover:text-[#0F1C3F]'
+                : 'bg-white border-[#DCE2F2] text-[#4B5563] hover:text-[#232B78]'
             }`}
           >
             {showRemovedRecords
@@ -786,7 +786,7 @@ export default function ArchiveView() {
             <button
               type="button"
               onClick={() => setActiveTab('admin')}
-              className="font-semibold text-[#0F1C3F] hover:text-[#208D79] underline cursor-pointer"
+              className="font-semibold text-[#232B78] hover:text-[#1577AA] underline cursor-pointer"
             >
               Xem báo cáo nghi trùng trong Quản trị
             </button>
@@ -796,11 +796,11 @@ export default function ArchiveView() {
 
       {/* TAB 1: DANH MỤC HỢP ĐỒNG */}
       {subTab === 'contracts' && (
-        <div className="bg-white rounded-xl border border-[#DFE6F7] overflow-hidden">
+        <div className="bg-white rounded-xl border border-[#DCE2F2] overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
-                <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-xs text-[#4B5563]">
+                <tr className="bg-[#F7F9FC] border-b border-[#DCE2F2] text-xs text-[#4B5563]">
                   <th className="px-4 py-3 text-left font-medium">Mã HĐ & Pháp nhân</th>
                   <th className="px-4 py-3 text-left font-medium">Khách hàng & Loại</th>
                   <th className="px-4 py-3 text-left font-medium">Phụ trách & Thời hạn</th>
@@ -810,7 +810,7 @@ export default function ArchiveView() {
                   <th className="px-4 py-3 text-left font-medium">Mốc mở & Cần xử lý</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E5ECF8]">
+              <tbody className="divide-y divide-[#E6EBF7]">
                 {contractRows.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="px-4 py-10 text-center text-sm text-[#6B7280]">
@@ -830,22 +830,22 @@ export default function ArchiveView() {
                             : 'Đang theo dõi';
                     const statusColor =
                       row.status === 'completed'
-                        ? 'text-[#208D79]'
+                        ? 'text-[#1577AA]'
                         : row.status === 'overdue'
                           ? 'text-[#DC2626]'
                           : row.status === 'missing_date'
                             ? 'text-[#D97706]'
-                            : 'text-[#142554]';
+                            : 'text-[#232B78]';
 
                     const isRemoved = !isActiveRecord(contract);
                     return (
                       <tr
                         key={contract.id}
                         onClick={() => setSelectedContractId(contract.id)}
-                        className={`hover:bg-[#EEFBF9]/45 cursor-pointer transition-colors ${isRemoved ? 'bg-[#F9FAFB] opacity-75' : ''}`}
+                        className={`hover:bg-[#EDF7FD]/45 cursor-pointer transition-colors ${isRemoved ? 'bg-[#F9FAFB] opacity-75' : ''}`}
                       >
                         <td className="px-4 py-3 align-top">
-                          <p className="font-mono font-semibold text-[#0F1C3F]">{contract.code}</p>
+                          <p className="font-mono font-semibold text-[#232B78]">{contract.code}</p>
                           <p className="text-xs text-[#6B7280] mt-0.5">{entityShortName(contract.entityId)}</p>
                           {isRemoved && (
                             <p className="text-[11px] font-medium text-[#92400E] mt-0.5">
@@ -865,13 +865,13 @@ export default function ArchiveView() {
                           <p className="text-[#111827]">{contract.owner || 'Chưa gắn phụ trách'}</p>
                           <p className="mt-0.5">{contract.termLabel || contract.paymentTermsRule || '—'}</p>
                         </td>
-                        <td className="px-4 py-3 align-top text-right font-mono tabular-nums text-[#0F1C3F]">
+                        <td className="px-4 py-3 align-top text-right font-mono tabular-nums text-[#232B78]">
                           {formatVND(contract.totalValue)}
                         </td>
-                        <td className="px-4 py-3 align-top text-right font-mono tabular-nums text-[#208D79]">
+                        <td className="px-4 py-3 align-top text-right font-mono tabular-nums text-[#1577AA]">
                           <p>{formatVND(row.totalDirectReceived)}</p>
                           {row.contractOverpayment > 0 && (
-                            <p className="text-xs text-[#142554]">Dư: +{formatVND(row.contractOverpayment, true)}</p>
+                            <p className="text-xs text-[#232B78]">Dư: +{formatVND(row.contractOverpayment, true)}</p>
                           )}
                         </td>
                         <td className="px-4 py-3 align-top text-right font-mono tabular-nums font-semibold text-[#111827]">
@@ -916,25 +916,25 @@ export default function ArchiveView() {
         <div className="space-y-6">
           {/* 4 chỉ số đối chiếu Tiền thực thu vs Phân bổ hợp đồng */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-            <div className="bg-white rounded-xl border border-[#DFE6F7] p-4">
+            <div className="bg-white rounded-xl border border-[#DCE2F2] p-4">
               <p className="text-xs font-medium text-[#4B5563]">Tiền thực thu hoạt động</p>
-              <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-[#0F1C3F]">
+              <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-[#232B78]">
                 {formatVND(scopedAllocationAnalysis.totalOperatingInflowCash, true)}
               </p>
               <p className="mt-1 text-[11px] text-[#6B7280]">
                 Nguồn duy nhất từ sổ Giao dịch thu chi
               </p>
             </div>
-            <div className="bg-white rounded-xl border border-[#DFE6F7] p-4">
+            <div className="bg-white rounded-xl border border-[#DCE2F2] p-4">
               <p className="text-xs font-medium text-[#4B5563]">Đã phân bổ vào hợp đồng</p>
-              <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-[#208D79]">
+              <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-[#1577AA]">
                 {formatVND(scopedAllocationAnalysis.totalAppliedAllocatedCash, true)}
               </p>
               <p className="mt-1 text-[11px] text-[#6B7280]">
                 {scopedAllocationAnalysis.appliedAllocations.length} dòng phân bổ hợp lệ
               </p>
             </div>
-            <div className="bg-white rounded-xl border border-[#DFE6F7] p-4">
+            <div className="bg-white rounded-xl border border-[#DCE2F2] p-4">
               <p className="text-xs font-medium text-[#4B5563]">Tiền thực chưa phân bổ</p>
               <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-[#D97706]">
                 {formatVND(scopedAllocationAnalysis.totalUnallocatedOperatingCash, true)}
@@ -943,7 +943,7 @@ export default function ArchiveView() {
                 {scopedAllocationAnalysis.unallocatedOperatingTransactions.length} giao dịch còn số dư chưa gắn HĐ
               </p>
             </div>
-            <div className="bg-white rounded-xl border border-[#DFE6F7] p-4">
+            <div className="bg-white rounded-xl border border-[#DCE2F2] p-4">
               <p className="text-xs font-medium text-[#4B5563]">Chưa ghép / Phần vượt bị chặn</p>
               <p
                 className={`mt-1 text-xl font-semibold font-mono tabular-nums ${
@@ -951,7 +951,7 @@ export default function ArchiveView() {
                     scopedAllocationAnalysis.totalBlockedExcessAmount >
                   0
                     ? 'text-[#DC2626]'
-                    : 'text-[#208D79]'
+                    : 'text-[#1577AA]'
                 }`}
               >
                 {formatVND(
@@ -970,8 +970,8 @@ export default function ArchiveView() {
           {/* Danh sách cảnh báo vượt mức & khoản chưa ghép kèm gợi ý */}
           {(scopedAllocationAnalysis.overAllocatedTransactions.length > 0 ||
             scopedAllocationAnalysis.unmatchedAllocations.length > 0) && (
-            <section className="bg-white rounded-xl border border-[#E7493E]/35 overflow-hidden">
-              <div className="px-5 py-3.5 bg-[#FEF2F2] border-b border-[#E7493E]/25 flex flex-wrap items-center justify-between gap-2">
+            <section className="bg-white rounded-xl border border-[#DC2626]/35 overflow-hidden">
+              <div className="px-5 py-3.5 bg-[#FEF2F2] border-b border-[#DC2626]/25 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-semibold text-[#991B1B]">
                     Danh sách cần ghép & Cảnh báo phân bổ vượt mức
@@ -982,14 +982,14 @@ export default function ArchiveView() {
                 </div>
               </div>
 
-              <div className="divide-y divide-[#E5ECF8]">
+              <div className="divide-y divide-[#E6EBF7]">
                 {scopedAllocationAnalysis.overAllocatedTransactions.map((summary) => (
                   <div key={`over-${summary.transaction.id}`} className="p-4 text-xs bg-[#FFFBFB]">
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div>
                         <p className="font-semibold text-[#DC2626]">
                           Phân bổ vượt mức giao dịch gốc:{' '}
-                          <span className="font-mono text-[#0F1C3F]">
+                          <span className="font-mono text-[#232B78]">
                             {summary.transaction.statementCode || summary.transaction.knaRowId || summary.transaction.id}
                           </span>
                         </p>
@@ -998,7 +998,7 @@ export default function ArchiveView() {
                         </p>
                       </div>
                       <div className="text-right font-mono tabular-nums">
-                        <p className="text-[#0F1C3F]">
+                        <p className="text-[#232B78]">
                           Tiền gốc: <strong>{formatVND(summary.transaction.amount)}</strong>
                         </p>
                         <p className="text-[#DC2626] font-semibold">
@@ -1016,7 +1016,7 @@ export default function ArchiveView() {
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="space-y-0.5">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono font-semibold text-[#0F1C3F]">
+                            <span className="font-mono font-semibold text-[#232B78]">
                               {item.allocation.contractCode || '(Chưa nhập mã HĐ)'}
                               {item.allocation.installmentCode ? ` · ${item.allocation.installmentCode}` : ''}
                             </span>
@@ -1035,23 +1035,23 @@ export default function ArchiveView() {
                           )}
                         </div>
                         <div className="text-right font-mono tabular-nums shrink-0">
-                          <p className="font-semibold text-[#0F1C3F]">{formatVND(item.allocation.allocatedAmount)}</p>
+                          <p className="font-semibold text-[#232B78]">{formatVND(item.allocation.allocatedAmount)}</p>
                           <p className="text-[11px] text-[#6B7280]">Chưa tính vào công nợ</p>
                         </div>
                       </div>
 
                       {item.suggestions.length > 0 && (
-                        <div className="rounded-lg bg-[#F6F8FC] border border-[#DFE6F7] p-3 space-y-1.5">
-                          <p className="font-semibold text-[#0F1C3F]">
+                        <div className="rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] p-3 space-y-1.5">
+                          <p className="font-semibold text-[#232B78]">
                             Gợi ý giao dịch thu phù hợp trên sổ Giao dịch thu chi:
                           </p>
                           {item.suggestions.map((sug) => (
                             <div
                               key={sug.transactionId}
-                              className="flex flex-wrap items-center justify-between gap-2 py-1 border-t border-[#E5ECF8] first:border-t-0"
+                              className="flex flex-wrap items-center justify-between gap-2 py-1 border-t border-[#E6EBF7] first:border-t-0"
                             >
                               <div className="min-w-0">
-                                <span className="font-mono font-semibold text-[#208D79]">
+                                <span className="font-mono font-semibold text-[#1577AA]">
                                   {sug.statementCode || sug.knaRowId || sug.transactionId}
                                 </span>
                                 {sug.knaRowId && sug.statementCode && (
@@ -1061,10 +1061,10 @@ export default function ArchiveView() {
                                 <span className="font-mono text-[#4B5563]">{formatDateVN(sug.date)}</span>
                                 <span className="mx-1.5 text-[#9CA3AF]">·</span>
                                 <span className="text-[#111827]">{sug.description}</span>
-                                <span className="block text-[11px] text-[#208D79]">{sug.matchReason}</span>
+                                <span className="block text-[11px] text-[#1577AA]">{sug.matchReason}</span>
                               </div>
                               <div className="text-right font-mono tabular-nums shrink-0">
-                                <p className="font-semibold text-[#0F1C3F]">
+                                <p className="font-semibold text-[#232B78]">
                                   Còn trống: {formatVND(sug.remainingUnallocated, true)}
                                 </p>
                                 <p className="text-[11px] text-[#6B7280]">
@@ -1083,10 +1083,10 @@ export default function ArchiveView() {
           )}
 
           {/* Bảng toàn bộ dòng phân bổ Tiền thực nhận */}
-          <div className="bg-white rounded-xl border border-[#DFE6F7] overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-[#E5ECF8] flex flex-wrap items-center justify-between gap-2">
+          <div className="bg-white rounded-xl border border-[#DCE2F2] overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#E6EBF7] flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-semibold text-[#0F1C3F]">
+                <h2 className="text-sm font-semibold text-[#232B78]">
                   Bảng phân bổ Tiền thực nhận vào Hợp đồng & Đợt thu ({filteredResolvedAllocations.length})
                 </h2>
                 <p className="text-xs text-[#6B7280] mt-0.5">
@@ -1097,7 +1097,7 @@ export default function ArchiveView() {
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
-                  <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-xs text-[#4B5563]">
+                  <tr className="bg-[#F7F9FC] border-b border-[#DCE2F2] text-xs text-[#4B5563]">
                     <th className="px-4 py-3 text-left font-medium">Ngày & Giao dịch gốc</th>
                     <th className="px-4 py-3 text-left font-medium">Pháp nhân & Hợp đồng</th>
                     <th className="px-4 py-3 text-left font-medium">Mã đợt & Lệch ngày</th>
@@ -1105,7 +1105,7 @@ export default function ArchiveView() {
                     <th className="px-4 py-3 text-left font-medium">Trạng thái đối chiếu</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E5ECF8]">
+                <tbody className="divide-y divide-[#E6EBF7]">
                   {filteredResolvedAllocations.length === 0 && removedReceiptAllocations.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="px-4 py-10 text-center text-sm text-[#6B7280]">
@@ -1117,8 +1117,8 @@ export default function ArchiveView() {
                       {paginatedReceipts.items.map((r) => {
                         const meta = getAllocationStatusMeta(r.status);
                         return (
-                          <tr key={r.allocation.id} className="hover:bg-[#EEFBF9]/45 transition-colors">
-                            <td className="px-4 py-3 align-top font-mono tabular-nums text-xs text-[#0F1C3F]">
+                          <tr key={r.allocation.id} className="hover:bg-[#EDF7FD]/45 transition-colors">
+                            <td className="px-4 py-3 align-top font-mono tabular-nums text-xs text-[#232B78]">
                               <p className="font-semibold">{formatDateVN(r.effectiveDate)}</p>
                               <p className="text-[#4B5563] mt-0.5">
                                 {r.matchedTransaction?.statementCode ||
@@ -1133,7 +1133,7 @@ export default function ArchiveView() {
                               )}
                             </td>
                             <td className="px-4 py-3 align-top">
-                              <p className="font-mono font-semibold text-[#0F1C3F]">
+                              <p className="font-mono font-semibold text-[#232B78]">
                                 {r.allocation.contractCode || '—'}
                               </p>
                               <p className="text-xs text-[#111827] mt-0.5">
@@ -1145,7 +1145,7 @@ export default function ArchiveView() {
                               </p>
                             </td>
                             <td className="px-4 py-3 align-top text-xs">
-                              <p className="font-mono font-semibold text-[#142554]">
+                              <p className="font-mono font-semibold text-[#232B78]">
                                 {r.allocation.installmentCode || 'Chưa gắn đợt'}
                               </p>
                               <p className="font-mono tabular-nums text-[#6B7280] mt-0.5">
@@ -1159,7 +1159,7 @@ export default function ArchiveView() {
                                     +{r.delayDays} ngày (trễ)
                                   </span>
                                 ) : (
-                                  <span className="text-[#208D79]">
+                                  <span className="text-[#1577AA]">
                                     {r.delayDays === 0 ? 'Đúng hạn' : `${r.delayDays} ngày (sớm)`}
                                   </span>
                                 )}
@@ -1168,7 +1168,7 @@ export default function ArchiveView() {
                             <td className="px-4 py-3 align-top text-right font-mono tabular-nums">
                               <p
                                 className={`font-semibold ${
-                                  r.appliedAmount > 0 ? 'text-[#208D79]' : 'text-[#6B7280]'
+                                  r.appliedAmount > 0 ? 'text-[#1577AA]' : 'text-[#6B7280]'
                                 }`}
                               >
                                 {formatVND(r.appliedAmount)}
@@ -1248,10 +1248,10 @@ export default function ArchiveView() {
           </div>
 
           {/* Danh sách Tiền thực thu hoạt động chưa phân bổ vào hợp đồng */}
-          <section className="bg-white rounded-xl border border-[#DFE6F7] overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-[#E5ECF8] flex flex-wrap items-center justify-between gap-2">
+          <section className="bg-white rounded-xl border border-[#DCE2F2] overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#E6EBF7] flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-semibold text-[#0F1C3F]">
+                <h2 className="text-sm font-semibold text-[#232B78]">
                   Tiền thực thu hoạt động chưa phân bổ vào hợp đồng ({scopedAllocationAnalysis.unallocatedOperatingTransactions.length})
                 </h2>
                 <p className="text-xs text-[#6B7280] mt-0.5">
@@ -1263,14 +1263,14 @@ export default function ArchiveView() {
               </span>
             </div>
             {scopedAllocationAnalysis.unallocatedOperatingTransactions.length === 0 ? (
-              <p className="px-5 py-6 text-xs text-[#208D79]">
+              <p className="px-5 py-6 text-xs text-[#1577AA]">
                 Toàn bộ giao dịch thực thu hoạt động đã được phân bổ đầy đủ vào hợp đồng.
               </p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead>
-                    <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-[#4B5563]">
+                    <tr className="bg-[#F7F9FC] border-b border-[#DCE2F2] text-[#4B5563]">
                       <th className="px-4 py-2.5 text-left font-medium">Ngày & Mã sao kê / ID</th>
                       <th className="px-4 py-2.5 text-left font-medium">Pháp nhân · TK</th>
                       <th className="px-4 py-2.5 text-left font-medium">Diễn giải sao kê</th>
@@ -1279,12 +1279,12 @@ export default function ArchiveView() {
                       <th className="px-4 py-2.5 text-right font-medium">Chưa phân bổ</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E5ECF8]">
+                  <tbody className="divide-y divide-[#E6EBF7]">
                     {scopedAllocationAnalysis.unallocatedOperatingTransactions.map((s) => (
-                      <tr key={s.transaction.id} className="hover:bg-[#F6F8FC]">
-                        <td className="px-4 py-2.5 font-mono tabular-nums text-[#0F1C3F]">
+                      <tr key={s.transaction.id} className="hover:bg-[#F7F9FC]">
+                        <td className="px-4 py-2.5 font-mono tabular-nums text-[#232B78]">
                           <p>{formatDateVN(s.transaction.date)}</p>
-                          <p className="text-[#208D79] font-semibold">
+                          <p className="text-[#1577AA] font-semibold">
                             {s.transaction.statementCode || '—'}
                           </p>
                           {s.transaction.knaRowId && (
@@ -1296,10 +1296,10 @@ export default function ArchiveView() {
                           <p className="font-mono text-[#6B7280]">{s.transaction.accountCode}</p>
                         </td>
                         <td className="px-4 py-2.5 text-[#111827] max-w-md">{s.transaction.description}</td>
-                        <td className="px-4 py-2.5 text-right font-mono tabular-nums text-[#0F1C3F]">
+                        <td className="px-4 py-2.5 text-right font-mono tabular-nums text-[#232B78]">
                           {formatVND(s.transaction.amount)}
                         </td>
-                        <td className="px-4 py-2.5 text-right font-mono tabular-nums text-[#208D79]">
+                        <td className="px-4 py-2.5 text-right font-mono tabular-nums text-[#1577AA]">
                           {formatVND(s.totalAppliedAllocated)}
                         </td>
                         <td className="px-4 py-2.5 text-right font-mono tabular-nums font-semibold text-[#D97706]">
@@ -1317,11 +1317,11 @@ export default function ArchiveView() {
 
       {/* TAB 3: CHI PHÍ (CHUẨN CỘT B..Y) */}
       {subTab === 'expenses' && (
-        <div className="bg-white rounded-xl border border-[#DFE6F7] overflow-hidden">
+        <div className="bg-white rounded-xl border border-[#DCE2F2] overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
-                <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-xs text-[#4B5563]">
+                <tr className="bg-[#F7F9FC] border-b border-[#DCE2F2] text-xs text-[#4B5563]">
                   <th className="px-4 py-3 text-left font-medium">Mã khoản chi &amp; Nhóm</th>
                   <th className="px-4 py-3 text-left font-medium">Nội dung &amp; Nhà cung cấp</th>
                   <th className="px-4 py-3 text-left font-medium">Kế hoạch · Hành vi chi phí</th>
@@ -1331,7 +1331,7 @@ export default function ArchiveView() {
                   <th className="px-4 py-3 text-left font-medium">Hạn thanh toán</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E5ECF8]">
+              <tbody className="divide-y divide-[#E6EBF7]">
                 {expenseRows.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="px-4 py-10 text-center text-sm text-[#6B7280]">
@@ -1345,10 +1345,10 @@ export default function ArchiveView() {
                     <tr
                       key={expense.id}
                       onClick={() => setSelectedExpense(expense)}
-                      className={`hover:bg-[#EEFBF9]/45 cursor-pointer transition-colors ${isRemoved ? 'bg-[#F9FAFB] opacity-75' : ''}`}
+                      className={`hover:bg-[#EDF7FD]/45 cursor-pointer transition-colors ${isRemoved ? 'bg-[#F9FAFB] opacity-75' : ''}`}
                     >
                       <td className="px-4 py-3 align-top">
-                        <p className="font-mono font-semibold text-[#0F1C3F]">{expense.code}</p>
+                        <p className="font-mono font-semibold text-[#232B78]">{expense.code}</p>
                         <p className="text-xs text-[#6B7280] mt-0.5">
                           {entityShortName(expense.entityId)}
                           {expense.recurringGroupCode ? ` · ${expense.recurringGroupCode}` : ''}
@@ -1364,7 +1364,7 @@ export default function ArchiveView() {
                         <p className="text-xs text-[#4B5563] truncate mt-0.5">{expense.description}</p>
                       </td>
                       <td className="px-4 py-3 align-top text-xs">
-                        <p className={expense.planType === 'unplanned' ? 'font-semibold text-[#DC2626]' : 'text-[#208D79] font-medium'}>
+                        <p className={expense.planType === 'unplanned' ? 'font-semibold text-[#DC2626]' : 'text-[#1577AA] font-medium'}>
                           {expense.planType === 'unplanned' ? 'Ngoài kế hoạch' : 'Trong kế hoạch'}
                         </p>
                         <p className="text-[#6B7280] mt-0.5">
@@ -1376,15 +1376,15 @@ export default function ArchiveView() {
                         </p>
                       </td>
                       <td className="px-4 py-3 align-top text-right font-mono tabular-nums">
-                        <p className="text-[#0F1C3F]">{formatVND(metrics.effectiveObligation)}</p>
+                        <p className="text-[#232B78]">{formatVND(metrics.effectiveObligation)}</p>
                         {metrics.variance !== 0 && (
-                          <p className={`text-xs ${metrics.variance > 0 ? 'text-[#DC2626]' : 'text-[#208D79]'}`}>
+                          <p className={`text-xs ${metrics.variance > 0 ? 'text-[#DC2626]' : 'text-[#1577AA]'}`}>
                             X: {metrics.variance > 0 ? '+' : ''}
                             {formatVND(metrics.variance, true)}
                           </p>
                         )}
                       </td>
-                      <td className="px-4 py-3 align-top text-right font-mono tabular-nums text-[#208D79]">
+                      <td className="px-4 py-3 align-top text-right font-mono tabular-nums text-[#1577AA]">
                         {formatVND(expense.actualPaidAmount)}
                       </td>
                       <td className="px-4 py-3 align-top text-right font-mono tabular-nums font-semibold text-[#111827]">
@@ -1423,17 +1423,17 @@ export default function ArchiveView() {
       {subTab === 'reconciliation' && (
         <div className="space-y-6">
           {/* 1. Bảng tổng hợp đối chiếu 12 tháng — Tách nhất quán nội bộ & Đối chiếu sao kê NH */}
-          <div className="bg-white rounded-xl border border-[#DFE6F7] overflow-hidden">
-            <div className="px-5 py-4 border-b border-[#E5ECF8] flex flex-wrap items-center justify-between gap-3">
+          <div className="bg-white rounded-xl border border-[#DCE2F2] overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#E6EBF7] flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-sm font-semibold text-[#0F1C3F]">
+                <h2 className="text-sm font-semibold text-[#232B78]">
                   Bảng đối chiếu Thu – Chi & Sao kê ngân hàng theo tháng ({selectedYear})
                 </h2>
                 <p className="text-xs text-[#6B7280] mt-0.5">
                   Tách riêng Kiểm tra nhất quán nội bộ khỏi Đối chiếu sao kê NH (Đầu + Thu − Chi = Cuối NH). Nhấp vào một tháng để xem chi tiết từng tài khoản và nhập số dư sao kê.
                 </p>
               </div>
-              <div className="flex items-center gap-1 p-1 bg-[#EEF2FA] rounded-lg">
+              <div className="flex items-center gap-1 p-1 bg-[#EEF1F9] rounded-lg">
                 {[2025, 2026, 2027].map((y) => (
                   <button
                     key={y}
@@ -1443,7 +1443,7 @@ export default function ArchiveView() {
                       setEditingCheckpointAccountId(null);
                     }}
                     className={`px-3 py-1 text-xs font-mono font-medium rounded-md cursor-pointer ${
-                      selectedYear === y ? 'bg-white text-[#0F1C3F] shadow-sm' : 'text-[#4B5563]'
+                      selectedYear === y ? 'bg-white text-[#232B78] shadow-sm' : 'text-[#4B5563]'
                     }`}
                   >
                     {y}
@@ -1455,7 +1455,7 @@ export default function ArchiveView() {
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead>
-                  <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-[#4B5563]">
+                  <tr className="bg-[#F7F9FC] border-b border-[#DCE2F2] text-[#4B5563]">
                     <th className="px-4 py-2.5 text-left font-medium">Tháng</th>
                     <th className="px-3 py-2.5 text-right font-medium">Thu hoạt động</th>
                     <th className="px-3 py-2.5 text-right font-medium">Chi hoạt động</th>
@@ -1466,7 +1466,7 @@ export default function ArchiveView() {
                     <th className="px-4 py-2.5 text-left font-medium">Đối chiếu sao kê NH</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E5ECF8] font-mono tabular-nums">
+                <tbody className="divide-y divide-[#E6EBF7] font-mono tabular-nums">
                   {monthlyRows.map((m) => {
                     const isSelected = m.monthKey === effectiveSelectedMonthKey;
                     const internalExceptionTotal =
@@ -1479,11 +1479,11 @@ export default function ArchiveView() {
                           setEditingCheckpointAccountId(null);
                         }}
                         className={`cursor-pointer transition-colors ${
-                          isSelected ? 'bg-[#EEFBF9]' : 'hover:bg-[#F6F8FC]'
+                          isSelected ? 'bg-[#EDF7FD]' : 'hover:bg-[#F7F9FC]'
                         }`}
                       >
                         <td className="px-4 py-2.5 font-sans">
-                          <span className="font-semibold text-[#0F1C3F]">
+                          <span className="font-semibold text-[#232B78]">
                             Tháng {m.monthIndex}/{selectedYear}
                           </span>
                           {m.transactionCount > 0 && (
@@ -1492,13 +1492,13 @@ export default function ArchiveView() {
                             </span>
                           )}
                         </td>
-                        <td className="px-3 py-2.5 text-right text-[#208D79]">
+                        <td className="px-3 py-2.5 text-right text-[#1577AA]">
                           {m.operatingIn > 0 ? formatVND(m.operatingIn, true) : '—'}
                         </td>
-                        <td className="px-3 py-2.5 text-right text-[#E7493E]">
+                        <td className="px-3 py-2.5 text-right text-[#DC2626]">
                           {m.operatingOut > 0 ? formatVND(m.operatingOut, true) : '—'}
                         </td>
-                        <td className="px-3 py-2.5 text-right text-[#142554]">
+                        <td className="px-3 py-2.5 text-right text-[#232B78]">
                           {m.otherIn > 0 || m.otherOut > 0
                             ? `+${formatVND(m.otherIn, true)} / -${formatVND(m.otherOut, true)}`
                             : '—'}
@@ -1511,7 +1511,7 @@ export default function ArchiveView() {
                           ) : (
                             <div className="space-y-0.5">
                               {m.matchedInternalEliminatedVolume > 0 && (
-                                <p className="text-[#208D79]">
+                                <p className="text-[#1577AA]">
                                   Loại trừ: {formatVND(m.matchedInternalEliminatedVolume, true)}
                                 </p>
                               )}
@@ -1534,7 +1534,7 @@ export default function ArchiveView() {
                             m.netFlow === 0
                               ? 'text-[#6B7280]'
                               : m.netFlow > 0
-                                ? 'text-[#0F1C3F]'
+                                ? 'text-[#232B78]'
                                 : 'text-[#DC2626]'
                           }`}
                         >
@@ -1544,7 +1544,7 @@ export default function ArchiveView() {
                           {m.internalConsistencyStatus === 'no_data' ? (
                             <span className="text-[#6B7280]">Chưa có dữ liệu</span>
                           ) : m.internalConsistencyStatus === 'ok' ? (
-                            <span className="font-semibold text-[#208D79]">Nhất quán</span>
+                            <span className="font-semibold text-[#1577AA]">Nhất quán</span>
                           ) : (
                             <div>
                               <span className="font-semibold text-[#D97706]">Cần rà soát</span>
@@ -1593,10 +1593,10 @@ export default function ArchiveView() {
 
           {/* 2. Đối chiếu chi tiết theo từng tài khoản ngân hàng (Đầu + Thu − Chi = Cuối sao kê NH) */}
           {selectedMonthRow && (
-            <section className="bg-white rounded-xl border border-[#DFE6F7] overflow-hidden">
-              <div className="px-5 py-4 border-b border-[#E5ECF8] flex flex-wrap items-start justify-between gap-3">
+            <section className="bg-white rounded-xl border border-[#DCE2F2] overflow-hidden">
+              <div className="px-5 py-4 border-b border-[#E6EBF7] flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <h3 className="text-sm font-semibold text-[#0F1C3F]">
+                  <h3 className="text-sm font-semibold text-[#232B78]">
                     Đối chiếu theo từng tài khoản — Tháng {selectedMonthRow.monthIndex}/{selectedYear}
                   </h3>
                   <p className="text-xs text-[#4B5563] mt-0.5">
@@ -1620,7 +1620,7 @@ export default function ArchiveView() {
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead>
-                      <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-[#4B5563]">
+                      <tr className="bg-[#F7F9FC] border-b border-[#DCE2F2] text-[#4B5563]">
                         <th className="px-4 py-2.5 text-left font-medium">Tài khoản · Pháp nhân</th>
                         <th className="px-3 py-2.5 text-right font-medium">Số dư đầu kỳ</th>
                         <th className="px-3 py-2.5 text-right font-medium">Thu trong kỳ</th>
@@ -1631,14 +1631,14 @@ export default function ArchiveView() {
                         <th className="px-4 py-2.5 text-left font-medium">Trạng thái & Sao kê</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#E5ECF8] font-mono tabular-nums">
+                    <tbody className="divide-y divide-[#E6EBF7] font-mono tabular-nums">
                       {selectedMonthRow.accountReconciliations.map((acc) => {
                         const isEditing = editingCheckpointAccountId === acc.accountId;
                         return (
                           <React.Fragment key={acc.accountId}>
-                            <tr className="hover:bg-[#F6F8FC]">
+                            <tr className="hover:bg-[#F7F9FC]">
                               <td className="px-4 py-2.5 font-sans">
-                                <p className="font-semibold text-[#0F1C3F] font-mono">
+                                <p className="font-semibold text-[#232B78] font-mono">
                                   {acc.accountCode}
                                 </p>
                                 <p className="text-[11px] text-[#6B7280]">
@@ -1649,19 +1649,19 @@ export default function ArchiveView() {
                                 <p>{formatVND(acc.openingBalance, true)}</p>
                                 <p className="text-[10px] font-sans text-[#6B7280]">{acc.openingBasisNote}</p>
                               </td>
-                              <td className="px-3 py-2.5 text-right text-[#208D79]">
+                              <td className="px-3 py-2.5 text-right text-[#1577AA]">
                                 {acc.totalInflow > 0 ? `+${formatVND(acc.totalInflow, true)}` : '—'}
                               </td>
-                              <td className="px-3 py-2.5 text-right text-[#E7493E]">
+                              <td className="px-3 py-2.5 text-right text-[#DC2626]">
                                 {acc.totalOutflow > 0 ? `-${formatVND(acc.totalOutflow, true)}` : '—'}
                               </td>
-                              <td className="px-3 py-2.5 text-right font-semibold text-[#0F1C3F]">
+                              <td className="px-3 py-2.5 text-right font-semibold text-[#232B78]">
                                 {formatVND(acc.ledgerClosingBalance, true)}
                               </td>
                               <td className="px-3 py-2.5 text-right">
                                 {acc.bankClosingBalance !== null ? (
                                   <div>
-                                    <p className="font-semibold text-[#142554]">
+                                    <p className="font-semibold text-[#232B78]">
                                       {formatVND(acc.bankClosingBalance, true)}
                                     </p>
                                     {acc.checkpoint && (
@@ -1679,7 +1679,7 @@ export default function ArchiveView() {
                                   acc.bankVariance === null
                                     ? 'text-[#6B7280]'
                                     : acc.bankVariance === 0
-                                      ? 'text-[#208D79]'
+                                      ? 'text-[#1577AA]'
                                       : 'text-[#DC2626]'
                                 }`}
                               >
@@ -1702,7 +1702,7 @@ export default function ArchiveView() {
                                         ? setEditingCheckpointAccountId(null)
                                         : openCheckpointEditor(acc)
                                     }
-                                    className="text-[11px] font-medium text-[#208D79] hover:text-[#176B5C] cursor-pointer"
+                                    className="text-[11px] font-medium text-[#1577AA] hover:text-[#1577AA] cursor-pointer"
                                   >
                                     {isEditing
                                       ? 'Đóng biểu mẫu'
@@ -1723,7 +1723,7 @@ export default function ArchiveView() {
                               </td>
                             </tr>
                             {isEditing && (
-                              <tr className="bg-[#F6F8FC]">
+                              <tr className="bg-[#F7F9FC]">
                                 <td colSpan={8} className="px-5 py-4 font-sans">
                                   <form
                                     onSubmit={(e) => handleSaveCheckpoint(e, acc)}
@@ -1738,7 +1738,7 @@ export default function ArchiveView() {
                                         required
                                         value={cpBalanceInput}
                                         onChange={(e) => setCpBalanceInput(e.target.value)}
-                                        className="w-full px-2.5 py-1.5 bg-white border border-[#DFE6F7] rounded-[7px] font-mono text-xs focus:outline-none focus:border-[#208D79]"
+                                        className="w-full px-2.5 py-1.5 bg-white border border-[#DCE2F2] rounded-[7px] font-mono text-xs focus:outline-none focus:border-[#1D95D1]"
                                       />
                                     </div>
                                     <div>
@@ -1750,7 +1750,7 @@ export default function ArchiveView() {
                                         required
                                         value={cpDateInput}
                                         onChange={(e) => setCpDateInput(e.target.value)}
-                                        className="w-full px-2.5 py-1.5 bg-white border border-[#DFE6F7] rounded-[7px] font-mono text-xs focus:outline-none focus:border-[#208D79]"
+                                        className="w-full px-2.5 py-1.5 bg-white border border-[#DCE2F2] rounded-[7px] font-mono text-xs focus:outline-none focus:border-[#1D95D1]"
                                       />
                                     </div>
                                     <div>
@@ -1763,7 +1763,7 @@ export default function ArchiveView() {
                                         value={cpSourceLabelInput}
                                         onChange={(e) => setCpSourceLabelInput(e.target.value)}
                                         placeholder="VD: Sao kê Vietcombank T12/2026"
-                                        className="w-full px-2.5 py-1.5 bg-white border border-[#DFE6F7] rounded-[7px] text-xs focus:outline-none focus:border-[#208D79]"
+                                        className="w-full px-2.5 py-1.5 bg-white border border-[#DCE2F2] rounded-[7px] text-xs focus:outline-none focus:border-[#1D95D1]"
                                       />
                                     </div>
                                     <div>
@@ -1775,21 +1775,21 @@ export default function ArchiveView() {
                                         value={cpSourceRefInput}
                                         onChange={(e) => setCpSourceRefInput(e.target.value)}
                                         placeholder="VD: SK-VCB-202612"
-                                        className="w-full px-2.5 py-1.5 bg-white border border-[#DFE6F7] rounded-[7px] font-mono text-xs focus:outline-none focus:border-[#208D79]"
+                                        className="w-full px-2.5 py-1.5 bg-white border border-[#DCE2F2] rounded-[7px] font-mono text-xs focus:outline-none focus:border-[#1D95D1]"
                                       />
                                     </div>
                                     <div className="flex items-center gap-2">
                                       <button
                                         type="submit"
                                         disabled={cpSaving}
-                                        className="px-3.5 py-1.5 rounded-[7px] bg-[#142554] hover:bg-[#1C3475] text-white text-xs font-medium disabled:opacity-60 cursor-pointer"
+                                        className="px-3.5 py-1.5 rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white text-xs font-medium disabled:opacity-60 cursor-pointer"
                                       >
                                         {cpSaving ? 'Đang lưu...' : 'Lưu mốc sao kê'}
                                       </button>
                                       <button
                                         type="button"
                                         onClick={() => setEditingCheckpointAccountId(null)}
-                                        className="px-3 py-1.5 rounded-[7px] border border-[#DFE6F7] bg-white text-xs text-[#4B5563] cursor-pointer"
+                                        className="px-3 py-1.5 rounded-[7px] border border-[#DCE2F2] bg-white text-xs text-[#4B5563] cursor-pointer"
                                       >
                                         Hủy
                                       </button>
@@ -1814,10 +1814,10 @@ export default function ArchiveView() {
           )}
 
           {/* 3. Kiểm tra ghép cặp Chuyển nội bộ — Dùng cùng quy tắc thống nhất trên mọi báo cáo */}
-          <section className="bg-white rounded-xl border border-[#DFE6F7] p-5">
+          <section className="bg-white rounded-xl border border-[#DCE2F2] p-5">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
-                <h3 className="text-sm font-semibold text-[#0F1C3F]">
+                <h3 className="text-sm font-semibold text-[#232B78]">
                   Kiểm tra ghép cặp Chuyển nội bộ ({transferGroups.length} nhóm)
                 </h3>
                 <p className="text-xs text-[#6B7280] mt-0.5">
@@ -1828,7 +1828,7 @@ export default function ArchiveView() {
             {transferGroups.length === 0 ? (
               <p className="mt-3 text-xs text-[#6B7280]">Chưa có giao dịch chuyển nội bộ nào trong sổ.</p>
             ) : (
-              <div className="mt-3 divide-y divide-[#E5ECF8]">
+              <div className="mt-3 divide-y divide-[#E6EBF7]">
                 {transferGroups.map((g) => (
                   <div
                     key={g.groupCode}
@@ -1836,7 +1836,7 @@ export default function ArchiveView() {
                   >
                     <div className="space-y-0.5">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono font-semibold text-[#0F1C3F]">{g.groupCode}</span>
+                        <span className="font-mono font-semibold text-[#232B78]">{g.groupCode}</span>
                         <span className="text-[#9CA3AF]">·</span>
                         <span className="font-mono text-[#4B5563]">
                           Kỳ: {g.monthsSpan.join(' → ') || '—'}
@@ -1877,24 +1877,24 @@ export default function ArchiveView() {
           </section>
 
           {/* 4. Cầu nối số dư: Báo cáo tháng ↔ Dự báo 13 tuần */}
-          <section className="bg-white rounded-xl border border-[#DFE6F7] overflow-hidden">
-            <div className="px-5 py-4 border-b border-[#E5ECF8] flex flex-wrap items-center justify-between gap-2">
+          <section className="bg-white rounded-xl border border-[#DCE2F2] overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#E6EBF7] flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-sm font-semibold text-[#0F1C3F]">
+                <h3 className="text-sm font-semibold text-[#232B78]">
                   Cầu nối số dư: Sổ quỹ & Báo cáo tháng ↔ Dự báo 13 tuần
                 </h3>
                 <p className="text-xs text-[#6B7280] mt-0.5">
                   Giải thích chi tiết số dư đầu Tuần 1 của Dự báo 13 tuần tại ngày {formatDateVN(cashBalanceBridge.referenceDateISO)} (mốc đầu kỳ {formatDateVN(cashBalanceBridge.effectiveOpeningDate)}).
                 </p>
               </div>
-              <span className="font-mono tabular-nums text-xs font-semibold text-[#0F1C3F]">
+              <span className="font-mono tabular-nums text-xs font-semibold text-[#232B78]">
                 Đầu Tuần 1: {formatVND(cashBalanceBridge.reconciledForecastOpeningCash)}
               </span>
             </div>
-            <div className="divide-y divide-[#E5ECF8] text-xs">
+            <div className="divide-y divide-[#E6EBF7] text-xs">
               <div className="px-5 py-2.5 flex items-center justify-between gap-4">
                 <span className="text-[#374151]">1. Tổng số dư đầu kỳ các tài khoản sổ quỹ</span>
-                <span className="font-mono tabular-nums font-medium text-[#0F1C3F]">
+                <span className="font-mono tabular-nums font-medium text-[#232B78]">
                   {formatVND(cashBalanceBridge.cashbookOpeningTotal)}
                 </span>
               </div>
@@ -1915,7 +1915,7 @@ export default function ArchiveView() {
                 </span>
                 <span
                   className={`font-mono tabular-nums font-medium ${
-                    cashBalanceBridge.operatingNetInWindow >= 0 ? 'text-[#208D79]' : 'text-[#E7493E]'
+                    cashBalanceBridge.operatingNetInWindow >= 0 ? 'text-[#1577AA]' : 'text-[#DC2626]'
                   }`}
                 >
                   {cashBalanceBridge.operatingNetInWindow >= 0 ? '+' : ''}
@@ -1928,7 +1928,7 @@ export default function ArchiveView() {
                 </span>
                 <span
                   className={`font-mono tabular-nums font-medium ${
-                    cashBalanceBridge.otherFinanceNetInWindow >= 0 ? 'text-[#208D79]' : 'text-[#E7493E]'
+                    cashBalanceBridge.otherFinanceNetInWindow >= 0 ? 'text-[#1577AA]' : 'text-[#DC2626]'
                   }`}
                 >
                   {cashBalanceBridge.otherFinanceNetInWindow >= 0 ? '+' : ''}
@@ -1939,7 +1939,7 @@ export default function ArchiveView() {
                 <span className="text-[#374151]">
                   {cashBalanceBridge.workspaceOpeningAdjustment !== 0 ? '5.' : '4.'} Chuyển nội bộ đã khớp đủ chứng từ trong cửa sổ (Đã loại trừ hợp nhất: {formatVND(cashBalanceBridge.eliminatedMatchedInternalVolume, true)})
                 </span>
-                <span className="font-mono tabular-nums text-[#208D79]">0 ₫</span>
+                <span className="font-mono tabular-nums text-[#1577AA]">0 ₫</span>
               </div>
               <div className="px-5 py-2.5 flex items-center justify-between gap-4">
                 <span className="text-[#374151]">
@@ -1966,11 +1966,11 @@ export default function ArchiveView() {
                   </span>
                 </div>
               )}
-              <div className="px-5 py-3 flex items-center justify-between gap-4 bg-[#F6F8FC] font-semibold">
-                <span className="text-[#0F1C3F]">
+              <div className="px-5 py-3 flex items-center justify-between gap-4 bg-[#F7F9FC] font-semibold">
+                <span className="text-[#232B78]">
                   = Số dư tiền theo sổ đầu Tuần 1 (Chưa trừ tiền hạn chế sử dụng)
                 </span>
-                <span className="font-mono tabular-nums text-sm text-[#0F1C3F]">
+                <span className="font-mono tabular-nums text-sm text-[#232B78]">
                   {formatVND(cashBalanceBridge.reconciledForecastOpeningCash)}
                 </span>
               </div>
@@ -1989,7 +1989,7 @@ export default function ArchiveView() {
           </section>
 
           {/* 5. Nhật ký giao dịch thu chi */}
-          <div className="bg-white rounded-xl border border-[#DFE6F7] overflow-hidden">
+          <div className="bg-white rounded-xl border border-[#DCE2F2] overflow-hidden">
             {activeUnlockWindow && (
               <div className="px-5 py-3 bg-[#FEF2F2] border-b border-[#DC2626]/25 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex items-start gap-2 text-[#991B1B]">
@@ -2040,9 +2040,9 @@ export default function ArchiveView() {
                 </button>
               </div>
             )}
-            <div className="px-5 py-3.5 border-b border-[#E5ECF8] flex flex-wrap items-center justify-between gap-2">
+            <div className="px-5 py-3.5 border-b border-[#E6EBF7] flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-sm font-semibold text-[#0F1C3F]">
+                <h3 className="text-sm font-semibold text-[#232B78]">
                   Nhật ký giao dịch thu chi ({filteredTransactions.length} dòng)
                 </h3>
                 <p className="text-xs text-[#6B7280] mt-0.5">
@@ -2053,7 +2053,7 @@ export default function ArchiveView() {
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead>
-                  <tr className="bg-[#F6F8FC] border-b border-[#DFE6F7] text-[#4B5563]">
+                  <tr className="bg-[#F7F9FC] border-b border-[#DCE2F2] text-[#4B5563]">
                     <th className="px-4 py-2.5 text-left font-medium">Ngày & Sao kê</th>
                     <th className="px-4 py-2.5 text-left font-medium">Pháp nhân · TK</th>
                     <th className="px-4 py-2.5 text-left font-medium">Nhóm dòng tiền</th>
@@ -2062,7 +2062,7 @@ export default function ArchiveView() {
                     <th className="px-4 py-2.5 text-right font-medium">Số tiền</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E5ECF8]">
+                <tbody className="divide-y divide-[#E6EBF7]">
                   {paginatedTransactions.items.map((tx) => {
                     const group = resolveTransactionFlowGroup(tx);
                     const groupLabel =
@@ -2086,7 +2086,7 @@ export default function ArchiveView() {
                     return (
                       <tr
                         key={tx.id}
-                        className={`hover:bg-[#F6F8FC] ${
+                        className={`hover:bg-[#F7F9FC] ${
                           tx.syncReviewRequired
                             ? 'bg-[#FFFBEB]/55'
                             : isRemoved
@@ -2094,7 +2094,7 @@ export default function ArchiveView() {
                               : ''
                         }`}
                       >
-                        <td className="px-4 py-2.5 font-mono tabular-nums text-[#0F1C3F]">
+                        <td className="px-4 py-2.5 font-mono tabular-nums text-[#232B78]">
                           <div className="flex items-center gap-1">
                             <span>{formatDateVN(tx.date)}</span>
                             {isLocked && (
@@ -2125,7 +2125,7 @@ export default function ArchiveView() {
                         <td className="px-4 py-2.5 text-[#111827] max-w-md">
                           <p>{tx.description}</p>
                           {tx.adjustmentOfId && (
-                            <p className="text-[11px] font-medium text-[#142554] bg-[#EEF2FA] inline-block px-1.5 py-0.5 rounded mt-1">
+                            <p className="text-[11px] font-medium text-[#232B78] bg-[#EEF1F9] inline-block px-1.5 py-0.5 rounded mt-1">
                               Bút toán điều chỉnh cho {tx.adjustmentOfId}
                               {tx.adjustmentReason ? ` · ${tx.adjustmentReason}` : ''}
                             </p>
@@ -2148,7 +2148,7 @@ export default function ArchiveView() {
                                 type="button"
                                 disabled={acknowledgingTxId === tx.id}
                                 onClick={() => handleAcknowledgeTxReview(tx.id)}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#142554] hover:bg-[#1C3475] text-white font-medium disabled:opacity-50 cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#232B78] hover:bg-[#2D3791] text-white font-medium disabled:opacity-50 cursor-pointer"
                               >
                                 <CheckCircle2 className="w-3 h-3" />
                                 {acknowledgingTxId === tx.id ? 'Đang xác nhận...' : 'Xác nhận đã rà soát'}
@@ -2160,7 +2160,7 @@ export default function ArchiveView() {
                           <p
                             className={`font-semibold ${
                               hasVoucher
-                                ? 'text-[#208D79]'
+                                ? 'text-[#1577AA]'
                                 : tx.confirmedByAccounting
                                   ? 'text-[#D97706]'
                                   : 'text-[#DC2626]'
@@ -2178,7 +2178,7 @@ export default function ArchiveView() {
                             </p>
                           )}
                           {!tx.syncReviewRequired && tx.syncReviewedAt && (
-                            <p className="text-[10px] text-[#208D79]">
+                            <p className="text-[10px] text-[#1577AA]">
                               Đã rà soát{tx.syncReviewedByEmail ? ` · ${tx.syncReviewedByEmail}` : ''}
                             </p>
                           )}
@@ -2187,7 +2187,7 @@ export default function ArchiveView() {
                               type="button"
                               disabled={togglingTxId === tx.id}
                               onClick={() => handleToggleTxConfirm(tx.id, !tx.confirmedByAccounting)}
-                              className="mt-0.5 text-[11px] text-[#208D79] hover:text-[#176B5C] font-medium disabled:opacity-50 cursor-pointer"
+                              className="mt-0.5 text-[11px] text-[#1577AA] hover:text-[#1577AA] font-medium disabled:opacity-50 cursor-pointer"
                             >
                               {togglingTxId === tx.id
                                 ? 'Đang cập nhật...'
@@ -2205,7 +2205,7 @@ export default function ArchiveView() {
                               <button
                                 type="button"
                                 onClick={() => openAdjustmentModal(tx)}
-                                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#142554] hover:text-[#208D79] cursor-pointer"
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#232B78] hover:text-[#1577AA] cursor-pointer"
                               >
                                 <FilePlus2 className="w-3 h-3" />
                                 Bút toán điều chỉnh
@@ -2229,7 +2229,7 @@ export default function ArchiveView() {
                         </td>
                         <td
                           className={`px-4 py-2.5 text-right font-mono tabular-nums font-semibold ${
-                            tx.direction === 'inflow' ? 'text-[#208D79]' : 'text-[#E7493E]'
+                            tx.direction === 'inflow' ? 'text-[#1577AA]' : 'text-[#DC2626]'
                           }`}
                         >
                           {tx.direction === 'inflow' ? '+' : '-'}
@@ -2260,9 +2260,9 @@ export default function ArchiveView() {
 
       {/* Lịch sử đồng bộ gần nhất */}
       {syncBatches.length > 0 && (
-        <section className="bg-white rounded-xl border border-[#DFE6F7] p-5">
-          <h3 className="text-sm font-semibold text-[#0F1C3F]">Lịch sử đồng bộ dữ liệu gần nhất</h3>
-          <div className="mt-3 divide-y divide-[#E5ECF8]">
+        <section className="bg-white rounded-xl border border-[#DCE2F2] p-5">
+          <h3 className="text-sm font-semibold text-[#232B78]">Lịch sử đồng bộ dữ liệu gần nhất</h3>
+          <div className="mt-3 divide-y divide-[#E6EBF7]">
             {syncBatches.slice(0, 4).map((b) => (
               <div key={b.id} className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="min-w-0 flex flex-wrap items-center gap-2">
@@ -2285,21 +2285,21 @@ export default function ArchiveView() {
       {/* Ngăn xem chi tiết Hợp đồng */}
       {selectedContractSummary && (
         <div
-          className="fixed inset-0 z-50 bg-[#0F1C3F]/55 flex justify-end"
+          className="fixed inset-0 z-50 bg-[#232B78]/55 flex justify-end"
           role="dialog"
           aria-modal="true"
           onClick={() => setSelectedContractId(null)}
         >
           <div
-            className="w-full max-w-xl bg-white h-full flex flex-col border-l border-[#DFE6F7]"
+            className="w-full max-w-xl bg-white h-full flex flex-col border-l border-[#DCE2F2]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-6 py-4 border-b border-[#DFE6F7] flex items-start justify-between gap-3">
+            <div className="px-6 py-4 border-b border-[#DCE2F2] flex items-start justify-between gap-3">
               <div>
-                <p className="font-mono text-xs font-semibold text-[#208D79]">
+                <p className="font-mono text-xs font-semibold text-[#1577AA]">
                   {selectedContractSummary.contract.code} · {entityShortName(selectedContractSummary.contract.entityId)}
                 </p>
-                <h2 className="font-editorial text-xl font-semibold text-[#0F1C3F] mt-0.5">
+                <h2 className="font-editorial text-xl font-semibold text-[#232B78] mt-0.5">
                   {selectedContractSummary.contract.counterparty}
                 </h2>
                 <p className="text-xs text-[#4B5563] mt-1">{selectedContractSummary.contract.title}</p>
@@ -2308,7 +2308,7 @@ export default function ArchiveView() {
                 type="button"
                 onClick={() => setSelectedContractId(null)}
                 aria-label="Đóng"
-                className="p-2 rounded-lg text-[#4B5563] hover:bg-[#F6F8FC] cursor-pointer"
+                className="p-2 rounded-lg text-[#4B5563] hover:bg-[#F7F9FC] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2316,19 +2316,19 @@ export default function ArchiveView() {
 
             <div className="flex-1 overflow-y-auto p-6 space-y-5">
               <div className="grid grid-cols-3 gap-3 text-xs">
-                <div className="p-3 rounded-lg bg-[#F6F8FC] border border-[#DFE6F7]">
+                <div className="p-3 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2]">
                   <p className="text-[#6B7280]">Tổng theo lịch</p>
-                  <p className="mt-1 font-mono tabular-nums text-sm font-semibold text-[#0F1C3F]">
+                  <p className="mt-1 font-mono tabular-nums text-sm font-semibold text-[#232B78]">
                     {formatVND(selectedContractSummary.contract.totalValue, true)}
                   </p>
                 </div>
-                <div className="p-3 rounded-lg bg-[#F6F8FC] border border-[#DFE6F7]">
+                <div className="p-3 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2]">
                   <p className="text-[#6B7280]">Đã thực thu</p>
-                  <p className="mt-1 font-mono tabular-nums text-sm font-semibold text-[#208D79]">
+                  <p className="mt-1 font-mono tabular-nums text-sm font-semibold text-[#1577AA]">
                     {formatVND(selectedContractSummary.totalDirectReceived, true)}
                   </p>
                 </div>
-                <div className="p-3 rounded-lg bg-[#F6F8FC] border border-[#DFE6F7]">
+                <div className="p-3 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2]">
                   <p className="text-[#6B7280]">Còn phải thu</p>
                   <p className="mt-1 font-mono tabular-nums text-sm font-semibold text-[#111827]">
                     {formatVND(selectedContractSummary.totalRemaining, true)}
@@ -2337,7 +2337,7 @@ export default function ArchiveView() {
               </div>
 
               {selectedContractSummary.contractOverpayment > 0 && (
-                <div className="p-3 rounded-lg bg-[#EEFBF9] border border-[#208D79]/30 text-xs text-[#0F1C3F]">
+                <div className="p-3 rounded-lg bg-[#EDF7FD] border border-[#1D95D1]/30 text-xs text-[#232B78]">
                   Thu vượt toàn bộ hợp đồng:{' '}
                   <strong className="font-mono tabular-nums">
                     {formatVND(selectedContractSummary.contractOverpayment)}
@@ -2347,7 +2347,7 @@ export default function ArchiveView() {
               )}
 
               {selectedContractSummary.unmatchedWarnings.length > 0 && (
-                <div className="p-3 rounded-lg bg-[#FEF2F2] border border-[#E7493E]/30 text-xs text-[#991B1B] space-y-1">
+                <div className="p-3 rounded-lg bg-[#FEF2F2] border border-[#DC2626]/30 text-xs text-[#991B1B] space-y-1">
                   <p className="font-semibold">Cảnh báo mã đợt ngoài lịch trên Tiền thực nhận:</p>
                   {selectedContractSummary.unmatchedWarnings.map((w) => (
                     <p key={w.transactionId}>
@@ -2358,15 +2358,15 @@ export default function ArchiveView() {
               )}
 
               <div>
-                <h3 className="text-xs font-semibold text-[#0F1C3F] mb-2">
+                <h3 className="text-xs font-semibold text-[#232B78] mb-2">
                   Lịch từng kỳ / đợt thanh toán
                 </h3>
-                <div className="divide-y divide-[#E5ECF8] border border-[#DFE6F7] rounded-lg">
+                <div className="divide-y divide-[#E6EBF7] border border-[#DCE2F2] rounded-lg">
                   {selectedContractSummary.installmentStates.map((inst) => (
                     <div key={inst.code} className="p-3 text-xs flex items-start justify-between gap-3">
                       <div>
                         <p className="font-medium text-[#111827]">
-                          <span className="font-mono font-semibold text-[#0F1C3F] mr-1.5">{inst.code}</span>
+                          <span className="font-mono font-semibold text-[#232B78] mr-1.5">{inst.code}</span>
                           {inst.label}
                         </p>
                         <p className="text-[#6B7280] mt-0.5 font-mono tabular-nums">
@@ -2377,8 +2377,8 @@ export default function ArchiveView() {
                         </p>
                       </div>
                       <div className="text-right font-mono tabular-nums shrink-0">
-                        <p className="text-[#0F1C3F] font-semibold">{formatVND(inst.expectedAmount, true)}</p>
-                        <p className={inst.remaining === 0 ? 'text-[#208D79]' : inst.isOverdue ? 'text-[#DC2626]' : 'text-[#4B5563]'}>
+                        <p className="text-[#232B78] font-semibold">{formatVND(inst.expectedAmount, true)}</p>
+                        <p className={inst.remaining === 0 ? 'text-[#1577AA]' : inst.isOverdue ? 'text-[#DC2626]' : 'text-[#4B5563]'}>
                           {inst.remaining === 0 ? 'Đã thu đủ' : `Còn ${formatVND(inst.remaining, true)}`}
                         </p>
                       </div>
@@ -2387,8 +2387,8 @@ export default function ArchiveView() {
                 </div>
               </div>
 
-              <div className="p-3.5 rounded-lg bg-[#F6F8FC] border border-[#DFE6F7] text-xs space-y-1.5">
-                <p className="font-semibold text-[#0F1C3F]">Định danh & Nguồn đồng bộ</p>
+              <div className="p-3.5 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] text-xs space-y-1.5">
+                <p className="font-semibold text-[#232B78]">Định danh & Nguồn đồng bộ</p>
                 <p className="font-mono text-[#4B5563]">
                   KNA_ROW_ID: {selectedContractSummary.contract.knaRowId || 'Dữ liệu cũ (chưa gắn mã dòng)'}
                 </p>
@@ -2413,7 +2413,7 @@ export default function ArchiveView() {
                     href={selectedContractFolderUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-[#208D79] hover:text-[#176B5C] font-medium pt-1"
+                    className="inline-flex items-center gap-1 text-[#1577AA] hover:text-[#1577AA] font-medium pt-1"
                   >
                     Mở thư mục hồ sơ Drive
                     <ExternalLink className="w-3.5 h-3.5" />
@@ -2428,21 +2428,21 @@ export default function ArchiveView() {
       {/* Ngăn xem chi tiết Khoản chi */}
       {selectedExpense && (
         <div
-          className="fixed inset-0 z-50 bg-[#0F1C3F]/55 flex justify-end"
+          className="fixed inset-0 z-50 bg-[#232B78]/55 flex justify-end"
           role="dialog"
           aria-modal="true"
           onClick={() => setSelectedExpense(null)}
         >
           <div
-            className="w-full max-w-lg bg-white h-full flex flex-col border-l border-[#DFE6F7]"
+            className="w-full max-w-lg bg-white h-full flex flex-col border-l border-[#DCE2F2]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-6 py-4 border-b border-[#DFE6F7] flex items-start justify-between gap-3">
+            <div className="px-6 py-4 border-b border-[#DCE2F2] flex items-start justify-between gap-3">
               <div>
-                <p className="font-mono text-xs font-semibold text-[#208D79]">
+                <p className="font-mono text-xs font-semibold text-[#1577AA]">
                   {selectedExpense.code} · {entityShortName(selectedExpense.entityId)}
                 </p>
-                <h2 className="font-editorial text-xl font-semibold text-[#0F1C3F] mt-0.5">
+                <h2 className="font-editorial text-xl font-semibold text-[#232B78] mt-0.5">
                   {selectedExpense.vendor}
                 </h2>
                 <p className="text-xs text-[#4B5563] mt-1">{selectedExpense.description}</p>
@@ -2451,16 +2451,16 @@ export default function ArchiveView() {
                 type="button"
                 onClick={() => setSelectedExpense(null)}
                 aria-label="Đóng"
-                className="p-2 rounded-lg text-[#4B5563] hover:bg-[#F6F8FC] cursor-pointer"
+                className="p-2 rounded-lg text-[#4B5563] hover:bg-[#F7F9FC] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <div className="flex-1 overflow-y-auto p-6 space-y-4 text-xs">
-              <dl className="divide-y divide-[#E5ECF8] border border-[#DFE6F7] rounded-lg">
+              <dl className="divide-y divide-[#E6EBF7] border border-[#DCE2F2] rounded-lg">
                 <div className="p-3 flex justify-between gap-4">
                   <dt className="text-[#6B7280]">Phân loại kế hoạch</dt>
-                  <dd className="font-semibold text-[#0F1C3F]">
+                  <dd className="font-semibold text-[#232B78]">
                     {selectedExpense.planType === 'unplanned' ? 'Ngoài kế hoạch' : 'Trong kế hoạch'}
                   </dd>
                 </div>
@@ -2493,7 +2493,7 @@ export default function ArchiveView() {
                 )}
                 <div className="p-3 flex justify-between gap-4">
                   <dt className="text-[#6B7280]">Các mốc ngày chi phí</dt>
-                  <dd className="font-mono tabular-nums text-[#0F1C3F] text-right">
+                  <dd className="font-mono tabular-nums text-[#232B78] text-right">
                     Phát sinh: {formatDateVN(selectedExpense.incurredDate)} · Dự kiến: {formatDateVN(selectedExpense.dueDate)} · Chi gần nhất: {formatDateVN(selectedExpense.latestPaymentDate)}
                   </dd>
                 </div>
@@ -2503,9 +2503,9 @@ export default function ArchiveView() {
                     {selectedExpense.confirmedUnpaid ? 'Đã xác nhận chưa thanh toán' : 'Không đánh dấu'}
                   </dd>
                 </div>
-                <div className="p-3 flex justify-between gap-4 bg-[#F6F8FC]">
+                <div className="p-3 flex justify-between gap-4 bg-[#F7F9FC]">
                   <dt className="text-[#6B7280]">Mã nguồn (KNA_ROW_ID)</dt>
-                  <dd className="font-mono text-[#0F1C3F] text-right">
+                  <dd className="font-mono text-[#232B78] text-right">
                     {selectedExpense.knaRowId || 'Dữ liệu cũ'}
                     {selectedExpense.sourceTabName ? ` · ${selectedExpense.sourceTabName}` : ''}
                     {selectedExpense.syncVersion ? ` · v${selectedExpense.syncVersion}` : ''}
@@ -2528,26 +2528,26 @@ export default function ArchiveView() {
       {/* Modal lập Bút toán điều chỉnh ở kỳ mở cho giao dịch kỳ đã khóa sổ */}
       {adjustingTx && (
         <div
-          className="fixed inset-0 z-50 bg-[#0F1C3F]/55 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-[#232B78]/55 flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           onClick={() => setAdjustingTx(null)}
         >
           <div
-            className="w-full max-w-lg bg-white rounded-xl border border-[#DFE6F7] overflow-hidden"
+            className="w-full max-w-lg bg-white rounded-xl border border-[#DCE2F2] overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-6 py-4 bg-[#0F1C3F] text-white flex items-center justify-between">
+            <div className="px-6 py-4 bg-[#232B78] text-white flex items-center justify-between">
               <div>
                 <h2 className="text-sm font-semibold">Lập Bút toán điều chỉnh (Kỳ đang mở)</h2>
-                <p className="text-xs text-[#BECCF0] mt-0.5">
+                <p className="text-xs text-[#C8D3F5] mt-0.5">
                   Giữ nguyên giao dịch gốc kỳ khóa ({adjustingTx.id} · {formatDateVN(adjustingTx.date)}) và ghi nhận bút toán mới kèm audit log.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setAdjustingTx(null)}
-                className="p-1 rounded text-[#BECCF0] hover:bg-white/10 cursor-pointer"
+                className="p-1 rounded text-[#C8D3F5] hover:bg-white/10 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2567,7 +2567,7 @@ export default function ArchiveView() {
                     type="date"
                     value={adjDate}
                     onChange={(e) => setAdjDate(e.target.value)}
-                    className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] font-mono focus:outline-none focus:border-[#208D79]"
+                    className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] font-mono focus:outline-none focus:border-[#1D95D1]"
                     required
                   />
                 </div>
@@ -2576,7 +2576,7 @@ export default function ArchiveView() {
                   <select
                     value={adjDirection}
                     onChange={(e) => setAdjDirection(e.target.value as CashflowDirection)}
-                    className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] bg-white focus:outline-none focus:border-[#208D79]"
+                    className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] bg-white focus:outline-none focus:border-[#1D95D1]"
                   >
                     <option value="inflow">Thu điều chỉnh (+)</option>
                     <option value="outflow">Chi điều chỉnh (-)</option>
@@ -2590,7 +2590,7 @@ export default function ArchiveView() {
                     type="text"
                     value={adjAmountText}
                     onChange={(e) => setAdjAmountText(e.target.value)}
-                    className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] font-mono focus:outline-none focus:border-[#208D79]"
+                    className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] font-mono focus:outline-none focus:border-[#1D95D1]"
                     required
                   />
                 </div>
@@ -2601,7 +2601,7 @@ export default function ArchiveView() {
                     value={adjStatementCode}
                     onChange={(e) => setAdjStatementCode(e.target.value)}
                     placeholder="VD: BTDC-202612-01"
-                    className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] font-mono focus:outline-none focus:border-[#208D79]"
+                    className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] font-mono focus:outline-none focus:border-[#1D95D1]"
                   />
                 </div>
               </div>
@@ -2611,7 +2611,7 @@ export default function ArchiveView() {
                   type="text"
                   value={adjDescription}
                   onChange={(e) => setAdjDescription(e.target.value)}
-                  className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] focus:outline-none focus:border-[#208D79]"
+                  className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] focus:outline-none focus:border-[#1D95D1]"
                   required
                 />
               </div>
@@ -2624,22 +2624,22 @@ export default function ArchiveView() {
                   value={adjReason}
                   onChange={(e) => setAdjReason(e.target.value)}
                   placeholder="VD: Điều chỉnh sai sót số tiền phí chuyển khoản ngân hàng tháng 11 sau khi nhận sao kê bổ sung..."
-                  className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] focus:outline-none focus:border-[#208D79]"
+                  className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] focus:outline-none focus:border-[#1D95D1]"
                   required
                 />
               </div>
-              <div className="flex justify-end gap-2 pt-2 border-t border-[#E5ECF8]">
+              <div className="flex justify-end gap-2 pt-2 border-t border-[#E6EBF7]">
                 <button
                   type="button"
                   onClick={() => setAdjustingTx(null)}
-                  className="px-4 py-2 rounded-[7px] border border-[#DFE6F7] text-[#4B5563] hover:bg-[#F6F8FC] cursor-pointer"
+                  className="px-4 py-2 rounded-[7px] border border-[#DCE2F2] text-[#4B5563] hover:bg-[#F7F9FC] cursor-pointer"
                 >
                   Hủy
                 </button>
                 <button
                   type="submit"
                   disabled={savingAdj}
-                  className="px-4 py-2 rounded-[7px] bg-[#142554] hover:bg-[#1C3475] text-white font-medium disabled:opacity-60 cursor-pointer"
+                  className="px-4 py-2 rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white font-medium disabled:opacity-60 cursor-pointer"
                 >
                   {savingAdj ? 'Đang tạo...' : 'Ghi bút toán điều chỉnh'}
                 </button>
@@ -2652,13 +2652,13 @@ export default function ArchiveView() {
       {/* Modal sửa giao dịch trong cửa sổ mở khóa tạm thời (Admin + bắt buộc lý do) */}
       {lockedEditTx && (
         <div
-          className="fixed inset-0 z-50 bg-[#0F1C3F]/55 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-[#232B78]/55 flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           onClick={() => setLockedEditTx(null)}
         >
           <div
-            className="w-full max-w-md bg-white rounded-xl border border-[#DFE6F7] overflow-hidden"
+            className="w-full max-w-md bg-white rounded-xl border border-[#DCE2F2] overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-4 bg-[#991B1B] text-white flex items-center justify-between">
@@ -2700,7 +2700,7 @@ export default function ArchiveView() {
                   value={lockedEditReason}
                   onChange={(e) => setLockedEditReason(e.target.value)}
                   placeholder="VD: Kế toán bổ sung xác nhận sao kê giấy đợt kiểm toán T11/2026..."
-                  className="w-full px-3 py-2 border border-[#DFE6F7] rounded-[7px] focus:outline-none focus:border-[#DC2626]"
+                  className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] focus:outline-none focus:border-[#DC2626]"
                   required
                 />
               </div>
@@ -2708,7 +2708,7 @@ export default function ArchiveView() {
                 <button
                   type="button"
                   onClick={() => setLockedEditTx(null)}
-                  className="px-3.5 py-2 rounded-[7px] border border-[#DFE6F7] text-[#4B5563] cursor-pointer"
+                  className="px-3.5 py-2 rounded-[7px] border border-[#DCE2F2] text-[#4B5563] cursor-pointer"
                 >
                   Hủy
                 </button>
