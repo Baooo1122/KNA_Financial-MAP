@@ -16,11 +16,12 @@ import {
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
+import { ReportScopeBar } from '../components/ReportScopeBar.tsx';
 import { useFinance } from '../context/FinanceContext.tsx';
+import { resolveExternalSourceLinkMeta } from '../domain/displayHelpers.ts';
 import { BOOTSTRAP_ADMIN_EMAIL, KNA_DEFAULT_DRIVE_FOLDER } from '../domain/demoData.ts';
 import {
   addMonthsISO,
-  buildGoogleSheetTabUrl,
   DATA_EDIT_GOVERNANCE_RULES,
   formatDateVN,
   formatVND,
@@ -173,6 +174,9 @@ export default function AdminView() {
   const [batchStatusFilter, setBatchStatusFilter] = useState<'ALL' | SyncBatchRecord['status']>('ALL');
   const [checkingCapabilities, setCheckingCapabilities] = useState(false);
   const [acknowledgingReviewKey, setAcknowledgingReviewKey] = useState<string | null>(null);
+  const [activeAdminTab, setActiveAdminTab] = useState<
+    'sources' | 'access' | 'periods' | 'diagnostics'
+  >('sources');
 
   useEffect(() => {
     setLiveSheetUrl(workspace.liveSheetUrl || '');
@@ -310,11 +314,11 @@ export default function AdminView() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[#232B78] text-balance">
-            Quản trị <span className="italic text-[#1577AA]">Google Sheet</span> & tài khoản
+          <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[#232B78] text-balance leading-tight">
+            Quản trị hệ thống &amp; Tài khoản
           </h1>
-          <p className="mt-1 text-sm text-[#4B5563]">
-            Kết nối bảng tính Google Sheet thực để đồng bộ tự động vào Firestore và quản lý danh sách Email Google của nhóm 3 người.
+          <p className="mt-1 text-sm text-[#475569]">
+            Quản lý kết nối Google Sheets, phân quyền thành viên, kỳ kế toán và nhật ký đồng bộ.
           </p>
         </div>
 
@@ -322,30 +326,77 @@ export default function AdminView() {
           href={KNA_DEFAULT_DRIVE_FOLDER}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] border border-[#DCE2F2] bg-white text-[#232B78] hover:bg-[#F7F9FC] whitespace-nowrap shrink-0"
+          className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] border border-[#DCE2F2] bg-white text-[#232B78] hover:bg-[#F7F9FC] whitespace-nowrap shrink-0"
         >
           Mở thư mục Drive KNA
           <ExternalLink className="w-3.5 h-3.5 text-[#1577AA]" />
         </a>
       </div>
 
-      {/* Phần 1: Kết nối Google Sheet & Đầu mối đồng bộ phía máy chủ */}
-      <section className="bg-white rounded-xl border border-[#DCE2F2] p-6">
+      {/* Thanh phạm vi & 4 nhóm quản trị gọn gàng (P2.6) */}
+      <ReportScopeBar />
+
+      <div
+        role="tablist"
+        aria-label="4 nhóm chức năng quản trị"
+        className="flex items-center gap-1.5 p-1.5 rounded-xl bg-white border border-[#DCE2F2] overflow-x-auto text-xs"
+      >
+        {(
+          [
+            { id: 'sources', label: 'Kết nối nguồn' },
+            { id: 'access', label: `Người dùng & Quyền truy cập (${allowedEmails.length})` },
+            { id: 'periods', label: 'Kỳ kế toán' },
+            {
+              id: 'diagnostics',
+              label: `Nhật ký & Chẩn đoán${
+                reportAggregate.totalErrorRows + suspectedDuplicates.length > 0
+                  ? ` (${reportAggregate.totalErrorRows + suspectedDuplicates.length})`
+                  : ''
+              }`,
+            },
+          ] as Array<{ id: 'sources' | 'access' | 'periods' | 'diagnostics'; label: string }>
+        ).map((tab) => {
+          const isActive = activeAdminTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              onClick={() => setActiveAdminTab(tab.id)}
+              className={`min-h-[38px] inline-flex items-center px-3.5 py-1.5 rounded-[7px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                isActive
+                  ? 'bg-[#232B78] text-white shadow-sm'
+                  : 'text-[#334155] hover:bg-[#EDF7FD] hover:text-[#1577AA]'
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* NHÓM 1: KẾT NỐI NGUỒN */}
+      {activeAdminTab === 'sources' && (
+      <section
+        id="admin-section-sheet"
+        className="scroll-mt-24 bg-white rounded-xl border border-[#DCE2F2] p-5 sm:p-6"
+      >
         <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#E6EBF7]">
           <div>
             <h2 className="text-sm font-semibold text-[#232B78]">
-              Nguồn Google Sheet &amp; Đồng bộ tin cậy qua đầu mối máy chủ
+              Kết nối Google Sheets &amp; Đồng bộ dữ liệu
             </h2>
-            <p className="text-xs text-[#6B7280] mt-0.5">
-              Dán đường dẫn file Google Sheet trong thư mục Drive KNA. Mọi lượt đồng bộ đều đi qua đầu mối máy chủ (<span className="font-mono">/api/sync/prepare</span>) để xác thực nguồn, kiểm định 5 tab, tính thay đổi, khóa chống chạy trùng và chỉ công bố snapshot khi toàn bộ lô đạt chuẩn.
+            <p className="text-xs text-[#475569] mt-0.5">
+              Dán đường dẫn file Google Sheets trong thư mục Drive KNA. Hệ thống tự kiểm tra đủ 5 bảng bắt buộc trước khi cập nhật dữ liệu báo cáo.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {!sheetsTokenAvailable && (
               <button
                 type="button"
                 onClick={signInGoogle}
-                className="px-3 py-1.5 text-xs font-medium rounded-[7px] border border-[#1D95D1] text-[#1577AA] hover:bg-[#EDF7FD] cursor-pointer"
+                className="min-h-[38px] px-3 py-1.5 text-xs font-medium rounded-[7px] border border-[#1577AA] text-[#1577AA] hover:bg-[#EDF7FD] cursor-pointer"
               >
                 Kết nối quyền Google Sheets
               </button>
@@ -354,10 +405,10 @@ export default function AdminView() {
               type="button"
               disabled={isSyncingSheet}
               onClick={() => syncLiveGoogleSheetNow(false, 'manual')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-[7px] bg-[#1D95D1] hover:bg-[#1577AA] text-white disabled:opacity-60 cursor-pointer"
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-[7px] bg-[#1577AA] hover:bg-[#11628E] text-white disabled:opacity-60 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isSyncingSheet ? 'animate-spin' : ''}`} />
-              {isSyncingSheet ? 'Đang đồng bộ...' : 'Đồng bộ Sheet ngay'}
+              {isSyncingSheet ? 'Đang đồng bộ...' : 'Đồng bộ ngay'}
             </button>
           </div>
         </div>
@@ -540,9 +591,10 @@ export default function AdminView() {
           </div>
         </form>
       </section>
+      )}
 
-      {/* Phần 1.2: Quản trị nguồn sửa dữ liệu (Sheet vs Web), Liên kết thẳng từng tab #gid & Hàng đợi rà soát sau đồng bộ */}
-      {(() => {
+      {/* Phần 1.2: Quản trị nguồn sửa dữ liệu (Sheet vs Web), Liên kết từng tab & Hàng đợi rà soát sau đồng bộ */}
+      {activeAdminTab === 'sources' && (() => {
         const sheetBaseUrl = workspace.liveSheetUrl || workspace.masterSheetUrl;
         const tabQuickLinks: Array<{
           key: RequiredSheetTabKey;
@@ -635,25 +687,33 @@ export default function AdminView() {
                   </thead>
                   <tbody className="divide-y divide-[#E6EBF7]">
                     {tabQuickLinks.map((item) => {
-                      const link = buildGoogleSheetTabUrl({
+                      const link = resolveExternalSourceLinkMeta({
                         sheetUrl: sheetBaseUrl,
                         tabKey: item.key,
+                        tabName: item.tabName,
                         tabGids: workspace.sheetTabGids,
-                        fallbackUrl: KNA_DEFAULT_DRIVE_FOLDER,
+                        fallbackDriveUrl: KNA_DEFAULT_DRIVE_FOLDER,
+                        userRole: currentUser.role,
                       });
                       return (
                         <tr key={item.key} className="hover:bg-[#F7F9FC]">
                           <td className="px-3.5 py-2 font-medium text-[#232B78]">{item.label}</td>
-                          <td className="px-3 py-2 text-[#374151]">{item.tabName}</td>
-                          <td className="px-3 py-2 font-mono text-[11px]">
+                          <td className="px-3 py-2 text-[#334155]">{item.tabName}</td>
+                          <td className="px-3 py-2 text-xs">
                             {link.isExactTab ? (
                               <span className="text-[#1577AA] font-semibold">
-                                Đã khóa #gid={link.gid}
+                                Đã liên kết đúng tab
+                              </span>
+                            ) : link.kind === 'spreadsheet' ? (
+                              <span className="text-[#475569]">
+                                Mở bảng tính (chờ đồng bộ nhận vị trí tab)
+                              </span>
+                            ) : link.kind === 'drive_folder' ? (
+                              <span className="text-[#7C3F12]">
+                                Chỉ có thư mục Drive (chưa dán link bảng tính)
                               </span>
                             ) : (
-                              <span className="text-[#6B7280]">
-                                Chờ đồng bộ để tự nhận #gid
-                              </span>
+                              <span className="text-[#64748B]">Chưa cấu hình nguồn</span>
                             )}
                           </td>
                           <td className="px-3.5 py-2 text-right">
@@ -662,13 +722,14 @@ export default function AdminView() {
                                 href={link.url}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 font-medium text-[#1577AA] hover:text-[#1577AA]"
+                                title={link.helperNote}
+                                className="inline-flex items-center gap-1 font-medium text-[#1577AA] hover:underline"
                               >
-                                {link.isExactTab ? 'Mở đúng tab' : 'Mở Sheet'}
+                                {link.label}
                                 <ExternalLink className="w-3 h-3" />
                               </a>
                             ) : (
-                              <span className="text-[#9CA3AF]">Chưa dán link Sheet</span>
+                              <span className="text-[#64748B]">{link.label}</span>
                             )}
                           </td>
                         </tr>
@@ -709,11 +770,12 @@ export default function AdminView() {
                     </thead>
                     <tbody className="divide-y divide-[#E6EBF7] bg-white">
                       {reviewQueue.map((item) => {
-                        const tabLink = buildGoogleSheetTabUrl({
+                        const tabLink = resolveExternalSourceLinkMeta({
                           sheetUrl: sheetBaseUrl,
                           tabKey: item.tabKey,
                           tabGids: workspace.sheetTabGids,
-                          fallbackUrl: KNA_DEFAULT_DRIVE_FOLDER,
+                          fallbackDriveUrl: KNA_DEFAULT_DRIVE_FOLDER,
+                          userRole: currentUser.role,
                         });
                         return (
                           <tr key={item.key} className="hover:bg-[#FFFBEB]/40 align-top">
@@ -738,9 +800,10 @@ export default function AdminView() {
                                     href={tabLink.url}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1577AA] hover:text-[#1577AA]"
+                                    title={tabLink.helperNote}
+                                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1577AA] hover:underline"
                                   >
-                                    Mở tab nguồn
+                                    {tabLink.label}
                                     <ExternalLink className="w-3 h-3" />
                                   </a>
                                 )}
@@ -808,8 +871,12 @@ export default function AdminView() {
         );
       })()}
 
-      {/* Phần 1.5: Kiểm soát kỳ đã khóa sổ, Mở khóa tạm thời & Nhật ký kiểm toán (Audit Log) */}
-      <section className="bg-white rounded-xl border border-[#DCE2F2] p-6 space-y-5">
+      {/* NHÓM 3: KỲ KẾ TOÁN — Kiểm soát kỳ đã khóa sổ, Mở khóa tạm thời & Nhật ký kiểm toán */}
+      {activeAdminTab === 'periods' && (
+      <section
+        id="admin-section-close"
+        className="scroll-mt-24 bg-white rounded-xl border border-[#DCE2F2] p-5 sm:p-6 space-y-5"
+      >
         <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#E6EBF7]">
           <div>
             <h2 className="text-sm font-semibold text-[#232B78] flex items-center gap-2">
@@ -1022,9 +1089,11 @@ export default function AdminView() {
           )}
         </div>
       </section>
+      )}
 
-      {/* Phần 1A: 4 chỉ số đồng bộ tách biệt & Trạng thái sẵn sàng đầu mối máy chủ */}
-      <section className="bg-white rounded-xl border border-[#DCE2F2] p-6 space-y-5">
+      {/* NHÓM 4: NHẬT KÝ & CHẨN ĐOÁN — 4 chỉ số đồng bộ & Hạ tầng kỹ thuật (thu gọn phần kỹ thuật chuyên sâu) */}
+      {activeAdminTab === 'diagnostics' && (
+      <section className="bg-white rounded-xl border border-[#DCE2F2] p-5 sm:p-6 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#E6EBF7]">
           <div>
             <div className="flex flex-wrap items-center gap-2">
@@ -1186,101 +1255,114 @@ export default function AdminView() {
             </div>
           )}
 
-        {/* Kiến trúc đầu mối máy chủ & Phần tích hợp còn thiếu */}
-        <div className="space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-            <div className="p-3 rounded-lg border border-[#DCE2F2] bg-white">
-              <p className="text-[#6B7280]">Đầu mối điều phối máy chủ</p>
-              <p
-                className={`mt-1 font-semibold ${
-                  serverSyncCapabilities?.serverOrchestratorReady ? 'text-[#1577AA]' : 'text-[#DC2626]'
-                }`}
-              >
-                {serverSyncCapabilities?.serverOrchestratorReady
-                  ? 'Sẵn sàng (/api/sync/prepare)'
-                  : 'Chưa kết nối máy chủ'}
-              </p>
-            </div>
-            <div className="p-3 rounded-lg border border-[#DCE2F2] bg-white">
-              <p className="text-[#6B7280]">Service Account đọc Sheet</p>
-              <p
-                className={`mt-1 font-semibold ${
-                  serverSyncCapabilities?.serverServiceAccountConfigured
-                    ? 'text-[#1577AA]'
-                    : 'text-[#B45309]'
-                }`}
-              >
-                {serverSyncCapabilities?.serverServiceAccountConfigured
-                  ? 'Đã cấu hình trên máy chủ'
-                  : 'Chưa cấu hình (dùng token phiên qua máy chủ)'}
-              </p>
-            </div>
-            <div className="p-3 rounded-lg border border-[#DCE2F2] bg-white">
-              <p className="text-[#6B7280]">Bộ lập lịch tự động (Scheduler)</p>
-              <p
-                className={`mt-1 font-semibold ${
-                  serverSyncCapabilities?.serverSchedulerConfigured
-                    ? 'text-[#1577AA]'
-                    : 'text-[#B45309]'
-                }`}
-              >
-                {serverSyncCapabilities?.serverSchedulerConfigured
-                  ? 'Đã cấu hình (/api/sync/scheduler)'
-                  : 'Chưa gắn Cloud Scheduler / Cron'}
-              </p>
-            </div>
-            <div className="p-3 rounded-lg border border-[#DCE2F2] bg-white">
-              <p className="text-[#6B7280]">Ghi Firestore tự động phía máy chủ</p>
-              <p
-                className={`mt-1 font-semibold ${
-                  serverSyncCapabilities?.firestoreServerWriterConfigured
-                    ? 'text-[#1577AA]'
-                    : 'text-[#B45309]'
-                }`}
-              >
-                {serverSyncCapabilities?.firestoreServerWriterConfigured
-                  ? 'Đã gắn Firebase Admin SDK'
-                  : 'Chưa gắn (phiên đã xác thực ghi qua Rules)'}
-              </p>
-            </div>
-          </div>
-
-          {serverSyncCapabilities && serverSyncCapabilities.missingIntegrations.length > 0 && (
-            <div className="p-4 rounded-lg bg-[#FFFBEB] border border-[#D97706]/35 text-xs space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="font-semibold text-[#92400E]">
-                  Phần tích hợp máy chủ còn thiếu để đồng bộ nền tự động 24/7 ({serverSyncCapabilities.missingIntegrations.length} mục)
+        {/* Thu gọn chi tiết hạ tầng kỹ thuật (Máy chủ, Scheduler, Service Account) vào mục nâng cao (P2.4 & P2.6) */}
+        <details className="rounded-lg border border-[#DCE2F2] bg-[#F7F9FC] p-3.5">
+          <summary className="cursor-pointer text-xs font-semibold text-[#232B78] select-none">
+            Chi tiết hạ tầng kỹ thuật (Máy chủ, lập lịch tự động, tài khoản dịch vụ)
+            {serverSyncCapabilities && serverSyncCapabilities.missingIntegrations.length > 0
+              ? ` · ${serverSyncCapabilities.missingIntegrations.length} mục chưa gắn tự động 24/7`
+              : ''}
+          </summary>
+          <div className="mt-3 space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div className="p-3 rounded-lg border border-[#DCE2F2] bg-white">
+                <p className="text-[#475569]">Đầu mối điều phối máy chủ</p>
+                <p
+                  className={`mt-1 font-semibold ${
+                    serverSyncCapabilities?.serverOrchestratorReady ? 'text-[#1577AA]' : 'text-[#B91C1C]'
+                  }`}
+                >
+                  {serverSyncCapabilities?.serverOrchestratorReady
+                    ? 'Sẵn sàng (/api/sync/prepare)'
+                    : 'Chưa kết nối máy chủ'}
                 </p>
-                <span className="text-[11px] text-[#92400E] font-medium">
-                  Chế độ hiện hành: {serverSyncCapabilities.pollingDescription}
-                </span>
               </div>
-              <ul className="space-y-2">
-                {serverSyncCapabilities.missingIntegrations.map((item) => (
-                  <li
-                    key={item.key}
-                    className="p-2.5 rounded bg-white border border-[#F59E0B]/30 flex flex-col sm:flex-row sm:items-start justify-between gap-2"
-                  >
-                    <div>
-                      <p className="font-semibold text-[#232B78]">{item.label}</p>
-                      <p className="text-[#4B5563] mt-0.5 leading-relaxed">{item.detail}</p>
-                    </div>
-                    <code className="text-[11px] font-mono text-[#232B78] bg-[#F7F9FC] border border-[#DCE2F2] px-2 py-1 rounded shrink-0">
-                      {item.envHint}
-                    </code>
-                  </li>
-                ))}
-              </ul>
-              <p className="text-[11px] text-[#78350F]">
-                Lưu ý bảo mật: Mọi biến môi trường phía trên chỉ đặt tại máy chủ (Cloud Run / Node backend), tuyệt đối không đặt tiền tố <code className="font-mono">VITE_</code> hay nhúng khóa bí mật vào trình duyệt. Endpoint <code className="font-mono">POST /api/sync/scheduler</code> sẽ trả HTTP 501 báo thiếu cấu hình chứ không mô phỏng thành công.
-              </p>
+              <div className="p-3 rounded-lg border border-[#DCE2F2] bg-white">
+                <p className="text-[#475569]">Service Account đọc Sheet</p>
+                <p
+                  className={`mt-1 font-semibold ${
+                    serverSyncCapabilities?.serverServiceAccountConfigured
+                      ? 'text-[#1577AA]'
+                      : 'text-[#7C3F12]'
+                  }`}
+                >
+                  {serverSyncCapabilities?.serverServiceAccountConfigured
+                    ? 'Đã cấu hình trên máy chủ'
+                    : 'Chưa cấu hình (dùng token phiên qua máy chủ)'}
+                </p>
+              </div>
+              <div className="p-3 rounded-lg border border-[#DCE2F2] bg-white">
+                <p className="text-[#475569]">Bộ lập lịch tự động (Scheduler)</p>
+                <p
+                  className={`mt-1 font-semibold ${
+                    serverSyncCapabilities?.serverSchedulerConfigured
+                      ? 'text-[#1577AA]'
+                      : 'text-[#7C3F12]'
+                  }`}
+                >
+                  {serverSyncCapabilities?.serverSchedulerConfigured
+                    ? 'Đã cấu hình (/api/sync/scheduler)'
+                    : 'Chưa gắn Cloud Scheduler / Cron'}
+                </p>
+              </div>
+              <div className="p-3 rounded-lg border border-[#DCE2F2] bg-white">
+                <p className="text-[#475569]">Ghi Firestore tự động phía máy chủ</p>
+                <p
+                  className={`mt-1 font-semibold ${
+                    serverSyncCapabilities?.firestoreServerWriterConfigured
+                      ? 'text-[#1577AA]'
+                      : 'text-[#7C3F12]'
+                  }`}
+                >
+                  {serverSyncCapabilities?.firestoreServerWriterConfigured
+                    ? 'Đã gắn Firebase Admin SDK'
+                    : 'Chưa gắn (phiên đã xác thực ghi qua Rules)'}
+                </p>
+              </div>
             </div>
-          )}
-        </div>
-      </section>
 
-      {/* Phần 1B: Báo cáo độ đầy đủ dữ liệu & chi tiết 5 tab bắt buộc */}
-      <section className="bg-white rounded-xl border border-[#DCE2F2] p-6 space-y-4">
+            {serverSyncCapabilities && serverSyncCapabilities.missingIntegrations.length > 0 && (
+              <div className="p-4 rounded-lg bg-[#FFFBEB] border border-[#D97706]/35 text-xs space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-semibold text-[#92400E]">
+                    Phần tích hợp máy chủ còn thiếu để đồng bộ nền tự động 24/7 ({serverSyncCapabilities.missingIntegrations.length} mục)
+                  </p>
+                  <span className="text-[11px] text-[#92400E] font-medium">
+                    Chế độ hiện hành: {serverSyncCapabilities.pollingDescription}
+                  </span>
+                </div>
+                <ul className="space-y-2">
+                  {serverSyncCapabilities.missingIntegrations.map((item) => (
+                    <li
+                      key={item.key}
+                      className="p-2.5 rounded bg-white border border-[#F59E0B]/30 flex flex-col sm:flex-row sm:items-start justify-between gap-2"
+                    >
+                      <div>
+                        <p className="font-semibold text-[#232B78]">{item.label}</p>
+                        <p className="text-[#475569] mt-0.5 leading-relaxed">{item.detail}</p>
+                      </div>
+                      <code className="text-[11px] font-mono text-[#232B78] bg-[#F7F9FC] border border-[#DCE2F2] px-2 py-1 rounded shrink-0">
+                        {item.envHint}
+                      </code>
+                    </li>
+                  ))}
+                </ul>
+                <p className="text-[11px] text-[#78350F]">
+                  Lưu ý bảo mật: Mọi biến môi trường phía trên chỉ đặt tại máy chủ (Cloud Run / Node backend), tuyệt đối không đặt tiền tố <code className="font-mono">VITE_</code> hay nhúng khóa bí mật vào trình duyệt. Endpoint <code className="font-mono">POST /api/sync/scheduler</code> sẽ trả HTTP 501 báo thiếu cấu hình chứ không mô phỏng thành công.
+                </p>
+              </div>
+            )}
+          </div>
+        </details>
+      </section>
+      )}
+
+      {/* Phần 1B: Báo cáo độ đầy đủ dữ liệu & chi tiết 5 bảng bắt buộc */}
+      {activeAdminTab === 'diagnostics' && (
+      <section
+        id="admin-section-quality"
+        className="scroll-mt-24 bg-white rounded-xl border border-[#DCE2F2] p-5 sm:p-6 space-y-4"
+      >
         <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#E6EBF7]">
           <div>
             <div className="flex flex-wrap items-center gap-2">
@@ -1522,9 +1604,10 @@ export default function AdminView() {
           </div>
         )}
       </section>
+      )}
 
       {/* Phần 1C: Danh sách dòng cần xử lý (Cách ly khỏi dữ liệu hợp lệ — chi tiết theo Tab, Dòng, ID, Trường) */}
-      {(() => {
+      {activeAdminTab === 'diagnostics' && (() => {
         const allValidationIssues =
           reportAggregate.unpublishedSync?.validationIssues ??
           reportAggregate.validationIssues ??
@@ -1644,7 +1727,7 @@ export default function AdminView() {
       })()}
 
       {/* Phần 1D: Nhật ký các lô đồng bộ (bao gồm cả lô thất bại giữa chừng) */}
-      {(() => {
+      {activeAdminTab === 'diagnostics' && (() => {
         const sortedBatches = [...syncBatches].sort((a, b) =>
           (b.startedAt || b.createdAt).localeCompare(a.startedAt || a.createdAt),
         );
@@ -1808,8 +1891,9 @@ export default function AdminView() {
         );
       })()}
 
-      {/* Phần 2: Phân quyền 3 lớp độc lập & Danh sách Email Google (Lớp 2) */}
-      <section className="bg-white rounded-xl border border-[#DCE2F2] p-6 space-y-5">
+      {/* NHÓM 2: NGƯỜI DÙNG & QUYỀN TRUY CẬP — Phân quyền 3 lớp độc lập & Danh sách Email Google */}
+      {activeAdminTab === 'access' && (
+      <section id="admin-section-access" className="scroll-mt-24 bg-white rounded-xl border border-[#DCE2F2] p-5 sm:p-6 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-[#232B78]">
@@ -1922,7 +2006,7 @@ export default function AdminView() {
             <button
               type="submit"
               disabled={savingEmail}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-[7px] bg-[#1D95D1] hover:bg-[#1577AA] text-white font-medium disabled:opacity-60 cursor-pointer"
+              className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-[7px] bg-[#1577AA] hover:bg-[#11628E] text-white font-medium disabled:opacity-60 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               Cấp Lớp 2
@@ -2060,17 +2144,18 @@ export default function AdminView() {
           </table>
         </div>
       </section>
+      )}
 
-      {/* Phần 3: Hướng dẫn cấu trúc cột KNA_ROW_ID bất biến trên Google Sheet */}
-      <section className="bg-white rounded-xl border border-[#DCE2F2] p-6 space-y-4">
-        <div>
-          <h2 className="text-sm font-semibold text-[#232B78]">
-            Hướng dẫn cấu trúc mã dòng bất biến <span className="font-mono text-[#1577AA]">KNA_ROW_ID</span> trên Google Sheet
-          </h2>
-          <p className="text-xs text-[#6B7280] mt-0.5 leading-relaxed">
-            Mỗi dòng dữ liệu nguồn được định danh bằng cột <strong className="font-mono text-[#232B78]">KNA_ROW_ID</strong>. Khi đồng bộ, ứng dụng sẽ tự động khởi tạo và ghi mã này một lần lên Google Sheet đối với các dòng chưa có mã. Từ đó, nhóm có thể sắp xếp lại thứ tự, chèn thêm dòng mới, sửa ngày, sửa số tiền hoặc diễn giải mà không phát sinh bản ghi trùng.
+      {/* Tài liệu kỹ thuật nâng cao (thu gọn trong tab Kết nối nguồn — P2.4 & P2.6) */}
+      {activeAdminTab === 'sources' && (
+      <details className="bg-white rounded-xl border border-[#DCE2F2] p-5 sm:p-6">
+        <summary className="cursor-pointer text-sm font-semibold text-[#232B78] select-none">
+          Tài liệu kỹ thuật nâng cao: Quy ước cột mã dòng bất biến KNA_ROW_ID trên Google Sheets
+        </summary>
+        <div className="mt-4 space-y-4">
+          <p className="text-xs text-[#475569] leading-relaxed">
+            Mỗi dòng dữ liệu nguồn được định danh bằng cột <strong className="font-mono text-[#232B78]">KNA_ROW_ID</strong>. Khi đồng bộ, ứng dụng sẽ tự động khởi tạo và ghi mã này một lần lên Google Sheets đối với các dòng chưa có mã. Từ đó, nhóm có thể sắp xếp lại thứ tự, chèn thêm dòng mới, sửa ngày, sửa số tiền hoặc diễn giải mà không phát sinh bản ghi trùng.
           </p>
-        </div>
 
         <div className="overflow-x-auto border border-[#DCE2F2] rounded-lg">
           <table className="w-full text-xs">
@@ -2119,10 +2204,13 @@ export default function AdminView() {
         <p className="text-xs text-[#6B7280]">
           Lưu ý: Tài khoản đồng bộ cần quyền <strong>Chỉnh sửa (Editor)</strong> trên file Google Sheet để ứng dụng ghi mã <span className="font-mono">KNA_ROW_ID</span> lần đầu. Cùng một khoản tiền có mặt ở cả hai tab <strong>{tabTransactions}</strong> và <strong>{tabReceipts}</strong> chỉ được cộng vào tiền thực đúng một lần; dòng chưa ghép hoặc phân bổ vượt mức sẽ tự động hiện trong mục Cần xử lý.
         </p>
-      </section>
+        </div>
+      </details>
+      )}
 
-      {/* Phần 4: Báo cáo phát hiện bản ghi nghi trùng (dữ liệu cũ & đối soát) */}
-      <section className="bg-white rounded-xl border border-[#DCE2F2] p-6 space-y-4">
+      {/* Phần 4: Báo cáo phát hiện bản ghi nghi trùng (trong tab Nhật ký & Chẩn đoán) */}
+      {activeAdminTab === 'diagnostics' && (
+      <section className="bg-white rounded-xl border border-[#DCE2F2] p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold text-[#232B78]">
@@ -2182,6 +2270,7 @@ export default function AdminView() {
           </div>
         )}
       </section>
+      )}
     </div>
   );
 }

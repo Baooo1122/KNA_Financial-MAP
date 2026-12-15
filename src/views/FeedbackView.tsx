@@ -10,7 +10,7 @@ const CATEGORY_LABELS: Record<FeedbackCategory, string> = {
 };
 
 const STATUS_LABELS: Record<FeedbackStatus, { label: string; color: string }> = {
-  open: { label: 'Mới gửi', color: 'text-[#D97706]' },
+  open: { label: 'Mới gửi', color: 'text-[#9A4A10]' },
   in_progress: { label: 'Đang xử lý', color: 'text-[#232B78]' },
   resolved: { label: 'Đã giải quyết', color: 'text-[#1577AA]' },
 };
@@ -75,7 +75,7 @@ export default function FeedbackView() {
           Gửi <span className="italic text-[#1577AA]">phản hồi</span> & rà soát dữ liệu
         </h1>
         <p className="mt-1 text-sm text-[#4B5563]">
-          Báo cáo dòng sai lệch trên Google Sheet, đề xuất thêm biểu đồ cho Dashboard quản trị hoặc ghi chú trao đổi giữa 3 thành viên.
+          Báo cáo dòng sai lệch trên Google Sheet, đề xuất thêm biểu đồ cho Tổng quan tài chính hoặc ghi chú trao đổi giữa các thành viên.
         </p>
       </div>
 
@@ -186,7 +186,7 @@ export default function FeedbackView() {
             <button
               type="submit"
               disabled={submitting}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[7px] bg-[#1D95D1] hover:bg-[#1577AA] text-white font-medium disabled:opacity-60 transition-colors cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[7px] bg-[#1577AA] hover:bg-[#0F5E88] text-white font-medium disabled:opacity-60 transition-colors cursor-pointer"
             >
               <Send className="w-3.5 h-3.5" />
               {submitting ? 'Đang gửi...' : 'Gửi phản hồi'}
@@ -274,6 +274,7 @@ export default function FeedbackView() {
                         <div className="flex flex-col sm:flex-row gap-2">
                           <input
                             type="text"
+                            aria-label={`Ghi chú xử lý của Admin cho phản hồi ${item.title}`}
                             maxLength={600}
                             value={draftNote}
                             onChange={(e) =>
@@ -283,7 +284,7 @@ export default function FeedbackView() {
                               }))
                             }
                             placeholder="Ghi chú xử lý của Admin..."
-                            className="flex-1 px-3 py-1.5 text-xs border border-[#DCE2F2] rounded-[7px] focus:outline-none focus:border-[#1D95D1]"
+                            className="flex-1 px-3 py-1.5 text-xs border border-[#DCE2F2] rounded-[7px] focus:outline-none focus:border-[#1577AA]"
                           />
                           <div className="flex items-center gap-1.5 shrink-0">
                             {(['open', 'in_progress', 'resolved'] as FeedbackStatus[]).map((nextSt) => (

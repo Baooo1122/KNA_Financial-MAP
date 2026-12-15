@@ -44,9 +44,29 @@
   }
 
   :focus-visible {
-    outline: 2px solid var(--color-kna-sky);
+    outline: 2px solid var(--color-kna-sky-hover);
     outline-offset: 2px;
   }
+}
+
+.skip-link {
+  position: fixed;
+  top: -100px;
+  left: 16px;
+  z-index: 100;
+  padding: 10px 16px;
+  border-radius: 8px;
+  background-color: var(--color-kna-navy);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  border: 2px solid var(--color-kna-amber);
+  box-shadow: 0 10px 25px rgba(26, 32, 96, 0.25);
+  transition: top 120ms ease-out;
+}
+
+.skip-link:focus {
+  top: 12px;
 }
 
 .font-editorial {
@@ -58,6 +78,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto !important;
+  }
+
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;

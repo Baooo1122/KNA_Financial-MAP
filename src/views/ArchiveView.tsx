@@ -11,12 +11,15 @@ import {
   X,
 } from 'lucide-react';
 import { DataCompletenessBanner } from '../components/DataCompletenessBanner.tsx';
+import { ReportScopeBar } from '../components/ReportScopeBar.tsx';
+import { ReturnContextBar } from '../components/ReturnContextBar.tsx';
 import { TablePagination } from '../components/TablePagination.tsx';
 import { useFinance, type ArchiveSubTab } from '../context/FinanceContext.tsx';
+import { useAccessibleDialog } from '../hooks/useAccessibleDialog.ts';
+import { resolveExternalSourceLinkMeta } from '../domain/displayHelpers.ts';
 import { KNA_DEFAULT_DRIVE_FOLDER } from '../domain/demoData.ts';
 import {
   analyzeReceiptAllocations,
-  buildGoogleSheetTabUrl,
   computeCashBalanceBridge,
   computeContractSummary,
   computeExpenseMetrics,
@@ -183,6 +186,19 @@ export default function ArchiveView() {
   const [lockedEditError, setLockedEditError] = useState<string | null>(null);
   const [savingLockedEdit, setSavingLockedEdit] = useState(false);
 
+  const contractDrawerRef = useAccessibleDialog<HTMLDivElement>(Boolean(selectedContractId), () =>
+    setSelectedContractId(null),
+  );
+  const expenseDrawerRef = useAccessibleDialog<HTMLDivElement>(Boolean(selectedExpense), () =>
+    setSelectedExpense(null),
+  );
+  const adjustingModalRef = useAccessibleDialog<HTMLDivElement>(Boolean(adjustingTx), () =>
+    setAdjustingTx(null),
+  );
+  const lockedEditModalRef = useAccessibleDialog<HTMLDivElement>(Boolean(lockedEditTx), () =>
+    setLockedEditTx(null),
+  );
+
   useEffect(() => {
     setPage(1);
   }, [subTab, entityFilter, searchTerm, onlyNeedsAttention, onlySyncReview, showRemovedRecords, selectedYear]);
@@ -272,7 +288,7 @@ export default function ArchiveView() {
           if (!needs) return false;
         }
         if (!queryNorm) return true;
-        const hay = `${r.allocation.contractCode} ${r.matchedContract?.counterparty || ''} ${r.allocation.installmentCode || ''} ${r.allocation.statementCode || ''} ${r.allocation.linkedTransactionId || ''} ${r.allocation.knaRowId || ''} ${r.matchedTransaction?.statementCode || ''} ${r.matchedTransaction?.knaRowId || ''} ${r.allocation.entityId}`.toLowerCase();
+        const hay = `${r.allocation.id} ${r.allocation.contractCode} ${r.matchedContract?.counterparty || ''} ${r.allocation.installmentCode || ''} ${r.allocation.statementCode || ''} ${r.allocation.linkedTransactionId || ''} ${r.allocation.knaRowId || ''} ${r.matchedTransaction?.id || ''} ${r.matchedTransaction?.statementCode || ''} ${r.matchedTransaction?.knaRowId || ''} ${r.allocation.entityId}`.toLowerCase();
         return hay.includes(queryNorm);
       })
       .sort((a, b) => (b.effectiveDate || '').localeCompare(a.effectiveDate || ''));
@@ -571,69 +587,108 @@ export default function ArchiveView() {
     return sourceIssues.filter((item) => item.tabKey === activeFocusMeta.tabKey);
   }, [reportAggregate, activeFocusMeta.tabKey]);
 
-  const activeSheetTabLink = useMemo(
+  const activeSourceLink = useMemo(
     () =>
-      buildGoogleSheetTabUrl({
+      resolveExternalSourceLinkMeta({
         sheetUrl: workspace.liveSheetUrl || workspace.masterSheetUrl,
         tabKey: activeFocusMeta.tabKey,
+        tabName: activeFocusMeta.tabLabel,
         tabGids: workspace.sheetTabGids,
-        fallbackUrl: workspace.driveLinks.finance.url || KNA_DEFAULT_DRIVE_FOLDER,
+        fallbackDriveUrl: workspace.driveLinks.finance.url || KNA_DEFAULT_DRIVE_FOLDER,
+        userRole: currentUser.role,
       }),
     [
       workspace.liveSheetUrl,
       workspace.masterSheetUrl,
       activeFocusMeta.tabKey,
+      activeFocusMeta.tabLabel,
       workspace.sheetTabGids,
       workspace.driveLinks.finance.url,
+      currentUser.role,
     ],
   );
-
-  const driveFolderUrl = activeSheetTabLink.url || KNA_DEFAULT_DRIVE_FOLDER;
 
   const selectedContractFolderUrl = safeExternalUrl(selectedContractSummary?.contract.folderUrl);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 sm:space-y-6">
       {/* Tiêu đề & Liên kết nguồn Google Sheet gốc */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
-          <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[#232B78] text-balance">
-            Lưu trữ <span className="italic text-[#1577AA]">sổ sách</span> KNA
+          <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[#232B78] text-balance leading-tight">
+            Sổ sách &amp; Đối chiếu
           </h1>
-          <p className="mt-1 text-sm text-[#4B5563]">
-            Sổ gốc tài chính nhập và sửa trực tiếp trên từng tab Google Sheet; phần xác nhận đối chiếu và mốc sao kê trên Web được tự động bảo toàn khi đồng bộ.
+          <p className="mt-1 text-sm text-[#475569]">
+            Sổ gốc tài chính nhập và sửa trực tiếp trên Google Sheets; phần xác nhận đối chiếu và mốc sao kê trên Web được tự động bảo toàn khi đồng bộ.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <a
-            href={driveFolderUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            title={
-              activeSheetTabLink.isExactTab
-                ? `Mở đúng tab "${activeFocusMeta.tabLabel}" (#gid=${activeSheetTabLink.gid}) trên Google Sheet`
-                : `Mở Google Sheet để sửa tab "${activeFocusMeta.tabLabel}"`
-            }
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] border border-[#DCE2F2] bg-white text-[#232B78] hover:bg-[#F7F9FC] transition-colors whitespace-nowrap shrink-0"
-          >
-            Mở tab {activeFocusMeta.tabLabel}
-            {activeSheetTabLink.isExactTab && (
-              <span className="font-mono text-[10px] text-[#6B7280]">#{activeSheetTabLink.gid}</span>
-            )}
-            <ExternalLink className="w-3.5 h-3.5 text-[#1577AA]" />
-          </a>
+          {activeSourceLink.url ? (
+            <a
+              href={activeSourceLink.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={activeSourceLink.helperNote}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] border border-[#DCE2F2] bg-white text-[#232B78] hover:bg-[#F7F9FC] transition-colors whitespace-nowrap shrink-0"
+            >
+              {activeSourceLink.label}
+              <ExternalLink className="w-3.5 h-3.5 text-[#1577AA]" />
+            </a>
+          ) : (
+            <span
+              title={activeSourceLink.helperNote}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] border border-[#DCE2F2] bg-[#F7F9FC] text-[#475569]"
+            >
+              {activeSourceLink.label}
+            </span>
+          )}
           <button
             type="button"
             disabled={isSyncingSheet}
             onClick={() => syncLiveGoogleSheetNow(false)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] bg-[#1D95D1] hover:bg-[#1577AA] text-white transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer"
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] bg-[#1577AA] hover:bg-[#11628E] text-white transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncingSheet ? 'animate-spin' : ''}`} />
             {isSyncingSheet ? 'Đang đồng bộ...' : 'Đồng bộ ngay'}
           </button>
         </div>
       </div>
+
+      {/* Ghi chú nguồn khi liên kết chưa trỏ trực tiếp tới tab */}
+      {!activeSourceLink.isExactTab && (
+        <p className="text-xs text-[#475569] -mt-3">
+          {activeSourceLink.helperNote}
+        </p>
+      )}
+
+      {/* Thanh phạm vi báo cáo & Quay lại ngữ cảnh trước (P2.2) */}
+      <ReportScopeBar
+        extraScopeLabel={
+          onlyNeedsAttention || searchTerm.trim()
+            ? [
+                onlyNeedsAttention ? 'Đang lọc: Cần xử lý' : null,
+                searchTerm.trim() ? `Tìm: "${searchTerm.trim()}"` : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')
+            : undefined
+        }
+        hasLocalFilters={Boolean(onlyNeedsAttention || searchTerm.trim() || onlySyncReview)}
+        onResetLocalFilters={() => {
+          setOnlyNeedsAttention(false);
+          setOnlySyncReview(false);
+          setSearchTerm('');
+        }}
+      />
+
+      <ReturnContextBar
+        onClearTargetFilter={() => {
+          setOnlyNeedsAttention(false);
+          setOnlySyncReview(false);
+          setSearchTerm('');
+        }}
+      />
 
       {/* Thanh thống kê dòng nguồn, dòng hợp lệ, dòng lỗi, bản ghi đã tải & thời điểm cập nhật */}
       <DataCompletenessBanner
@@ -700,7 +755,11 @@ export default function ArchiveView() {
 
       {/* Thanh chuyển 4 sổ + Bộ lọc tìm kiếm */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-1 bg-[#EEF1F9] rounded-lg overflow-x-auto">
+        <div
+          role="tablist"
+          aria-label="Chuyển đổi 4 sổ lưu trữ tài chính"
+          className="flex items-center gap-1 p-1 bg-[#EEF1F9] rounded-lg overflow-x-auto"
+        >
           {(
             [
               { id: 'contracts', label: `Danh mục hợp đồng (${contractRows.length})` },
@@ -715,11 +774,13 @@ export default function ArchiveView() {
             <button
               key={t.id}
               type="button"
+              role="tab"
+              aria-selected={subTab === t.id}
               onClick={() => setSubTab(t.id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`min-h-[36px] px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 subTab === t.id
                   ? 'bg-white text-[#232B78] shadow-sm'
-                  : 'text-[#4B5563] hover:text-[#232B78]'
+                  : 'text-[#475569] hover:text-[#232B78]'
               }`}
             >
               {t.label}
@@ -729,20 +790,24 @@ export default function ArchiveView() {
 
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="relative flex-1 sm:flex-initial">
-            <Search className="w-3.5 h-3.5 text-[#6B7280] absolute left-3 top-1/2 -translate-y-1/2" />
+            <label htmlFor="archive-search-input" className="sr-only">
+              Tìm theo mã, khách hàng hoặc mã nhóm
+            </label>
+            <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
+              id="archive-search-input"
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder="Tìm mã, khách hàng, mã nhóm..."
-              className="w-full sm:w-64 pl-8 pr-8 py-1.5 text-xs bg-white border border-[#DCE2F2] rounded-[7px] text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#1D95D1]"
+              className="w-full sm:w-64 min-h-[38px] pl-8 pr-8 py-1.5 text-xs bg-white border border-[#DCE2F2] rounded-[7px] text-[#111827] placeholder:text-[#64748B] focus:outline-none focus:border-[#1577AA]"
             />
             {searchTerm && (
               <button
                 type="button"
                 onClick={() => setSearchTerm('')}
                 aria-label="Xóa tìm kiếm"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#6B7280] hover:text-[#232B78] cursor-pointer"
+                className="min-w-[32px] min-h-[32px] flex items-center justify-center absolute right-1 top-1/2 -translate-y-1/2 text-[#475569] hover:text-[#232B78] cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -751,11 +816,12 @@ export default function ArchiveView() {
 
           <button
             type="button"
+            aria-pressed={onlyNeedsAttention}
             onClick={() => setOnlyNeedsAttention((v) => !v)}
-            className={`px-3 py-1.5 text-xs font-medium rounded-[7px] border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`min-h-[38px] px-3 py-1.5 text-xs font-medium rounded-[7px] border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               onlyNeedsAttention
-                ? 'bg-[#FEF2F2] border-[#DC2626]/40 text-[#DC2626]'
-                : 'bg-white border-[#DCE2F2] text-[#4B5563] hover:text-[#232B78]'
+                ? 'bg-[#FEF2F2] border-[#DC2626]/40 text-[#B91C1C]'
+                : 'bg-white border-[#DCE2F2] text-[#334155] hover:text-[#232B78]'
             }`}
           >
             {onlyNeedsAttention ? 'Đang lọc: Cần xử lý' : 'Chỉ xem Cần xử lý'}
@@ -763,11 +829,12 @@ export default function ArchiveView() {
 
           <button
             type="button"
+            aria-pressed={showRemovedRecords}
             onClick={() => setShowRemovedRecords((v) => !v)}
-            className={`px-3 py-1.5 text-xs font-medium rounded-[7px] border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`min-h-[38px] px-3 py-1.5 text-xs font-medium rounded-[7px] border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               showRemovedRecords
                 ? 'bg-[#F3F4F6] border-[#6B7280] text-[#111827]'
-                : 'bg-white border-[#DCE2F2] text-[#4B5563] hover:text-[#232B78]'
+                : 'bg-white border-[#DCE2F2] text-[#334155] hover:text-[#232B78]'
             }`}
           >
             {showRemovedRecords
@@ -794,26 +861,114 @@ export default function ArchiveView() {
         </div>
       )}
 
-      {/* TAB 1: DANH MỤC HỢP ĐỒNG */}
+      {/* TAB 1: DANH MỤC HỢP ĐỒNG — Thẻ tóm tắt trên Mobile (md:hidden) + Bảng trên Desktop (hidden md:block), dùng chung paginatedContracts */}
       {subTab === 'contracts' && (
         <div className="bg-white rounded-xl border border-[#DCE2F2] overflow-hidden">
-          <div className="overflow-x-auto">
+          {/* Chế độ thẻ tóm tắt trên màn hình nhỏ (P3.4) */}
+          <div className="md:hidden divide-y divide-[#E6EBF7]">
+            {contractRows.length === 0 ? (
+              <p className="px-4 py-10 text-center text-sm text-[#475569]">
+                Không tìm thấy hợp đồng khớp điều kiện lọc. Thử bỏ từ khóa hoặc đồng bộ lại Google Sheet.
+              </p>
+            ) : (
+              paginatedContracts.items.map((row) => {
+                const { contract } = row;
+                const statusText =
+                  row.status === 'completed'
+                    ? 'Hoàn tất'
+                    : row.status === 'overdue'
+                      ? 'Quá hạn thu'
+                      : row.status === 'missing_date'
+                        ? 'Thiếu ngày dự báo'
+                        : 'Đang theo dõi';
+                const statusBadge =
+                  row.status === 'completed'
+                    ? 'bg-[#EDF7FD] text-[#1577AA] border-[#1577AA]/25'
+                    : row.status === 'overdue'
+                      ? 'bg-[#FEF2F2] text-[#B91C1C] border-[#DC2626]/30'
+                      : row.status === 'missing_date'
+                        ? 'bg-[#FEF6EE] text-[#7C3F12] border-[#DF8B42]'
+                        : 'bg-[#F7F9FC] text-[#232B78] border-[#DCE2F2]';
+                const isRemoved = !isActiveRecord(contract);
+
+                return (
+                  <div
+                    key={contract.id}
+                    className={`p-4 space-y-2.5 ${isRemoved ? 'bg-[#F9FAFB] opacity-80' : ''}`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-sm font-semibold text-[#232B78]">
+                            {contract.code}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${statusBadge}`}>
+                            {statusText}
+                          </span>
+                        </div>
+                        <p className="text-sm font-medium text-[#111827] mt-1">{contract.counterparty}</p>
+                        <p className="text-xs text-[#475569] mt-0.5">
+                          {entityShortName(contract.entityId)} ·{' '}
+                          {contract.contractType === 'recurring' ? 'Tư vấn thường xuyên' : 'Theo dự án'} ·{' '}
+                          {contract.installments.length} đợt
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedContractId(contract.id)}
+                        className="min-h-[40px] px-3 py-1.5 rounded-[7px] border border-[#232B78]/25 bg-[#F7F9FC] hover:bg-[#232B78] hover:text-white text-xs font-semibold text-[#232B78] shrink-0 cursor-pointer"
+                      >
+                        Xem chi tiết
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-xs font-mono tabular-nums">
+                      <div className="p-2 rounded bg-[#F7F9FC]">
+                        <span className="font-sans text-[11px] text-[#475569] block">Còn phải thu</span>
+                        <span className="font-semibold text-[#111827]">{formatVND(row.totalRemaining)}</span>
+                      </div>
+                      <div className="p-2 rounded bg-[#F7F9FC]">
+                        <span className="font-sans text-[11px] text-[#475569] block">Kỳ thu tiếp theo</span>
+                        <span className="font-semibold text-[#232B78]">
+                          {row.nextOpenDueDate ? formatDateVN(row.nextOpenDueDate) : 'Chưa có kỳ thu tiếp theo'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {row.unmatchedWarnings.length > 0 && (
+                      <p className="text-xs text-[#B91C1C]">
+                        Sai mã đợt ({row.unmatchedWarnings.length} dòng)
+                      </p>
+                    )}
+                    {isRemoved && (
+                      <p className="text-xs font-medium text-[#7C3F12]">Đã gỡ khỏi nguồn Sheet</p>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {/* Chế độ bảng chi tiết trên màn hình rộng (hidden md:block) */}
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
-                <tr className="bg-[#F7F9FC] border-b border-[#DCE2F2] text-xs text-[#4B5563]">
-                  <th className="px-4 py-3 text-left font-medium">Mã HĐ & Pháp nhân</th>
-                  <th className="px-4 py-3 text-left font-medium">Khách hàng & Loại</th>
-                  <th className="px-4 py-3 text-left font-medium">Phụ trách & Thời hạn</th>
+                <tr className="bg-[#F7F9FC] border-b border-[#DCE2F2] text-xs text-[#334155]">
+                  <th className="px-4 py-3 text-left font-medium sticky left-0 bg-[#F7F9FC] z-10">
+                    Mã HĐ &amp; Pháp nhân
+                  </th>
+                  <th className="px-4 py-3 text-left font-medium">Khách hàng &amp; Loại</th>
+                  <th className="px-4 py-3 text-left font-medium">Phụ trách &amp; Thời hạn</th>
                   <th className="px-4 py-3 text-right font-medium">Tổng theo lịch</th>
                   <th className="px-4 py-3 text-right font-medium">Đã thu</th>
                   <th className="px-4 py-3 text-right font-medium">Còn phải thu</th>
-                  <th className="px-4 py-3 text-left font-medium">Mốc mở & Cần xử lý</th>
+                  <th className="px-4 py-3 text-left font-medium">Trạng thái &amp; Kỳ thu tiếp theo</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E6EBF7]">
                 {contractRows.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="px-4 py-10 text-center text-sm text-[#6B7280]">
+                    <td colSpan={7} className="px-4 py-10 text-center text-sm text-[#475569]">
                       Không tìm thấy hợp đồng khớp điều kiện lọc. Thử bỏ từ khóa hoặc đồng bộ lại Google Sheet.
                     </td>
                   </tr>
@@ -832,9 +987,9 @@ export default function ArchiveView() {
                       row.status === 'completed'
                         ? 'text-[#1577AA]'
                         : row.status === 'overdue'
-                          ? 'text-[#DC2626]'
+                          ? 'text-[#B91C1C]'
                           : row.status === 'missing_date'
-                            ? 'text-[#D97706]'
+                            ? 'text-[#7C3F12]'
                             : 'text-[#232B78]';
 
                     const isRemoved = !isActiveRecord(contract);
@@ -844,24 +999,34 @@ export default function ArchiveView() {
                         onClick={() => setSelectedContractId(contract.id)}
                         className={`hover:bg-[#EDF7FD]/45 cursor-pointer transition-colors ${isRemoved ? 'bg-[#F9FAFB] opacity-75' : ''}`}
                       >
-                        <td className="px-4 py-3 align-top">
-                          <p className="font-mono font-semibold text-[#232B78]">{contract.code}</p>
-                          <p className="text-xs text-[#6B7280] mt-0.5">{entityShortName(contract.entityId)}</p>
+                        <td className="px-4 py-3 align-top sticky left-0 bg-white/95">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedContractId(contract.id);
+                            }}
+                            aria-label={`Xem chi tiết hợp đồng ${contract.code} — ${contract.counterparty}`}
+                            className="font-mono font-semibold text-[#232B78] hover:text-[#1577AA] hover:underline text-left cursor-pointer"
+                          >
+                            {contract.code}
+                          </button>
+                          <p className="text-xs text-[#475569] mt-0.5">{entityShortName(contract.entityId)}</p>
                           {isRemoved && (
-                            <p className="text-[11px] font-medium text-[#92400E] mt-0.5">
+                            <p className="text-[11px] font-medium text-[#7C3F12] mt-0.5">
                               Đã gỡ khỏi nguồn Sheet
                             </p>
                           )}
                         </td>
                         <td className="px-4 py-3 align-top max-w-xs">
                           <p className="font-medium text-[#111827] truncate">{contract.counterparty}</p>
-                          <p className="text-xs text-[#4B5563] mt-0.5">
-                            {contract.contractType === 'recurring' ? 'Tư vấn thường xuyên (W–AB)' : 'Theo dự án (N–V)'}
+                          <p className="text-xs text-[#475569] mt-0.5">
+                            {contract.contractType === 'recurring' ? 'Tư vấn thường xuyên' : 'Theo dự án'}
                             {' · '}
                             {contract.installments.length} đợt
                           </p>
                         </td>
-                        <td className="px-4 py-3 align-top text-xs text-[#4B5563]">
+                        <td className="px-4 py-3 align-top text-xs text-[#475569]">
                           <p className="text-[#111827]">{contract.owner || 'Chưa gắn phụ trách'}</p>
                           <p className="mt-0.5">{contract.termLabel || contract.paymentTermsRule || '—'}</p>
                         </td>
@@ -879,11 +1044,11 @@ export default function ArchiveView() {
                         </td>
                         <td className="px-4 py-3 align-top text-xs">
                           <p className={`font-semibold ${statusColor}`}>{statusText}</p>
-                          <p className="text-[#6B7280] mt-0.5 font-mono tabular-nums">
-                            {row.nextOpenDueDate ? `Hạn kế: ${formatDateVN(row.nextOpenDueDate)}` : 'Không có mốc mở'}
+                          <p className="text-[#475569] mt-0.5 font-mono tabular-nums">
+                            {row.nextOpenDueDate ? `Hạn kế: ${formatDateVN(row.nextOpenDueDate)}` : 'Chưa có kỳ thu tiếp theo'}
                           </p>
                           {row.unmatchedWarnings.length > 0 && (
-                            <p className="text-[#DC2626] mt-0.5">
+                            <p className="text-[#B91C1C] mt-0.5">
                               Sai mã đợt ({row.unmatchedWarnings.length} dòng)
                             </p>
                           )}
@@ -1280,8 +1445,17 @@ export default function ArchiveView() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E6EBF7]">
-                    {scopedAllocationAnalysis.unallocatedOperatingTransactions.map((s) => (
-                      <tr key={s.transaction.id} className="hover:bg-[#F7F9FC]">
+                    {scopedAllocationAnalysis.unallocatedOperatingTransactions.map((s) => {
+                      const matchesSearch =
+                        Boolean(queryNorm) &&
+                        `${s.transaction.id} ${s.transaction.statementCode || ''} ${s.transaction.knaRowId || ''} ${s.transaction.description}`
+                          .toLowerCase()
+                          .includes(queryNorm);
+                      return (
+                      <tr
+                        key={s.transaction.id}
+                        className={matchesSearch ? 'bg-[#FEF6EE] ring-1 ring-inset ring-[#DF8B42]/50' : 'hover:bg-[#F7F9FC]'}
+                      >
                         <td className="px-4 py-2.5 font-mono tabular-nums text-[#232B78]">
                           <p>{formatDateVN(s.transaction.date)}</p>
                           <p className="text-[#1577AA] font-semibold">
@@ -1306,7 +1480,8 @@ export default function ArchiveView() {
                           {formatVND(s.unallocatedAmount)}
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1348,13 +1523,23 @@ export default function ArchiveView() {
                       className={`hover:bg-[#EDF7FD]/45 cursor-pointer transition-colors ${isRemoved ? 'bg-[#F9FAFB] opacity-75' : ''}`}
                     >
                       <td className="px-4 py-3 align-top">
-                        <p className="font-mono font-semibold text-[#232B78]">{expense.code}</p>
-                        <p className="text-xs text-[#6B7280] mt-0.5">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedExpense(expense);
+                          }}
+                          aria-label={`Xem chi tiết khoản chi ${expense.code} — ${expense.vendor}`}
+                          className="font-mono font-semibold text-[#232B78] hover:text-[#1577AA] hover:underline text-left cursor-pointer"
+                        >
+                          {expense.code}
+                        </button>
+                        <p className="text-xs text-[#475569] mt-0.5">
                           {entityShortName(expense.entityId)}
                           {expense.recurringGroupCode ? ` · ${expense.recurringGroupCode}` : ''}
                         </p>
                         {isRemoved && (
-                          <p className="text-[11px] font-medium text-[#92400E] mt-0.5">
+                          <p className="text-[11px] font-medium text-[#7C3F12] mt-0.5">
                             Đã gỡ khỏi nguồn Sheet
                           </p>
                         )}
@@ -2288,10 +2473,13 @@ export default function ArchiveView() {
           className="fixed inset-0 z-50 bg-[#232B78]/55 flex justify-end"
           role="dialog"
           aria-modal="true"
+          aria-label={`Chi tiết hợp đồng ${selectedContractSummary.contract.code}`}
           onClick={() => setSelectedContractId(null)}
         >
           <div
-            className="w-full max-w-xl bg-white h-full flex flex-col border-l border-[#DCE2F2]"
+            ref={contractDrawerRef}
+            tabIndex={-1}
+            className="w-full max-w-xl bg-white h-full flex flex-col border-l border-[#DCE2F2] focus:outline-none"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-6 py-4 border-b border-[#DCE2F2] flex items-start justify-between gap-3">
@@ -2307,8 +2495,8 @@ export default function ArchiveView() {
               <button
                 type="button"
                 onClick={() => setSelectedContractId(null)}
-                aria-label="Đóng"
-                className="p-2 rounded-lg text-[#4B5563] hover:bg-[#F7F9FC] cursor-pointer"
+                aria-label="Đóng chi tiết hợp đồng"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#4B5563] hover:bg-[#F7F9FC] cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2431,10 +2619,13 @@ export default function ArchiveView() {
           className="fixed inset-0 z-50 bg-[#232B78]/55 flex justify-end"
           role="dialog"
           aria-modal="true"
+          aria-label={`Chi tiết khoản chi ${selectedExpense.code}`}
           onClick={() => setSelectedExpense(null)}
         >
           <div
-            className="w-full max-w-lg bg-white h-full flex flex-col border-l border-[#DCE2F2]"
+            ref={expenseDrawerRef}
+            tabIndex={-1}
+            className="w-full max-w-lg bg-white h-full flex flex-col border-l border-[#DCE2F2] focus:outline-none"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-6 py-4 border-b border-[#DCE2F2] flex items-start justify-between gap-3">
@@ -2450,8 +2641,8 @@ export default function ArchiveView() {
               <button
                 type="button"
                 onClick={() => setSelectedExpense(null)}
-                aria-label="Đóng"
-                className="p-2 rounded-lg text-[#4B5563] hover:bg-[#F7F9FC] cursor-pointer"
+                aria-label="Đóng chi tiết khoản chi"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#4B5563] hover:bg-[#F7F9FC] cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2531,13 +2722,16 @@ export default function ArchiveView() {
           className="fixed inset-0 z-50 bg-[#232B78]/55 flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
+          aria-label="Lập bút toán điều chỉnh ở kỳ đang mở"
           onClick={() => setAdjustingTx(null)}
         >
           <div
-            className="w-full max-w-lg bg-white rounded-xl border border-[#DCE2F2] overflow-hidden"
+            ref={adjustingModalRef}
+            tabIndex={-1}
+            className="w-full max-w-lg max-h-[92vh] overflow-y-auto bg-white rounded-xl border border-[#DCE2F2] focus:outline-none"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-6 py-4 bg-[#232B78] text-white flex items-center justify-between">
+            <div className="px-6 py-4 bg-[#232B78] text-white flex items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-semibold">Lập Bút toán điều chỉnh (Kỳ đang mở)</h2>
                 <p className="text-xs text-[#C8D3F5] mt-0.5">
@@ -2546,8 +2740,9 @@ export default function ArchiveView() {
               </div>
               <button
                 type="button"
+                aria-label="Đóng hộp thoại lập bút toán điều chỉnh"
                 onClick={() => setAdjustingTx(null)}
-                className="p-1 rounded text-[#C8D3F5] hover:bg-white/10 cursor-pointer"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#C8D3F5] hover:bg-white/10 hover:text-white cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2655,13 +2850,16 @@ export default function ArchiveView() {
           className="fixed inset-0 z-50 bg-[#232B78]/55 flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
+          aria-label="Sửa giao dịch kỳ đã khóa có Audit Log"
           onClick={() => setLockedEditTx(null)}
         >
           <div
-            className="w-full max-w-md bg-white rounded-xl border border-[#DCE2F2] overflow-hidden"
+            ref={lockedEditModalRef}
+            tabIndex={-1}
+            className="w-full max-w-md max-h-[92vh] overflow-y-auto bg-white rounded-xl border border-[#DCE2F2] focus:outline-none"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 py-4 bg-[#991B1B] text-white flex items-center justify-between">
+            <div className="px-5 py-4 bg-[#991B1B] text-white flex items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-semibold">Sửa giao dịch kỳ đã khóa (Có Audit Log)</h2>
                 <p className="text-xs text-[#FECACA] mt-0.5">
@@ -2670,8 +2868,9 @@ export default function ArchiveView() {
               </div>
               <button
                 type="button"
+                aria-label="Đóng hộp thoại sửa giao dịch kỳ khóa"
                 onClick={() => setLockedEditTx(null)}
-                className="p-1 rounded text-[#FECACA] hover:bg-white/10 cursor-pointer"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#FECACA] hover:bg-white/10 hover:text-white cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>

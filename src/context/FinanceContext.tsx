@@ -150,10 +150,17 @@ export type MainTabId =
 
 export type ArchiveSubTab = 'contracts' | 'receipts' | 'expenses' | 'reconciliation';
 
+export interface NavigationReturnContext {
+  fromTab: MainTabId;
+  fromLabel: string;
+  note: string;
+}
+
 export interface ArchiveDrilldown {
   subTab: ArchiveSubTab;
   search?: string;
   onlyNeedsAttention?: boolean;
+  returnContext?: NavigationReturnContext;
 }
 
 export interface ToastNotice {
@@ -433,6 +440,15 @@ interface FinanceContextValue {
   archiveDrilldown: ArchiveDrilldown | null;
   openArchiveView: (drilldown: ArchiveDrilldown) => void;
   clearArchiveDrilldown: () => void;
+  navigationReturnContext: NavigationReturnContext | null;
+  clearNavigationReturnContext: () => void;
+  returnToPreviousContext: () => void;
+  pendingOverdueAssessmentKey: string | null;
+  openForecastOverdueEvaluation: (
+    assessmentKey: string,
+    returnContext?: NavigationReturnContext,
+  ) => void;
+  clearPendingOverdueAssessmentKey: () => void;
   authReady: boolean;
   isLiveSignedIn: boolean;
   isLiveAuthorized: boolean;
@@ -589,8 +605,20 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 
   const [mode, setModeState] = useState<AppMode>(() => loadInitialMode());
   const [pendingDemoSwitchConfirm, setPendingDemoSwitchConfirm] = useState(false);
-  const [activeTab, setActiveTab] = useState<MainTabId>('dashboard');
+  const [activeTab, setActiveTabState] = useState<MainTabId>('dashboard');
   const [archiveDrilldown, setArchiveDrilldown] = useState<ArchiveDrilldown | null>(null);
+  const [navigationReturnContext, setNavigationReturnContext] =
+    useState<NavigationReturnContext | null>(null);
+  const [pendingOverdueAssessmentKey, setPendingOverdueAssessmentKey] = useState<string | null>(
+    null,
+  );
+
+  const setActiveTab = useCallback((tab: MainTabId) => {
+    setActiveTabState(tab);
+    setArchiveDrilldown(null);
+    setNavigationReturnContext(null);
+    setPendingOverdueAssessmentKey(null);
+  }, []);
   const [authReady, setAuthReady] = useState(false);
   const [isLiveSignedIn, setIsLiveSignedIn] = useState(false);
   const [accessDeniedReason, setAccessDeniedReason] = useState<string | null>(null);
@@ -733,11 +761,42 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 
   const openArchiveView = useCallback((drilldown: ArchiveDrilldown) => {
     setArchiveDrilldown(drilldown);
-    setActiveTab('archive');
+    setNavigationReturnContext(drilldown.returnContext ?? null);
+    setPendingOverdueAssessmentKey(null);
+    setActiveTabState('archive');
   }, []);
 
   const clearArchiveDrilldown = useCallback(() => {
     setArchiveDrilldown(null);
+  }, []);
+
+  const clearNavigationReturnContext = useCallback(() => {
+    setNavigationReturnContext(null);
+  }, []);
+
+  const returnToPreviousContext = useCallback(() => {
+    setNavigationReturnContext((prev) => {
+      if (prev) {
+        setActiveTabState(prev.fromTab);
+      }
+      return null;
+    });
+    setArchiveDrilldown(null);
+    setPendingOverdueAssessmentKey(null);
+  }, []);
+
+  const openForecastOverdueEvaluation = useCallback(
+    (assessmentKey: string, returnContext?: NavigationReturnContext) => {
+      setPendingOverdueAssessmentKey(assessmentKey);
+      setNavigationReturnContext(returnContext ?? null);
+      setArchiveDrilldown(null);
+      setActiveTabState('forecast');
+    },
+    [],
+  );
+
+  const clearPendingOverdueAssessmentKey = useCallback(() => {
+    setPendingOverdueAssessmentKey(null);
   }, []);
 
   // Persist demo snapshot in browser localStorage
@@ -801,7 +860,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       setLiveUser(null);
       clearLiveState();
       setAccessDeniedReason(reason);
-      setActiveTab((prev) => (prev === 'admin' ? 'dashboard' : prev));
+      setActiveTabState((prev) => (prev === 'admin' ? 'dashboard' : prev));
       if (showToast) {
         notify('error', reason);
       }
@@ -872,7 +931,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         const prevRole = liveUserRoleRef.current;
         if (prevRole === 'admin' && nextProfile.role !== 'admin') {
           setLiveAllowedEmails([]);
-          setActiveTab((prev) => (prev === 'admin' ? 'dashboard' : prev));
+          setActiveTabState((prev) => (prev === 'admin' ? 'dashboard' : prev));
           notify(
             'info',
             'Vai trò tài khoản của bạn vừa được quản trị viên chuyển sang Thành viên (không còn quyền quản trị).',
@@ -1012,7 +1071,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       onPermissionDenied: (path, msg) => {
         if (path === 'allowed_emails') {
           setLiveAllowedEmails([]);
-          setActiveTab((prev) => (prev === 'admin' ? 'dashboard' : prev));
+          setActiveTabState((prev) => (prev === 'admin' ? 'dashboard' : prev));
           return;
         }
         revokeLiveSession(msg, true);
@@ -1127,7 +1186,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     // KHÔNG tự đẩy người dùng đang làm việc với dữ liệu thật về Dữ liệu mẫu
     notify(
       'info',
-      'Đã đăng xuất tài khoản Google. Bạn vẫn đang ở chế độ Sheet thực — đăng nhập lại để tiếp tục hoặc chủ động chọn Dữ liệu mẫu.',
+      'Đã đăng xuất tài khoản Google. Bạn vẫn đang ở chế độ Dữ liệu thực — đăng nhập lại để tiếp tục hoặc chủ động chọn Dữ liệu mẫu.',
     );
   }, [clearLiveState, notify]);
 
@@ -2292,7 +2351,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   const resetDashboardLayout = useCallback(() => {
     const nextLayout = buildDefaultLayout(currentUser.uid, 'executive');
     persistLayout(nextLayout);
-    notify('success', 'Đã khôi phục bố cục Dashboard quản trị mặc định.');
+    notify('success', 'Đã khôi phục bố cục Tổng quan tài chính mặc định.');
   }, [currentUser.uid, persistLayout, notify]);
 
   const upsertAllowedEmail = useCallback(
@@ -3445,6 +3504,12 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     archiveDrilldown,
     openArchiveView,
     clearArchiveDrilldown,
+    navigationReturnContext,
+    clearNavigationReturnContext,
+    returnToPreviousContext,
+    pendingOverdueAssessmentKey,
+    openForecastOverdueEvaluation,
+    clearPendingOverdueAssessmentKey,
     authReady,
     isLiveSignedIn,
     isLiveAuthorized,

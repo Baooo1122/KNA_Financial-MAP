@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -32,6 +32,7 @@ import {
 } from './components/SystemStateBlocks.tsx';
 import { FinanceProvider, useFinance, type MainTabId } from './context/FinanceContext.tsx';
 import { formatDateVN } from './domain/engine.ts';
+import { useAccessibleDialog } from './hooks/useAccessibleDialog.ts';
 
 const DashboardView = lazy(() => import('./views/DashboardView.tsx'));
 const ArchiveView = lazy(() => import('./views/ArchiveView.tsx'));
@@ -47,20 +48,20 @@ interface NavItem {
 }
 
 const PRIMARY_NAV: NavItem[] = [
-  { id: 'dashboard', label: 'Dashboard quản trị', icon: LayoutDashboard },
-  { id: 'archive', label: 'Lưu trữ sổ sách', icon: BookOpen },
+  { id: 'dashboard', label: 'Tổng quan tài chính', icon: LayoutDashboard },
+  { id: 'archive', label: 'Sổ sách & Đối chiếu', icon: BookOpen },
   { id: 'investments', label: 'Đầu tư tài chính', icon: TrendingUp },
   { id: 'forecast', label: 'Dự báo dòng tiền', icon: Activity },
   { id: 'feedback', label: 'Gửi phản hồi', icon: MessageSquarePlus },
 ];
 
 const TAB_TITLES: Record<MainTabId, string> = {
-  dashboard: 'Dashboard quản trị',
-  archive: 'Lưu trữ sổ sách',
+  dashboard: 'Tổng quan tài chính',
+  archive: 'Sổ sách & Đối chiếu',
   investments: 'Đầu tư tài chính',
   forecast: 'Dự báo dòng tiền',
   feedback: 'Gửi phản hồi',
-  admin: 'Quản trị & Kết nối Sheet',
+  admin: 'Quản trị & Kết nối nguồn',
 };
 
 function formatCompactTimestamp(iso: string | null | undefined): string {
@@ -138,41 +139,14 @@ function AppShell() {
   } = useFinance();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const mobileDrawerRef = useRef<HTMLDivElement | null>(null);
+  const mobileDrawerRef = useAccessibleDialog<HTMLDivElement>(mobileMenuOpen, () =>
+    setMobileMenuOpen(false),
+  );
+  const demoConfirmRef = useAccessibleDialog<HTMLDivElement>(
+    pendingDemoSwitchConfirm,
+    cancelSwitchToDemo,
+  );
   const openFeedbackCount = feedbackItems.filter((f) => f.status === 'open').length;
-
-  useEffect(() => {
-    if (!mobileMenuOpen) return;
-    const prevFocused = document.activeElement as HTMLElement | null;
-    const drawer = mobileDrawerRef.current;
-    const focusables = drawer?.querySelectorAll<HTMLElement>(
-      'button, a, select, input, [tabindex]:not([tabindex="-1"])',
-    );
-    focusables?.[0]?.focus();
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setMobileMenuOpen(false);
-        return;
-      }
-      if (e.key === 'Tab' && focusables && focusables.length > 0) {
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      prevFocused?.focus();
-    };
-  }, [mobileMenuOpen]);
 
   const handleSelectTab = (tab: MainTabId) => {
     setActiveTab(tab);
@@ -234,10 +208,11 @@ function AppShell() {
             <button
               key={item.id}
               type="button"
+              aria-current={active ? 'page' : undefined}
               onClick={() => handleSelectTab(item.id)}
               className={`w-full min-h-[44px] flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-[7px] text-sm font-medium transition-colors text-left cursor-pointer ${
                 active
-                  ? 'bg-[#1D95D1] text-white'
+                  ? 'bg-[#1577AA] text-white'
                   : 'text-[#D6DDF5] hover:bg-white/10 hover:text-white'
               }`}
             >
@@ -248,7 +223,7 @@ function AppShell() {
               {item.id === 'feedback' && openFeedbackCount > 0 && (
                 <span
                   className={`text-xs font-mono tabular-nums shrink-0 ${
-                    active ? 'text-white' : 'text-[#DF8B42]'
+                    active ? 'text-white' : 'text-[#F5B97F]'
                   }`}
                 >
                   {openFeedbackCount}
@@ -264,36 +239,39 @@ function AppShell() {
         {currentUser.role === 'admin' && (
           <button
             type="button"
+            aria-current={activeTab === 'admin' ? 'page' : undefined}
             onClick={() => handleSelectTab('admin')}
             className={`w-full min-h-[40px] flex items-center gap-2.5 px-3 py-2 rounded-[7px] text-xs font-medium transition-colors cursor-pointer ${
               activeTab === 'admin'
-                ? 'bg-[#1D95D1] text-white'
+                ? 'bg-[#1577AA] text-white'
                 : 'text-[#D6DDF5] hover:bg-white/10 hover:text-white'
             }`}
           >
             <Settings className="w-4 h-4 shrink-0" />
-            <span className="truncate">Quản trị &amp; Kết nối Sheet</span>
+            <span className="truncate">Quản trị &amp; Kết nối nguồn</span>
           </button>
         )}
 
-        <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#14194E]">
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#14194E]" role="group" aria-label="Chế độ nguồn dữ liệu">
           <button
             type="button"
+            aria-pressed={mode === 'demo'}
             onClick={() => setMode('demo')}
             className={`px-2 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-              mode === 'demo' ? 'bg-[#DF8B42] text-white' : 'text-[#C8D3F5] hover:text-white'
+              mode === 'demo' ? 'bg-[#9A4A10] text-white' : 'text-[#C8D3F5] hover:text-white'
             }`}
           >
             Dữ liệu mẫu
           </button>
           <button
             type="button"
+            aria-pressed={mode === 'live'}
             onClick={() => setMode('live')}
             className={`px-2 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-              mode === 'live' ? 'bg-[#1D95D1] text-white' : 'text-[#C8D3F5] hover:text-white'
+              mode === 'live' ? 'bg-[#1577AA] text-white' : 'text-[#C8D3F5] hover:text-white'
             }`}
           >
-            Sheet thực
+            Dữ liệu thực
           </button>
         </div>
 
@@ -352,10 +330,10 @@ function AppShell() {
             </div>
             <div className="space-y-2">
               <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[#232B78]">
-                Đăng nhập <span className="italic text-[#1D95D1]">Google</span> để xem dữ liệu thực
+                Đăng nhập <span className="italic text-[#1577AA]">Google</span> để xem dữ liệu thực
               </h1>
               <p className="text-sm text-[#4B5563] leading-relaxed max-w-lg mx-auto">
-                Bạn đang ở chế độ <strong>Sheet thực</strong> của <strong>KNA Group</strong>. Đăng nhập tài khoản Google đã được Admin cấp quyền để xem sổ sách thực tế và đồng bộ trực tiếp từ Google Sheet.
+                Bạn đang ở chế độ <strong>Dữ liệu thực</strong> của <strong>KNA Group</strong>. Đăng nhập tài khoản Google đã được Admin cấp quyền để xem sổ sách thực tế và đồng bộ trực tiếp từ Google Sheet.
               </p>
             </div>
             <div className="pt-1 flex flex-wrap items-center justify-center gap-3">
@@ -468,7 +446,7 @@ function AppShell() {
         <RestrictedAccessCard
           title="Khu vực dành riêng cho Quản trị viên"
           description="Tài khoản hiện tại không có quyền quản trị cấu hình Google Sheet, phân quyền người dùng hay khóa sổ kỳ kế toán."
-          actionLabel="Quay về Dashboard quản trị"
+          actionLabel="Quay về Tổng quan tài chính"
           onAction={() => setActiveTab('dashboard')}
         />
       );
@@ -496,6 +474,10 @@ function AppShell() {
 
   return (
     <div className="min-h-screen bg-[#F7F9FC] text-[#111827] flex">
+      <a href="#main-content" className="skip-link">
+        Chuyển đến nội dung chính
+      </a>
+
       {/* Desktop Sidebar (256px) */}
       <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen border-r border-[#1A2060]">
         {renderSidebarContent(false)}
@@ -512,7 +494,8 @@ function AppShell() {
         >
           <div
             ref={mobileDrawerRef}
-            className="w-72 max-w-[85vw] h-full"
+            tabIndex={-1}
+            className="w-72 max-w-[85vw] h-full focus:outline-none"
             onClick={(e) => e.stopPropagation()}
           >
             {renderSidebarContent(true)}
@@ -529,10 +512,10 @@ function AppShell() {
             <div
               role="status"
               aria-label="Đang sử dụng dữ liệu mẫu"
-              className="bg-[#FEF6EE] border-b border-[#DF8B42]/40 text-[#9A4E16] px-3 sm:px-6 py-1 text-[11px] flex items-center justify-between gap-2"
+              className="bg-[#FEF6EE] border-b border-[#DF8B42] text-[#7C3F12] px-3 sm:px-6 py-1 text-[11px] flex items-center justify-between gap-2"
             >
               <div className="flex items-center gap-2 min-w-0">
-                <FlaskConical className="w-3.5 h-3.5 text-[#DF8B42] shrink-0" />
+                <FlaskConical className="w-3.5 h-3.5 text-[#9A4A10] shrink-0" />
                 <span className="font-bold tracking-wide whitespace-nowrap">DỮ LIỆU MẪU</span>
                 <span className="hidden sm:inline truncate text-[#7C3F12]">
                   · Số liệu minh họa cho mục đích kiểm thử, không phải dữ liệu sổ thực của KNA Group
@@ -542,7 +525,7 @@ function AppShell() {
                 <button
                   type="button"
                   onClick={resetDemoData}
-                  className="hidden sm:inline-flex items-center gap-1 font-medium text-[#9A4E16] hover:text-[#5C2D0A] underline decoration-dotted cursor-pointer whitespace-nowrap"
+                  className="hidden sm:inline-flex items-center gap-1 font-medium text-[#7C3F12] hover:text-[#5C2D0A] underline decoration-dotted cursor-pointer whitespace-nowrap"
                 >
                   <RotateCcw className="w-3 h-3" />
                   Làm mới dữ liệu mẫu
@@ -552,7 +535,7 @@ function AppShell() {
                   onClick={() => setMode('live')}
                   className="font-semibold text-[#232B78] hover:underline cursor-pointer whitespace-nowrap"
                 >
-                  Sang Sheet thực
+                  Sang Dữ liệu thực
                 </button>
               </div>
             </div>
@@ -576,7 +559,7 @@ function AppShell() {
                 <span className="text-[#9CA3AF] hidden sm:inline" aria-hidden="true">
                   /
                 </span>
-                <span className="font-medium text-[#1D95D1] truncate">{TAB_TITLES[activeTab]}</span>
+                <span className="font-medium text-[#1577AA] truncate">{TAB_TITLES[activeTab]}</span>
               </div>
             </div>
 
@@ -613,7 +596,7 @@ function AppShell() {
                       type="button"
                       onClick={resetCutoffDate}
                       title={`Đưa về ngày hiện tại (${formatDateVN(referenceDateISO)})`}
-                      className="text-[11px] font-medium text-[#1D95D1] hover:text-[#1577AA] pl-1 border-l border-[#DCE2F2] whitespace-nowrap cursor-pointer"
+                      className="text-[11px] font-medium text-[#1577AA] hover:text-[#0F5E88] pl-1 border-l border-[#DCE2F2] whitespace-nowrap cursor-pointer"
                     >
                       Hiện tại
                     </button>
@@ -669,13 +652,13 @@ function AppShell() {
                 showLiveWarningOnMobile ? 'flex' : 'hidden md:flex'
               } border-t border-[#E6EBF7] ${
                 mode === 'live' && dataFreshness.status === 'stale'
-                  ? 'bg-[#FEF6EE] text-[#9A4E16]'
+                  ? 'bg-[#FEF6EE] text-[#7C3F12]'
                   : 'bg-[#F7F9FC] text-[#4B5563]'
               } px-3 sm:px-6 py-1.5 text-[11px] flex-wrap items-center justify-between gap-x-5 gap-y-1`}
             >
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                 {mode === 'live' && dataFreshness.status === 'stale' && (
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-[#C6722B] whitespace-nowrap">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-[#9A4A10] whitespace-nowrap">
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                     {dataFreshness.label}
                   </span>
@@ -721,12 +704,12 @@ function AppShell() {
                 <span
                   className={`inline-flex items-center gap-1 font-semibold whitespace-nowrap ${
                     syncIndicators.completenessStatus === 'complete'
-                      ? 'text-[#16A34A]'
+                      ? 'text-[#15803D]'
                       : syncIndicators.completenessStatus === 'incomplete'
-                        ? 'text-[#C6722B]'
+                        ? 'text-[#9A4A10]'
                         : syncIndicators.completenessStatus === 'error'
-                          ? 'text-[#DC2626]'
-                          : 'text-[#6B7280]'
+                          ? 'text-[#B91C1C]'
+                          : 'text-[#4B5563]'
                   }`}
                 >
                   {syncIndicators.completenessStatus === 'complete' ? (
@@ -747,7 +730,7 @@ function AppShell() {
                   <button
                     type="button"
                     onClick={() => syncLiveGoogleSheetNow(false, 'manual')}
-                    className="font-semibold text-[#C6722B] hover:text-[#7C3F12] underline cursor-pointer whitespace-nowrap"
+                    className="font-semibold text-[#9A4A10] hover:text-[#7C3F12] underline cursor-pointer whitespace-nowrap"
                   >
                     Đồng bộ ngay
                   </button>
@@ -757,12 +740,12 @@ function AppShell() {
                   <button
                     type="button"
                     onClick={signInGoogle}
-                    className="font-semibold text-[#DC2626] hover:underline cursor-pointer whitespace-nowrap"
+                    className="font-semibold text-[#B91C1C] hover:underline cursor-pointer whitespace-nowrap"
                   >
                     Tạm dừng tự đồng bộ (lỗi quyền Sheets) · Kết nối lại
                   </button>
                 ) : mode === 'live' && syncIndicators.consecutiveFailures > 0 && nextScheduledPollAt ? (
-                  <span className="font-medium text-[#C6722B] font-mono tabular-nums whitespace-nowrap">
+                  <span className="font-medium text-[#9A4A10] font-mono tabular-nums whitespace-nowrap">
                     Giãn thử lại (lỗi #{syncIndicators.consecutiveFailures}) · kế tiếp{' '}
                     {new Date(nextScheduledPollAt).toLocaleTimeString('vi-VN')}
                   </span>
@@ -788,7 +771,11 @@ function AppShell() {
           )}
         </header>
 
-        <main className="flex-1 p-3.5 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="flex-1 p-3.5 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto focus:outline-none"
+        >
           {renderMainContent()}
         </main>
       </div>
@@ -803,7 +790,9 @@ function AppShell() {
           onClick={cancelSwitchToDemo}
         >
           <div
-            className="w-full max-w-md bg-white rounded-xl border border-[#DCE2F2] p-6 space-y-4 shadow-lg"
+            ref={demoConfirmRef}
+            tabIndex={-1}
+            className="w-full max-w-md bg-white rounded-xl border border-[#DCE2F2] p-6 space-y-4 shadow-lg focus:outline-none"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start gap-3">
@@ -812,10 +801,10 @@ function AppShell() {
               </div>
               <div>
                 <h2 className="font-editorial text-lg font-semibold text-[#232B78]">
-                  Chuyển từ Sheet thực sang Dữ liệu mẫu?
+                  Chuyển từ Dữ liệu thực sang Dữ liệu mẫu?
                 </h2>
                 <p className="text-xs text-[#4B5563] mt-1 leading-relaxed">
-                  Bạn đang làm việc ở chế độ <strong>Sheet thực</strong>. Khi chuyển sang{' '}
+                  Bạn đang làm việc ở chế độ <strong>Dữ liệu thực</strong>. Khi chuyển sang{' '}
                   <strong>Dữ liệu mẫu</strong>, toàn bộ con số trên màn hình sẽ là dữ liệu minh họa
                   và không ảnh hưởng tới sổ sách thực của KNA Group.
                 </p>
@@ -828,12 +817,12 @@ function AppShell() {
                 onClick={cancelSwitchToDemo}
                 className="px-4 py-2 rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white text-xs font-medium cursor-pointer"
               >
-                Giữ Sheet thực
+                Giữ Dữ liệu thực
               </button>
               <button
                 type="button"
                 onClick={confirmSwitchToDemo}
-                className="px-4 py-2 rounded-[7px] border border-[#DF8B42]/50 bg-[#FEF6EE] hover:bg-[#FDE9D5] text-[#9A4E16] text-xs font-semibold cursor-pointer"
+                className="px-4 py-2 rounded-[7px] border border-[#DF8B42] bg-[#FEF6EE] hover:bg-[#FDE9D5] text-[#7C3F12] text-xs font-semibold cursor-pointer"
               >
                 Xác nhận sang Dữ liệu mẫu
               </button>

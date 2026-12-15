@@ -43,11 +43,11 @@ export const DASHBOARD_PRESETS: Record<
 > = {
   executive: {
     label: 'Điều hành tổng thể',
-    description: 'Ưu tiên số dư theo sổ, đáy tiền mặt 13 tuần, thu/chi đến hạn, khoản cần xử lý rồi đến đầu tư và phân tích bổ sung.',
+    description: 'Ưu tiên số dư theo sổ, đáy tiền mặt 13 tuần, việc cần xử lý, biểu đồ dòng tiền 13 tuần rồi đến đầu tư và phân tích bổ sung.',
     widgets: [
       { id: 'kpi_strip', span: 12, visible: true },
-      { id: 'cashflow_13w', span: 12, visible: true },
       { id: 'action_required', span: 12, visible: true },
+      { id: 'cashflow_13w', span: 12, visible: true },
       { id: 'investment_snapshot', span: 6, visible: true },
       { id: 'revenue_mix', span: 6, visible: true },
       { id: 'expense_discipline', span: 6, visible: true },

@@ -1,13 +1,23 @@
-import React, { useEffect, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
   ExternalLink,
   X,
 } from 'lucide-react';
-import type { ArchiveDrilldown, MainTabId } from '../context/FinanceContext.tsx';
+import type {
+  ArchiveDrilldown,
+  MainTabId,
+  NavigationReturnContext,
+} from '../context/FinanceContext.tsx';
+import { useAccessibleDialog } from '../hooks/useAccessibleDialog.ts';
+import { KNA_DEFAULT_DRIVE_FOLDER } from '../domain/demoData.ts';
 import {
-  buildGoogleSheetTabUrl,
+  findRelatedAlertSuggestion,
+  resolveExternalSourceLinkMeta,
+  summarizeAlertCategories,
+} from '../domain/displayHelpers.ts';
+import {
   computeExpenseMetrics,
   formatDateVN,
   formatVND,
@@ -19,6 +29,7 @@ import type {
   InvestmentAssetClass,
   InvestmentRecord,
   LowestBalancePoint,
+  UserRole,
   WeeklyForecastBucket,
   WorkspaceConfig,
 } from '../domain/types.ts';
@@ -38,24 +49,42 @@ export interface DashboardActionItem {
   title: string;
   detail: string;
   amount: number;
+  /** Người phụ trách (nếu dữ liệu hiện có cung cấp) */
+  owner?: string;
+  /** Mốc thời gian liên quan (nếu có) */
+  dateLabel?: string;
+  /** Khóa đợt quá hạn để mở thẳng đúng mục trong luồng Đánh giá ở Dự báo */
+  assessmentKey?: string;
   targetTab: 'contracts' | 'receipts' | 'expenses' | 'reconciliation';
   sheetTabKey?: 'contracts' | 'receipts' | 'expenses' | 'transactions' | 'investments';
+  /** Nhãn thao tác cụ thể giúp người mới biết bấm vào sẽ mở việc gì */
+  actionLabel?: string;
+  /** Cho phép mở nhanh bàn Đánh giá khoản quá hạn (3 trường hợp) trên Dự báo 13 tuần */
+  allowForecastEval?: boolean;
 }
 
 interface DashboardKpiDrilldownDrawerProps {
   openKind: DashboardDrilldownKind | null;
   onClose: () => void;
   workspace: WorkspaceConfig;
+  userRole: UserRole;
   entityLabel: string;
   cutoffDateISO: string;
   cashBridge: CashBalanceBridge;
   lowestPoint: LowestBalancePoint | null;
   lowestBucket: WeeklyForecastBucket | null;
+  /** Tuần cụ thể người dùng vừa bấm trên biểu đồ (nếu khác tuần chạm đáy) */
+  selectedBucket?: WeeklyForecastBucket | null;
+  onSelectLowestWeek?: () => void;
   contractSummaries: ComputedContractSummary[];
   scopedExpenses: ExpenseRecord[];
   scopedInvestments: InvestmentRecord[];
   actionItems: DashboardActionItem[];
   onOpenArchive: (drilldown: ArchiveDrilldown) => void;
+  onOpenForecastOverdueEval: (
+    assessmentKey: string,
+    returnContext?: NavigationReturnContext,
+  ) => void;
   onOpenTab: (tab: MainTabId) => void;
 }
 
@@ -73,19 +102,19 @@ const DRAWER_TITLES: Record<DashboardDrilldownKind, { title: string; subtitle: s
   },
   lowest_13w: {
     title: 'Phân tích Tuần có Số dư thấp nhất (13 tuần tới)',
-    subtitle: 'Chi tiết các khoản thu và chi tạo nên mức đáy dòng tiền để chủ động cân đối thanh khoản',
+    subtitle: 'Chi tiết các khoản thu và chi tạo nên mức đáy dòng tiền dự kiến theo kịch bản Cơ sở',
   },
   due_inflow_outflow: {
-    title: 'Danh sách Thu & Chi đến hạn',
-    subtitle: 'Tách bạch các đợt phải thu theo hợp đồng và nghĩa vụ chi phí còn phải thanh toán',
+    title: 'Danh sách Còn phải thu & Còn phải trả',
+    subtitle: 'Toàn bộ nghĩa vụ còn lại tại ngày chốt trong phạm vi đang lọc (không giới hạn riêng một khoảng đến hạn)',
   },
   action_required: {
-    title: 'Toàn bộ khoản cần xử lý & cảnh báo đối soát',
-    subtitle: 'Danh sách ưu tiên từ quá hạn, lệch phân bổ đến dòng cần rà soát lại sau đồng bộ',
+    title: 'Toàn bộ cảnh báo & mục cần xử lý',
+    subtitle: 'Danh sách ưu tiên theo từng loại cảnh báo (số tiền hiển thị riêng từng mục, không cộng gộp để tránh trùng khoản)',
   },
   investments: {
     title: 'Chi tiết Danh mục Đầu tư tài chính (NAV)',
-    subtitle: 'Tách biệt hoàn toàn với số dư tiền theo sổ — quản lý số gốc trên tab Đầu tư Google Sheet',
+    subtitle: 'Tách biệt hoàn toàn với số dư tiền theo sổ — quản lý số gốc trên bảng Đầu tư tài chính',
   },
 };
 
@@ -93,52 +122,87 @@ export function DashboardKpiDrilldownDrawer({
   openKind,
   onClose,
   workspace,
+  userRole,
   entityLabel,
   cutoffDateISO,
   cashBridge,
   lowestPoint,
   lowestBucket,
+  selectedBucket,
+  onSelectLowestWeek,
   contractSummaries,
   scopedExpenses,
   scopedInvestments,
   actionItems,
   onOpenArchive,
+  onOpenForecastOverdueEval,
   onOpenTab,
 }: DashboardKpiDrilldownDrawerProps) {
   const [dueTab, setDueTab] = useState<'inflow' | 'outflow'>('inflow');
+  const [actionSeverityFilter, setActionSeverityFilter] = useState<'all' | 'high' | 'medium'>('all');
+  const [highlightedAlertId, setHighlightedAlertId] = useState<string | null>(null);
+  const drawerRef = useAccessibleDialog<HTMLDivElement>(Boolean(openKind), onClose);
 
-  useEffect(() => {
-    if (!openKind) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [openKind, onClose]);
+  const highCount = useMemo(
+    () => actionItems.filter((item) => item.severity === 'high').length,
+    [actionItems],
+  );
+  const mediumCount = useMemo(
+    () => actionItems.filter((item) => item.severity === 'medium').length,
+    [actionItems],
+  );
+  const filteredActionItems = useMemo(() => {
+    if (actionSeverityFilter === 'all') return actionItems;
+    return actionItems.filter((item) => item.severity === actionSeverityFilter);
+  }, [actionItems, actionSeverityFilter]);
 
   if (!openKind) return null;
 
-  const headerInfo = DRAWER_TITLES[openKind];
+  const activeWeekBucket = selectedBucket ?? lowestBucket;
+  const isViewingDifferentWeek =
+    Boolean(selectedBucket && lowestPoint && selectedBucket.weekIndex !== lowestPoint.weekIndex);
 
-  const txSheetLink = buildGoogleSheetTabUrl({
+  const headerInfo =
+    openKind === 'lowest_13w' && isViewingDifferentWeek && activeWeekBucket
+      ? {
+          title: `Chi tiết dòng tiền ${activeWeekBucket.label} (Dự báo 13 tuần)`,
+          subtitle: 'Cấu thành Thu – Chi dự kiến của tuần bạn vừa chọn trên biểu đồ',
+        }
+      : DRAWER_TITLES[openKind];
+
+  const alertCategories = useMemo(() => summarizeAlertCategories(actionItems), [actionItems]);
+
+  const txSheetLink = resolveExternalSourceLinkMeta({
     sheetUrl: workspace.liveSheetUrl,
     tabKey: 'transactions',
+    tabName: workspace.sheetTabNames?.transactions || 'Giao dịch thu chi',
     tabGids: workspace.sheetTabGids,
+    fallbackDriveUrl: workspace.driveLinks.finance.url || KNA_DEFAULT_DRIVE_FOLDER,
+    userRole,
   });
-  const contractSheetLink = buildGoogleSheetTabUrl({
+  const contractSheetLink = resolveExternalSourceLinkMeta({
     sheetUrl: workspace.liveSheetUrl,
     tabKey: 'contracts',
+    tabName: workspace.sheetTabNames?.contracts || 'Danh mục hợp đồng',
     tabGids: workspace.sheetTabGids,
+    fallbackDriveUrl: workspace.driveLinks.finance.url || KNA_DEFAULT_DRIVE_FOLDER,
+    userRole,
   });
-  const expenseSheetLink = buildGoogleSheetTabUrl({
+  const expenseSheetLink = resolveExternalSourceLinkMeta({
     sheetUrl: workspace.liveSheetUrl,
     tabKey: 'expenses',
+    tabName: workspace.sheetTabNames?.expenses || 'Chi phí',
     tabGids: workspace.sheetTabGids,
+    fallbackDriveUrl: workspace.driveLinks.finance.url || KNA_DEFAULT_DRIVE_FOLDER,
+    userRole,
   });
-  const investSheetLink = buildGoogleSheetTabUrl({
+  const investSheetLink = resolveExternalSourceLinkMeta({
     sheetUrl: workspace.liveSheetUrl,
     tabKey: 'investments',
+    tabName: workspace.sheetTabNames?.investments || 'Đầu tư tài chính',
     tabGids: workspace.sheetTabGids,
+    fallbackDriveUrl: workspace.driveLinks.finance.url || KNA_DEFAULT_DRIVE_FOLDER,
+    userRole,
   });
 
   const dueContracts = contractSummaries
@@ -166,7 +230,9 @@ export function DashboardKpiDrilldownDrawer({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl bg-white h-full flex flex-col border-l border-[#DCE2F2]"
+        ref={drawerRef}
+        tabIndex={-1}
+        className="w-full max-w-2xl bg-white h-full flex flex-col border-l border-[#DCE2F2] focus:outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Đầu ngăn kéo */}
@@ -296,99 +362,119 @@ export function DashboardKpiDrilldownDrawer({
 
           {openKind === 'lowest_13w' && (
             <>
-              {lowestPoint && lowestBucket ? (
+              {activeWeekBucket ? (
                 <>
+                  {isViewingDifferentWeek && lowestPoint && onSelectLowestWeek && (
+                    <div className="rounded-lg bg-[#EDF7FD] border border-[#1D95D1]/35 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="text-[#232B78]">
+                        Đang xem riêng <strong>{activeWeekBucket.label}</strong>. Tuần có số dư thấp nhất là{' '}
+                        <strong>{lowestPoint.weekLabel}</strong> ({formatVND(lowestPoint.amount, true)}).
+                      </span>
+                      <button
+                        type="button"
+                        onClick={onSelectLowestWeek}
+                        className="font-semibold text-[#1577AA] hover:underline whitespace-nowrap cursor-pointer"
+                      >
+                        Xem tuần chạm đáy
+                      </button>
+                    </div>
+                  )}
+
                   <div className="rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] p-4 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                     <div>
-                      <p className="text-[#6B7280]">Tuần chạm đáy</p>
-                      <p className="mt-1 font-semibold text-[#232B78]">{lowestPoint.weekLabel}</p>
+                      <p className="text-[#6B7280]">
+                        {isViewingDifferentWeek ? 'Tuần đang xem' : 'Tuần chạm đáy'}
+                      </p>
+                      <p className="mt-1 font-semibold text-[#232B78]">{activeWeekBucket.label}</p>
                       <p className="text-[11px] text-[#6B7280] font-mono">
-                        {formatDateVN(lowestPoint.startDate)} – {formatDateVN(lowestPoint.endDate)}
+                        {formatDateVN(activeWeekBucket.startDate)} – {formatDateVN(activeWeekBucket.endDate)}
                       </p>
                     </div>
                     <div>
                       <p className="text-[#6B7280]">Đầu tuần</p>
                       <p className="mt-1 font-semibold font-mono tabular-nums text-[#232B78]">
-                        {formatVND(lowestBucket.openingBalance, true)}
+                        {formatVND(activeWeekBucket.openingBalance, true)}
                       </p>
                     </div>
                     <div>
                       <p className="text-[#6B7280]">Thu / Chi trong tuần</p>
                       <p className="mt-1 font-mono tabular-nums text-[#1577AA]">
-                        +{formatVND(lowestBucket.actualInflow + lowestBucket.forecastInflow, true)}
+                        +{formatVND(activeWeekBucket.actualInflow + activeWeekBucket.forecastInflow, true)}
                       </p>
                       <p className="font-mono tabular-nums text-[#DC2626]">
-                        -{formatVND(lowestBucket.actualOutflow + lowestBucket.forecastOutflow, true)}
+                        -{formatVND(activeWeekBucket.actualOutflow + activeWeekBucket.forecastOutflow, true)}
                       </p>
                     </div>
                     <div>
-                      <p className="text-[#6B7280]">Số dư cuối tuần đáy</p>
+                      <p className="text-[#6B7280]">
+                        {isViewingDifferentWeek ? 'Số dư cuối tuần' : 'Số dư cuối tuần đáy'}
+                      </p>
                       <p
                         className={`mt-1 text-base font-semibold font-mono tabular-nums ${
-                          lowestPoint.amount < 0 ? 'text-[#DC2626]' : 'text-[#232B78]'
+                          activeWeekBucket.closingBalance < 0 ? 'text-[#DC2626]' : 'text-[#232B78]'
                         }`}
                       >
-                        {formatVND(lowestPoint.amount, true)}
+                        {formatVND(activeWeekBucket.closingBalance, true)}
                       </p>
                     </div>
                   </div>
 
                   <div>
                     <h3 className="text-xs font-semibold text-[#232B78] mb-2">
-                      Cấu thành dòng tiền trong {lowestPoint.weekLabel}
+                      Cấu thành dòng tiền trong {activeWeekBucket.label}
                     </h3>
                     <div className="divide-y divide-[#E6EBF7] border border-[#DCE2F2] rounded-lg text-xs">
                       <div className="p-3 flex items-center justify-between gap-3">
                         <span className="text-[#4B5563]">Số dư tiền theo sổ đầu tuần</span>
                         <span className="font-mono tabular-nums font-semibold text-[#232B78]">
-                          {formatVND(lowestBucket.openingBalance)}
+                          {formatVND(activeWeekBucket.openingBalance)}
                         </span>
                       </div>
                       <div className="p-3 flex items-center justify-between gap-3">
                         <span className="text-[#4B5563]">Thực thu đã ghi nhận trong tuần</span>
                         <span className="font-mono tabular-nums font-medium text-[#1577AA]">
-                          +{formatVND(lowestBucket.actualInflow)}
+                          +{formatVND(activeWeekBucket.actualInflow)}
                         </span>
                       </div>
                       <div className="p-3 flex items-center justify-between gap-3">
                         <span className="text-[#4B5563]">Dự kiến thu hợp đồng đúng hạn</span>
                         <span className="font-mono tabular-nums font-medium text-[#1577AA]">
-                          +{formatVND(lowestBucket.forecastOperatingInflow)}
+                          +{formatVND(activeWeekBucket.forecastOperatingInflow)}
                         </span>
                       </div>
                       <div className="p-3 flex items-center justify-between gap-3">
                         <span className="text-[#4B5563]">Dự kiến thu hồi khoản quá hạn (theo giả định)</span>
                         <span className="font-mono tabular-nums font-medium text-[#1577AA]">
-                          +{formatVND(lowestBucket.forecastOverdueInflow)}
+                          +{formatVND(activeWeekBucket.forecastOverdueInflow)}
                         </span>
                       </div>
                       <div className="p-3 flex items-center justify-between gap-3">
                         <span className="text-[#4B5563]">Dự kiến thu dòng tiền đầu tư (cổ tức / rút vốn)</span>
                         <span className="font-mono tabular-nums font-medium text-[#1577AA]">
-                          +{formatVND(lowestBucket.forecastInvestmentInflow)}
+                          +{formatVND(activeWeekBucket.forecastInvestmentInflow)}
                         </span>
                       </div>
                       <div className="p-3 flex items-center justify-between gap-3">
                         <span className="text-[#4B5563]">Thực chi đã ghi nhận trong tuần</span>
                         <span className="font-mono tabular-nums font-medium text-[#DC2626]">
-                          -{formatVND(lowestBucket.actualOutflow)}
+                          -{formatVND(activeWeekBucket.actualOutflow)}
                         </span>
                       </div>
                       <div className="p-3 flex items-center justify-between gap-3">
                         <span className="text-[#4B5563]">Dự kiến chi vận hành &amp; thuế/phí đầu tư</span>
                         <span className="font-mono tabular-nums font-medium text-[#DC2626]">
-                          -{formatVND(lowestBucket.forecastOutflow)}
+                          -{formatVND(activeWeekBucket.forecastOutflow)}
                         </span>
                       </div>
                       <div className="p-3 flex items-center justify-between gap-3 bg-[#F7F9FC] font-semibold">
                         <span className="text-[#232B78]">Biến động ròng trong tuần</span>
                         <span
                           className={`font-mono tabular-nums ${
-                            lowestBucket.netFlow >= 0 ? 'text-[#1577AA]' : 'text-[#DC2626]'
+                            activeWeekBucket.netFlow >= 0 ? 'text-[#1577AA]' : 'text-[#DC2626]'
                           }`}
                         >
-                          {lowestBucket.netFlow >= 0 ? '+' : ''}
-                          {formatVND(lowestBucket.netFlow)}
+                          {activeWeekBucket.netFlow >= 0 ? '+' : ''}
+                          {formatVND(activeWeekBucket.netFlow)}
                         </span>
                       </div>
                     </div>
@@ -404,9 +490,20 @@ export function DashboardKpiDrilldownDrawer({
 
           {openKind === 'due_inflow_outflow' && (
             <>
-              <div className="inline-flex items-center gap-1 p-1 bg-[#EEF1F9] rounded-lg text-xs">
+              <div className="rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] px-3.5 py-2.5 text-xs text-[#374151] leading-relaxed">
+                Đây là <strong>tổng nghĩa vụ còn lại tại ngày chốt</strong> trong phạm vi đang lọc — khác với{' '}
+                <strong>khoản đã quá hạn</strong> (một phần trong danh sách này) và khác với{' '}
+                <strong>dòng tiền dự kiến nằm trong 13 tuần</strong> ở màn Dự báo.
+              </div>
+              <div
+                role="tablist"
+                aria-label="Phân loại còn phải thu và còn phải trả"
+                className="inline-flex items-center gap-1 p-1 bg-[#EEF1F9] rounded-lg text-xs"
+              >
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={dueTab === 'inflow'}
                   onClick={() => setDueTab('inflow')}
                   className={`px-3 py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
                     dueTab === 'inflow'
@@ -414,10 +511,12 @@ export function DashboardKpiDrilldownDrawer({
                       : 'text-[#4B5563] hover:text-[#232B78]'
                   }`}
                 >
-                  Phải thu đến hạn ({dueContracts.length})
+                  Còn phải thu ({dueContracts.length})
                 </button>
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={dueTab === 'outflow'}
                   onClick={() => setDueTab('outflow')}
                   className={`px-3 py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
                     dueTab === 'outflow'
@@ -425,7 +524,7 @@ export function DashboardKpiDrilldownDrawer({
                       : 'text-[#4B5563] hover:text-[#232B78]'
                   }`}
                 >
-                  Chi phí còn phải trả ({dueExpenses.length})
+                  Còn phải trả ({dueExpenses.length})
                 </button>
               </div>
 
@@ -446,6 +545,11 @@ export function DashboardKpiDrilldownDrawer({
                             subTab: 'contracts',
                             search: s.contract.code,
                             onlyNeedsAttention: s.isOverdue,
+                            returnContext: {
+                              fromTab: 'dashboard',
+                              fromLabel: 'Tổng quan tài chính',
+                              note: `Đang mở hợp đồng ${s.contract.code} từ mục Còn phải thu.`,
+                            },
                           });
                         }}
                         className="w-full p-3 flex items-center justify-between gap-3 text-left hover:bg-[#F8FAFE] cursor-pointer"
@@ -502,6 +606,11 @@ export function DashboardKpiDrilldownDrawer({
                           subTab: 'expenses',
                           search: expense.code,
                           onlyNeedsAttention: metrics.isOverdue,
+                          returnContext: {
+                            fromTab: 'dashboard',
+                            fromLabel: 'Tổng quan tài chính',
+                            note: `Đang mở khoản chi ${expense.code} từ mục Còn phải trả.`,
+                          },
                         });
                       }}
                       className="w-full p-3 flex items-center justify-between gap-3 text-left hover:bg-[#F8FAFE] cursor-pointer"
@@ -552,46 +661,174 @@ export function DashboardKpiDrilldownDrawer({
                   Không có khoản quá hạn, lệch phân bổ hay ngoại lệ đối chiếu nào cần xử lý.
                 </p>
               ) : (
-                <div className="divide-y divide-[#E6EBF7] border border-[#DCE2F2] rounded-lg">
-                  {actionItems.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onOpenArchive({
-                          subTab: item.targetTab,
-                          search: item.targetTab === 'receipts' || item.targetTab === 'reconciliation' ? '' : item.code,
-                          onlyNeedsAttention: item.targetTab === 'contracts' || item.targetTab === 'expenses',
-                        });
-                      }}
-                      className="w-full p-3 flex items-center justify-between gap-3 text-left hover:bg-[#F8FAFE] cursor-pointer"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 text-xs">
-                          <span className="font-mono font-semibold text-[#232B78]">{item.code}</span>
-                          <span className="text-[#9CA3AF]">·</span>
-                          <span
-                            className={
-                              item.severity === 'high'
-                                ? 'text-[#DC2626] font-medium'
-                                : 'text-[#D97706] font-medium'
-                            }
-                          >
-                            {item.severity === 'high' ? 'Ưu tiên xử lý' : 'Cần rà soát'}
+                <div className="space-y-3">
+                  {/* Tóm tắt theo nhóm cảnh báo — KHÔNG cộng gộp tổng tiền giữa các cảnh báo có thể liên quan cùng 1 khoản */}
+                  {alertCategories.length > 0 && (
+                    <div className="rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] px-3.5 py-2.5 text-xs text-[#374151] space-y-1.5">
+                      <p className="font-semibold text-[#232B78]">
+                        Phân nhóm cảnh báo ({actionItems.length} mục — không cộng gộp tiền để tránh trùng khoản)
+                      </p>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#475569]">
+                        {alertCategories.map((cat) => (
+                          <span key={cat.key}>
+                            {cat.label}: <strong className="font-mono text-[#232B78]">{cat.count}</strong>
                           </span>
-                        </div>
-                        <p className="text-xs font-medium text-[#111827] mt-0.5">{item.title}</p>
-                        <p className="text-[11px] text-[#6B7280] mt-0.5">{item.detail}</p>
+                        ))}
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="font-mono tabular-nums text-xs font-semibold text-[#232B78]">
-                          {formatVND(item.amount, true)}
-                        </span>
-                        <ArrowUpRight className="w-3.5 h-3.5 text-[#1577AA]" />
-                      </div>
+                    </div>
+                  )}
+
+                  <div
+                    role="tablist"
+                    aria-label="Lọc cảnh báo theo mức độ ưu tiên"
+                    className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#EEF1F9] rounded-lg text-xs"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={actionSeverityFilter === 'all'}
+                      onClick={() => setActionSeverityFilter('all')}
+                      className={`px-3 py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
+                        actionSeverityFilter === 'all'
+                          ? 'bg-white text-[#232B78] shadow-xs'
+                          : 'text-[#475569] hover:text-[#232B78]'
+                      }`}
+                    >
+                      Tất cả ({actionItems.length})
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={actionSeverityFilter === 'high'}
+                      onClick={() => setActionSeverityFilter('high')}
+                      className={`px-3 py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
+                        actionSeverityFilter === 'high'
+                          ? 'bg-white text-[#DC2626] shadow-xs'
+                          : 'text-[#475569] hover:text-[#DC2626]'
+                      }`}
+                    >
+                      Ưu tiên cao ({highCount})
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={actionSeverityFilter === 'medium'}
+                      onClick={() => setActionSeverityFilter('medium')}
+                      className={`px-3 py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
+                        actionSeverityFilter === 'medium'
+                          ? 'bg-white text-[#9A4A10] shadow-xs'
+                          : 'text-[#475569] hover:text-[#9A4A10]'
+                      }`}
+                    >
+                      Cần rà soát ({mediumCount})
+                    </button>
+                  </div>
+
+                  {filteredActionItems.length === 0 ? (
+                    <p className="text-xs text-[#4B5563] py-6 text-center border border-[#E6EBF7] rounded-lg">
+                      Không có mục nào thuộc mức độ ưu tiên đang chọn.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-[#E6EBF7] border border-[#DCE2F2] rounded-lg">
+                      {filteredActionItems.map((item) => {
+                        const related = findRelatedAlertSuggestion(item, actionItems);
+                        const isHighlighted = highlightedAlertId === item.id;
+                        return (
+                          <div
+                            key={item.id}
+                            className={`p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                              isHighlighted ? 'bg-[#EDF7FD] ring-1 ring-inset ring-[#1577AA]/40' : 'hover:bg-[#F8FAFE]'
+                            }`}
+                          >
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                                <span className="font-mono font-semibold text-[#232B78]">{item.code}</span>
+                                <span className="text-[#9CA3AF]" aria-hidden="true">
+                                  ·
+                                </span>
+                                <span
+                                  className={
+                                    item.severity === 'high'
+                                      ? 'text-[#DC2626] font-semibold'
+                                      : 'text-[#9A4A10] font-semibold'
+                                  }
+                                >
+                                  {item.severity === 'high' ? 'Ưu tiên xử lý' : 'Cần rà soát'}
+                                </span>
+                                {item.owner && (
+                                  <>
+                                    <span className="text-[#9CA3AF]" aria-hidden="true">
+                                      ·
+                                    </span>
+                                    <span className="text-[#475569]">Phụ trách: {item.owner}</span>
+                                  </>
+                                )}
+                              </div>
+                              <p className="text-sm font-medium text-[#111827]">{item.title}</p>
+                              <p className="text-xs text-[#475569] leading-relaxed">{item.detail}</p>
+                              {related && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setActionSeverityFilter('all');
+                                    setHighlightedAlertId(related.relatedAlertId);
+                                  }}
+                                  className="inline-flex items-center gap-1 text-xs font-medium text-[#1577AA] hover:text-[#232B78] underline underline-offset-2 cursor-pointer"
+                                >
+                                  {related.note} — Xem cảnh báo liên quan
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap sm:flex-col sm:items-end items-center justify-between gap-2 shrink-0">
+                              <span className="font-mono tabular-nums text-sm font-semibold text-[#232B78]">
+                                {formatVND(item.amount, true)}
+                              </span>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {item.allowForecastEval && item.assessmentKey ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onClose();
+                                      onOpenForecastOverdueEval(item.assessmentKey!, {
+                                        fromTab: 'dashboard',
+                                        fromLabel: 'Tổng quan tài chính',
+                                        note: `Đang đánh giá khoản quá hạn ${item.code} từ danh sách cảnh báo.`,
+                                      });
+                                    }}
+                                    className="min-h-[38px] px-3 py-1.5 rounded-[7px] bg-[#232B78] hover:bg-[#1B2261] text-white text-xs font-semibold cursor-pointer"
+                                  >
+                                    Đánh giá thu hồi
+                                  </button>
+                                ) : null}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onClose();
+                                    onOpenArchive({
+                                      subTab: item.targetTab,
+                                      search: item.code,
+                                      onlyNeedsAttention:
+                                        item.targetTab === 'contracts' || item.targetTab === 'expenses',
+                                      returnContext: {
+                                        fromTab: 'dashboard',
+                                        fromLabel: 'Tổng quan tài chính',
+                                        note: `Đang lọc bản ghi đích ${item.code} từ danh sách cảnh báo.`,
+                                      },
+                                    });
+                                  }}
+                                  className="min-h-[38px] inline-flex items-center gap-1 px-3 py-1.5 rounded-[7px] border border-[#DCE2F2] bg-white hover:bg-[#EDF7FD] hover:border-[#1577AA]/40 text-xs font-semibold text-[#1577AA] cursor-pointer"
+                                >
+                                  {item.actionLabel || 'Mở xử lý'}
+                                  <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
             </>
@@ -655,23 +892,33 @@ export function DashboardKpiDrilldownDrawer({
                   type="button"
                   onClick={() => {
                     onClose();
-                    onOpenArchive({ subTab: 'reconciliation' });
+                    onOpenArchive({
+                      subTab: 'reconciliation',
+                      returnContext: {
+                        fromTab: 'dashboard',
+                        fromLabel: 'Tổng quan tài chính',
+                        note: 'Đang mở Đối chiếu sao kê từ Số dư tiền theo sổ.',
+                      },
+                    });
                   }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white text-xs font-medium cursor-pointer"
+                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[7px] bg-[#232B78] hover:bg-[#1B2261] text-white text-xs font-medium cursor-pointer"
                 >
                   Mở Đối chiếu sao kê
-                  <ArrowUpRight className="w-3.5 h-3.5" />
+                  <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
-                {txSheetLink.url && (
+                {txSheetLink.url ? (
                   <a
                     href={txSheetLink.url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[7px] border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-[#232B78] text-xs font-medium"
+                    title={txSheetLink.helperNote}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-2 rounded-[7px] border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-[#232B78] text-xs font-medium"
                   >
-                    Mở tab Giao dịch Sheet
-                    <ExternalLink className="w-3.5 h-3.5 text-[#1577AA]" />
+                    {txSheetLink.label}
+                    <ExternalLink className="w-3.5 h-3.5 text-[#1577AA]" aria-hidden="true" />
                   </a>
+                ) : (
+                  <span className="text-xs text-[#475569]">{txSheetLink.label}</span>
                 )}
               </>
             )}
@@ -683,51 +930,75 @@ export function DashboardKpiDrilldownDrawer({
                   onClose();
                   onOpenTab('forecast');
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white text-xs font-medium cursor-pointer"
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[7px] bg-[#232B78] hover:bg-[#1B2261] text-white text-xs font-medium cursor-pointer"
               >
                 Mở Dự báo 13 tuần chi tiết
-                <ArrowUpRight className="w-3.5 h-3.5" />
+                <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             )}
 
-            {openKind === 'due_inflow_outflow' && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenArchive({ subTab: dueTab === 'inflow' ? 'contracts' : 'expenses' });
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white text-xs font-medium cursor-pointer"
-                >
-                  {dueTab === 'inflow' ? 'Mở Danh mục hợp đồng' : 'Mở Sổ chi phí'}
-                  <ArrowUpRight className="w-3.5 h-3.5" />
-                </button>
-                {(dueTab === 'inflow' ? contractSheetLink.url : expenseSheetLink.url) && (
-                  <a
-                    href={(dueTab === 'inflow' ? contractSheetLink.url : expenseSheetLink.url) ?? '#'}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[7px] border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-[#232B78] text-xs font-medium"
+            {openKind === 'due_inflow_outflow' && (() => {
+              const activeLink = dueTab === 'inflow' ? contractSheetLink : expenseSheetLink;
+              return (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenArchive({
+                        subTab: dueTab === 'inflow' ? 'contracts' : 'expenses',
+                        returnContext: {
+                          fromTab: 'dashboard',
+                          fromLabel: 'Tổng quan tài chính',
+                          note:
+                            dueTab === 'inflow'
+                              ? 'Đang mở Danh mục hợp đồng từ KPI Còn phải thu.'
+                              : 'Đang mở Sổ chi phí từ KPI Còn phải trả.',
+                        },
+                      });
+                    }}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[7px] bg-[#232B78] hover:bg-[#1B2261] text-white text-xs font-medium cursor-pointer"
                   >
-                    Mở tab nguồn Google Sheet
-                    <ExternalLink className="w-3.5 h-3.5 text-[#1577AA]" />
-                  </a>
-                )}
-              </>
-            )}
+                    {dueTab === 'inflow' ? 'Mở Danh mục hợp đồng' : 'Mở Sổ chi phí'}
+                    <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                  {activeLink.url ? (
+                    <a
+                      href={activeLink.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={activeLink.helperNote}
+                      className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-2 rounded-[7px] border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-[#232B78] text-xs font-medium"
+                    >
+                      {activeLink.label}
+                      <ExternalLink className="w-3.5 h-3.5 text-[#1577AA]" aria-hidden="true" />
+                    </a>
+                  ) : (
+                    <span className="text-xs text-[#475569]">{activeLink.label}</span>
+                  )}
+                </>
+              );
+            })()}
 
             {openKind === 'action_required' && (
               <button
                 type="button"
                 onClick={() => {
                   onClose();
-                  onOpenArchive({ subTab: 'contracts', onlyNeedsAttention: true });
+                  onOpenArchive({
+                    subTab: 'contracts',
+                    onlyNeedsAttention: true,
+                    returnContext: {
+                      fromTab: 'dashboard',
+                      fromLabel: 'Tổng quan tài chính',
+                      note: 'Đang xem các hợp đồng cần xử lý.',
+                    },
+                  });
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white text-xs font-medium cursor-pointer"
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[7px] bg-[#232B78] hover:bg-[#1B2261] text-white text-xs font-medium cursor-pointer"
               >
-                Mở Lưu trữ sổ sách
-                <ArrowUpRight className="w-3.5 h-3.5" />
+                Mở Sổ sách &amp; Đối chiếu
+                <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             )}
 
@@ -739,21 +1010,24 @@ export function DashboardKpiDrilldownDrawer({
                     onClose();
                     onOpenTab('investments');
                   }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white text-xs font-medium cursor-pointer"
+                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[7px] bg-[#232B78] hover:bg-[#1B2261] text-white text-xs font-medium cursor-pointer"
                 >
                   Mở màn hình Đầu tư
-                  <ArrowUpRight className="w-3.5 h-3.5" />
+                  <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
-                {investSheetLink.url && (
+                {investSheetLink.url ? (
                   <a
                     href={investSheetLink.url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[7px] border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-[#232B78] text-xs font-medium"
+                    title={investSheetLink.helperNote}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-2 rounded-[7px] border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-[#232B78] text-xs font-medium"
                   >
-                    Mở tab Đầu tư Sheet
-                    <ExternalLink className="w-3.5 h-3.5 text-[#1577AA]" />
+                    {investSheetLink.label}
+                    <ExternalLink className="w-3.5 h-3.5 text-[#1577AA]" aria-hidden="true" />
                   </a>
+                ) : (
+                  <span className="text-xs text-[#475569]">{investSheetLink.label}</span>
                 )}
               </>
             )}

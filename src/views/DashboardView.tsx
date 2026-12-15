@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -35,16 +35,25 @@ import {
   type DashboardActionItem,
   type DashboardDrilldownKind,
 } from '../components/DashboardKpiDrilldownDrawer.tsx';
+import { FirstTimeIntroCard } from '../components/FirstTimeIntroCard.tsx';
+import { InfoTooltip } from '../components/InfoTooltip.tsx';
 import { KnaEntityGlyph } from '../components/KnaBrandAssets.tsx';
+import { ReportScopeBar } from '../components/ReportScopeBar.tsx';
 import {
   DashboardSkeleton,
   EmptyStateCard,
   InlineErrorCard,
 } from '../components/SystemStateBlocks.tsx';
+import { useAccessibleDialog } from '../hooks/useAccessibleDialog.ts';
 import { useFinance } from '../context/FinanceContext.tsx';
 import { DASHBOARD_PRESETS } from '../domain/demoData.ts';
 import {
+  findRelatedAlertSuggestion,
+  summarizeAlertCategories,
+} from '../domain/displayHelpers.ts';
+import {
   analyzeReceiptAllocations,
+  buildOverdueAssessmentKey,
   compute13WeekForecast,
   computeCashBalanceBridge,
   computeContractSummary,
@@ -76,20 +85,20 @@ interface WidgetMeta {
 const WIDGET_CATALOG: Record<DashboardWidgetId, WidgetMeta> = {
   kpi_strip: {
     title: 'Chỉ số điều hành ưu tiên',
-    subtitle: 'Số dư tiền theo sổ, đáy 13 tuần, thu/chi đến hạn và khoản cần xử lý',
+    subtitle: 'Số dư tiền theo sổ, đáy 13 tuần, còn phải thu / còn phải trả và cảnh báo ưu tiên',
     category: 'Ưu tiên 1–4',
     allowHalfWidth: false,
   },
   cashflow_13w: {
-    title: 'Lưu chuyển tiền mặt & Số dư 13 tuần tới',
+    title: 'Biểu đồ dòng tiền & Số dư 13 tuần tới',
     subtitle: 'Tách hai biểu đồ chung trục thời gian: dòng Thu–Chi và đường Số dư tiền theo sổ',
-    category: 'Dòng tiền',
+    category: 'Dòng tiền 13 tuần',
     allowHalfWidth: true,
   },
   action_required: {
-    title: 'Khoản cần xử lý & Cảnh báo đối soát',
-    subtitle: 'Quá hạn thu/chi, thiếu ngày dự kiến, lệch phân bổ hoặc dòng cần rà soát sau đồng bộ',
-    category: 'Ưu tiên 4',
+    title: 'Việc cần xử lý & Cảnh báo đối soát',
+    subtitle: 'Quá hạn thu/chi, thiếu ngày dự kiến, lệch phân bổ hoặc thay đổi sau đối chiếu',
+    category: 'Ưu tiên hành động',
     allowHalfWidth: true,
   },
   investment_snapshot: {
@@ -147,6 +156,7 @@ const ASSET_CLASS_COLORS: Record<InvestmentAssetClass, string> = {
 export default function DashboardView() {
   const {
     workspace,
+    currentUser,
     contracts,
     expenses,
     bankAccounts,
@@ -166,6 +176,7 @@ export default function DashboardView() {
     applyDashboardPreset,
     resetDashboardLayout,
     openArchiveView,
+    openForecastOverdueEvaluation,
     setActiveTab,
     isSyncingSheet,
     isLoadingLedgers,
@@ -178,8 +189,32 @@ export default function DashboardView() {
   const [showWidgetDrawer, setShowWidgetDrawer] = useState(false);
   const [showMobileActionsMenu, setShowMobileActionsMenu] = useState(false);
   const [drilldownKind, setDrilldownKind] = useState<DashboardDrilldownKind | null>(null);
+  const [selectedWeekIndex, setSelectedWeekIndex] = useState<number | null>(null);
   const [draggedId, setDraggedId] = useState<DashboardWidgetId | null>(null);
   const [dragOverId, setDragOverId] = useState<DashboardWidgetId | null>(null);
+  const mobileMenuRef = useRef<HTMLDivElement | null>(null);
+  const widgetDrawerRef = useAccessibleDialog<HTMLDivElement>(showWidgetDrawer, () =>
+    setShowWidgetDrawer(false),
+  );
+
+  // Đóng menu Tùy chỉnh mobile khi nhấn Escape hoặc bấm ngoài
+  useEffect(() => {
+    if (!showMobileActionsMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (mobileMenuRef.current && !mobileMenuRef.current.contains(e.target as Node)) {
+        setShowMobileActionsMenu(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowMobileActionsMenu(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showMobileActionsMenu]);
 
   // Lọc chéo tương tác ngay trên Dashboard (bấm vào biểu đồ)
   const [crossContractType, setCrossContractType] = useState<ContractType | null>(null);
@@ -303,6 +338,13 @@ export default function DashboardView() {
         : null,
     [forecast.buckets, lowestPoint],
   );
+  const selectedChartBucket = useMemo(
+    () =>
+      selectedWeekIndex !== null
+        ? forecast.buckets.find((b) => b.weekIndex === selectedWeekIndex) ?? null
+        : null,
+    [forecast.buckets, selectedWeekIndex],
+  );
 
   // Dữ liệu Widget: Kỷ luật Chi phí
   const expenseDisciplineData = useMemo(() => {
@@ -357,19 +399,25 @@ export default function DashboardView() {
 
     for (const s of contractSummaries) {
       if (s.isOverdue) {
-        const overdueAmt = s.installmentStates
-          .filter((i) => i.isOverdue)
-          .reduce((acc, i) => acc + i.remaining, 0);
+        const overdueInsts = s.installmentStates.filter((i) => i.isOverdue && i.remaining > 0);
+        const overdueAmt = overdueInsts.reduce((acc, i) => acc + i.remaining, 0);
+        const firstOverdueInst = overdueInsts[0];
         items.push({
-          id: `ov-${s.contract.id}`,
+          id: `hd-od-${s.contract.id}`,
           severity: 'high',
           code: s.contract.code,
           entityId: s.contract.entityId,
           title: `Quá hạn thu — ${s.contract.counterparty}`,
           detail: `Mốc quá hạn sớm nhất: ${formatDateVN(s.nextOpenDueDate)}`,
           amount: overdueAmt,
+          owner: s.contract.owner || undefined,
+          assessmentKey: firstOverdueInst
+            ? buildOverdueAssessmentKey(s.contract.id, firstOverdueInst.code)
+            : undefined,
           targetTab: 'contracts',
           sheetTabKey: 'contracts',
+          actionLabel: 'Mở HĐ quá hạn',
+          allowForecastEval: true,
         });
       }
       if (s.hasUnscheduledBalance) {
@@ -377,15 +425,17 @@ export default function DashboardView() {
           .filter((i) => i.remaining > 0 && !i.dueDate)
           .reduce((acc, i) => acc + i.remaining, 0);
         items.push({
-          id: `un-${s.contract.id}`,
+          id: `hd-nodate-${s.contract.id}`,
           severity: 'medium',
           code: s.contract.code,
           entityId: s.contract.entityId,
           title: `Thiếu ngày dự kiến thu — ${s.contract.counterparty}`,
           detail: 'Chưa thể phân bổ vào dự báo 13 tuần tới',
           amount: unschedAmt,
+          owner: s.contract.owner || undefined,
           targetTab: 'contracts',
           sheetTabKey: 'contracts',
+          actionLabel: 'Bổ sung ngày thu',
         });
       }
       for (const w of s.unmatchedWarnings) {
@@ -399,6 +449,7 @@ export default function DashboardView() {
           amount: w.amount,
           targetTab: 'receipts',
           sheetTabKey: 'receipts',
+          actionLabel: 'Sửa khớp đợt thu',
         });
       }
     }
@@ -407,7 +458,7 @@ export default function DashboardView() {
       const m = computeExpenseMetrics(exp, cutoffDateISO);
       if (m.isOverdue) {
         items.push({
-          id: `exp-ov-${exp.id}`,
+          id: `exp-od-${exp.id}`,
           severity: 'high',
           code: exp.code,
           entityId: exp.entityId,
@@ -418,6 +469,7 @@ export default function DashboardView() {
           amount: m.remainingExpected,
           targetTab: 'expenses',
           sheetTabKey: 'expenses',
+          actionLabel: 'Mở khoản chi',
         });
       }
     }
@@ -437,6 +489,7 @@ export default function DashboardView() {
         amount: ov.blockedExcessAmount,
         targetTab: 'receipts',
         sheetTabKey: 'receipts',
+        actionLabel: 'Chỉnh phân bổ',
       });
     }
 
@@ -460,6 +513,7 @@ export default function DashboardView() {
         amount: un.allocation.allocatedAmount,
         targetTab: 'receipts',
         sheetTabKey: 'receipts',
+        actionLabel: 'Ghép chứng từ',
       });
     }
 
@@ -475,6 +529,7 @@ export default function DashboardView() {
         amount: ua.unallocatedAmount,
         targetTab: 'receipts',
         sheetTabKey: 'receipts',
+        actionLabel: 'Phân bổ vào HĐ',
       });
     }
 
@@ -492,6 +547,7 @@ export default function DashboardView() {
         amount: tx.amount,
         targetTab: 'reconciliation',
         sheetTabKey: 'transactions',
+        actionLabel: 'Rà soát đối chiếu',
       });
     }
 
@@ -760,34 +816,54 @@ export default function DashboardView() {
                 className="group p-4 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] hover:border-[#1D95D1] text-left transition-colors cursor-pointer"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <p className="text-xs font-medium text-[#4B5563]">
-                    1. Số dư tiền theo sổ ({formatDateVN(cutoffDateISO)})
-                  </p>
+                  <div className="flex items-center gap-1 min-w-0">
+                    <p className="text-xs font-medium text-[#475569]">
+                      1. Số dư tiền theo sổ ({formatDateVN(cutoffDateISO)})
+                    </p>
+                    <InfoTooltip
+                      label="Giải thích Số dư tiền theo sổ"
+                      title="Số dư tiền theo sổ tại ngày chốt"
+                      content="Tổng tiền mặt trên các tài khoản ngân hàng trong phạm vi đang lọc tính đến ngày chốt (chưa trừ tiền bị hạn chế sử dụng và KHÔNG gồm giá trị NAV đầu tư)."
+                    />
+                  </div>
                   <ArrowUpRight className="w-3.5 h-3.5 text-[#9CA3AF] group-hover:text-[#1577AA] shrink-0" />
                 </div>
                 <p className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-[#232B78]">
                   {formatVND(kpiSummary.bookBalance, true)}
                 </p>
-                <p className="mt-1 text-[11px] text-[#6B7280] font-mono tabular-nums">
-                  Cuối tuần 13: {formatVND(kpiSummary.closingWeek13, true)} · Chưa trừ tiền hạn chế
+                <p className="mt-1 text-xs text-[#475569] leading-snug">
+                  Chưa trừ tiền hạn chế sử dụng · Cuối tuần 13:{' '}
+                  <span className="font-mono tabular-nums text-[#232B78]">
+                    {formatVND(kpiSummary.closingWeek13, true)}
+                  </span>
                 </p>
               </button>
 
               {/* 2) Số dư thấp nhất trong 13 tuần và tuần xảy ra */}
               <button
                 type="button"
-                onClick={() => setDrilldownKind('lowest_13w')}
+                onClick={() => {
+                  setSelectedWeekIndex(null);
+                  setDrilldownKind('lowest_13w');
+                }}
                 className={`group p-4 rounded-lg border text-left transition-colors cursor-pointer ${
                   lowestPoint && lowestPoint.amount < 0
                     ? 'bg-[#FEF2F2] border-[#DC2626]/35 hover:border-[#DC2626]'
-                    : 'bg-[#F7F9FC] border-[#DCE2F2] hover:border-[#1D95D1]'
+                    : 'bg-[#F7F9FC] border-[#DCE2F2] hover:border-[#1577AA]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <p className="text-xs font-medium text-[#4B5563]">
-                    2. Số dư thấp nhất (13 tuần tới)
-                  </p>
-                  <ArrowUpRight className="w-3.5 h-3.5 text-[#9CA3AF] group-hover:text-[#1577AA] shrink-0" />
+                  <div className="flex items-center gap-1 min-w-0">
+                    <p className="text-xs font-medium text-[#475569]">
+                      2. Số dư thấp nhất (13 tuần tới)
+                    </p>
+                    <InfoTooltip
+                      label="Giải thích Số dư thấp nhất 13 tuần"
+                      title="Mức số dư thấp nhất dự kiến trong 13 tuần"
+                      content="Mức tiền mặt cuối tuần thấp nhất theo kịch bản Cơ sở trong 13 tuần tới. Số dư dương chỉ phản ánh dự báo theo kịch bản hiện tại, không thay thế đánh giá hạn mức thanh khoản tối thiểu."
+                    />
+                  </div>
+                  <ArrowUpRight className="w-3.5 h-3.5 text-[#64748B] group-hover:text-[#1577AA] shrink-0" aria-hidden="true" />
                 </div>
                 <p
                   className={`mt-1.5 text-2xl font-semibold font-mono tabular-nums ${
@@ -796,54 +872,78 @@ export default function DashboardView() {
                 >
                   {lowestPoint ? formatVND(lowestPoint.amount, true) : '—'}
                 </p>
-                <p className="mt-1 text-[11px] text-[#6B7280] font-mono tabular-nums truncate">
-                  {lowestPoint
-                    ? `Xảy ra tại ${lowestPoint.weekLabel} (${formatDateVN(lowestPoint.startDate)} – ${formatDateVN(lowestPoint.endDate)})`
-                    : 'Chưa có lịch 13 tuần'}
+                <p className="mt-1 text-xs text-[#475569] leading-snug">
+                  {lowestPoint ? (
+                    <>
+                      Xảy ra tại <strong className="text-[#232B78]">{lowestPoint.weekLabel}</strong>{' '}
+                      <span className="font-mono tabular-nums">
+                        ({formatDateVN(lowestPoint.startDate)} – {formatDateVN(lowestPoint.endDate)})
+                      </span>
+                    </>
+                  ) : (
+                    'Chưa có lịch 13 tuần'
+                  )}
                 </p>
               </button>
 
-              {/* 3) Thu / Chi đến hạn */}
+              {/* 3) Còn phải thu / Còn phải trả (P1.1) */}
               <button
                 type="button"
                 onClick={() => setDrilldownKind('due_inflow_outflow')}
-                className="group p-4 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] hover:border-[#1D95D1] text-left transition-colors cursor-pointer"
+                className="group p-4 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] hover:border-[#1577AA] text-left transition-colors cursor-pointer"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <p className="text-xs font-medium text-[#4B5563]">3. Thu / Chi đến hạn</p>
-                  <ArrowUpRight className="w-3.5 h-3.5 text-[#9CA3AF] group-hover:text-[#1577AA] shrink-0" />
+                  <div className="flex items-center gap-1 min-w-0">
+                    <p className="text-xs font-medium text-[#475569]">
+                      3. Còn phải thu / Còn phải trả
+                    </p>
+                    <InfoTooltip
+                      label="Giải thích Còn phải thu và Còn phải trả"
+                      title="Nghĩa vụ còn lại tại ngày chốt"
+                      content="Tổng nghĩa vụ còn lại tại ngày chốt trong phạm vi đang lọc (không giới hạn riêng một khoảng đến hạn). Khác với phần đã quá hạn và khác với dòng tiền dự kiến nằm trong 13 tuần."
+                    />
+                  </div>
+                  <ArrowUpRight className="w-3.5 h-3.5 text-[#64748B] group-hover:text-[#1577AA] shrink-0" aria-hidden="true" />
                 </div>
                 <div className="mt-1.5 space-y-0.5 font-mono tabular-nums">
                   <p className="text-base font-semibold text-[#1577AA]">
-                    Thu: {formatVND(kpiSummary.totalReceivable, true)}
+                    Phải thu: {formatVND(kpiSummary.totalReceivable, true)}
                   </p>
                   <p className="text-base font-semibold text-[#DC2626]">
-                    Chi: {formatVND(kpiSummary.totalRemainingExpense, true)}
+                    Phải trả: {formatVND(kpiSummary.totalRemainingExpense, true)}
                   </p>
                 </div>
-                <p className="mt-1 text-[11px] text-[#6B7280] font-mono tabular-nums">
-                  {scopedContracts.length} HĐ · {scopedExpenses.length} khoản chi phải trả
+                <p className="mt-1 text-xs text-[#475569] leading-snug">
+                  Nghĩa vụ còn lại tại ngày chốt · {scopedContracts.length} HĐ · {scopedExpenses.length} khoản chi
                 </p>
               </button>
 
-              {/* 4) Khoản cần xử lý */}
+              {/* 4) Cảnh báo cần xử lý (P1.3 — không cộng tổng tiền cảnh báo) */}
               <button
                 type="button"
                 onClick={() => setDrilldownKind('action_required')}
                 className={`group p-4 rounded-lg border text-left transition-colors cursor-pointer ${
                   kpiSummary.urgentActionCount > 0
-                    ? 'bg-[#FFFBEB] border-[#D97706]/35 hover:border-[#D97706]'
-                    : 'bg-[#F7F9FC] border-[#DCE2F2] hover:border-[#1D95D1]'
+                    ? 'bg-[#FEF6EE] border-[#DF8B42]/50 hover:border-[#DF8B42]'
+                    : 'bg-[#F7F9FC] border-[#DCE2F2] hover:border-[#1577AA]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <p className="text-xs font-medium text-[#4B5563]">4. Khoản cần xử lý</p>
-                  <ArrowUpRight className="w-3.5 h-3.5 text-[#9CA3AF] group-hover:text-[#1577AA] shrink-0" />
+                  <div className="flex items-center gap-1 min-w-0">
+                    <p className="text-xs font-medium text-[#475569]">4. Cảnh báo cần xử lý</p>
+                    <InfoTooltip
+                      label="Giải thích Cảnh báo cần xử lý"
+                      title="Danh sách cảnh báo theo mức ưu tiên"
+                      align="right"
+                      content="Đếm số cảnh báo nghiệp vụ cần rà soát (quá hạn, thiếu ngày dự kiến, lệch phân bổ, thay đổi sau đối chiếu). Một số cảnh báo có thể liên quan cùng một khoản tiền nên không cộng gộp tổng tiền."
+                    />
+                  </div>
+                  <ArrowUpRight className="w-3.5 h-3.5 text-[#64748B] group-hover:text-[#1577AA] shrink-0" aria-hidden="true" />
                 </div>
                 <p
                   className={`mt-1.5 text-2xl font-semibold font-mono tabular-nums ${
                     kpiSummary.urgentActionCount > 0
-                      ? 'text-[#B45309]'
+                      ? 'text-[#9A4A10]'
                       : actionItems.length > 0
                         ? 'text-[#232B78]'
                         : 'text-[#1577AA]'
@@ -851,10 +951,10 @@ export default function DashboardView() {
                 >
                   {actionItems.length} mục
                 </p>
-                <p className="mt-1 text-[11px] text-[#6B7280] font-mono tabular-nums truncate">
+                <p className="mt-1 text-xs text-[#475569] leading-snug">
                   {actionItems.length > 0
-                    ? `${kpiSummary.urgentActionCount} ưu tiên cao · Tổng ${formatVND(kpiSummary.actionTotalAmount, true)}`
-                    : 'Tất cả hợp đồng và đối chiếu đều ổn định'}
+                    ? `${kpiSummary.urgentActionCount} ưu tiên cao · ${actionItems.length - kpiSummary.urgentActionCount} cần rà soát`
+                    : 'Không có cảnh báo cần xử lý'}
                 </p>
               </button>
             </div>
@@ -863,14 +963,21 @@ export default function DashboardView() {
             <button
               type="button"
               onClick={() => setDrilldownKind('investments')}
-              className="w-full px-4 py-2.5 rounded-lg border border-[#E6EBF7] bg-white hover:bg-[#F8FAFE] flex flex-wrap items-center justify-between gap-2 text-xs text-left transition-colors cursor-pointer"
+              className="w-full px-4 py-2.5 rounded-lg border border-[#DCE2F2] bg-white hover:bg-[#F8FAFE] flex flex-wrap items-center justify-between gap-2 text-xs text-left transition-colors cursor-pointer"
             >
-              <span className="text-[#4B5563]">
-                <strong className="text-[#232B78]">5. Danh mục Đầu tư tài chính (NAV tách riêng tiền theo sổ):</strong>{' '}
-                <span className="font-mono tabular-nums font-semibold text-[#232B78]">
+              <span className="text-[#475569] flex flex-wrap items-center gap-1">
+                <strong className="text-[#232B78]">
+                  5. Danh mục Đầu tư tài chính (NAV tách riêng tiền theo sổ):
+                </strong>
+                <InfoTooltip
+                  label="Giải thích NAV Đầu tư tách riêng tiền theo sổ"
+                  title="Tách bạch NAV Đầu tư và Tiền theo sổ"
+                  content="NAV là giá trị thị trường hiện tại của danh mục đầu tư (tiền gửi, trái phiếu, cổ phiếu/CCQ, góp vốn). Không cộng vào Số dư tiền theo sổ; chỉ dòng cổ tức/rút vốn có lịch mới đưa vào Dự báo 13 tuần."
+                />
+                <span className="font-mono tabular-nums font-semibold text-[#232B78] ml-0.5">
                   {formatVND(kpiSummary.totalInvestmentNav, true)}
                 </span>
-                <span className="text-[#9CA3AF] mx-1.5">·</span>
+                <span className="text-[#9CA3AF] mx-1">·</span>
                 <span
                   className={`font-mono tabular-nums ${
                     kpiSummary.investmentGain >= 0 ? 'text-[#1577AA]' : 'text-[#DC2626]'
@@ -894,83 +1001,151 @@ export default function DashboardView() {
           <CashflowSplitCharts
             buckets={forecast.buckets}
             compact
-            subtitleNote={`Áp dụng ngày chốt ${formatDateVN(cutoffDateISO)} · Không tự cộng 100% khoản quá hạn vào Tuần 1`}
-            onSelectWeek={() => setDrilldownKind('lowest_13w')}
+            subtitleNote={`Áp dụng ngày chốt ${formatDateVN(cutoffDateISO)} · Bấm vào bất kỳ tuần nào trên biểu đồ để xem cấu thành Thu – Chi của tuần đó`}
+            onSelectWeek={(bucket) => {
+              setSelectedWeekIndex(bucket.weekIndex);
+              setDrilldownKind('lowest_13w');
+            }}
           />
         );
 
-      case 'action_required':
+      case 'action_required': {
+        const mediumCount = actionItems.length - kpiSummary.urgentActionCount;
+        const alertGroups = summarizeAlertCategories(actionItems);
         return (
-          <div className="space-y-2">
+          <div className="space-y-3">
             {actionItems.length === 0 ? (
               <div className="py-7 text-center text-sm text-[#4B5563]">
-                Tất cả hợp đồng, khoản chi và phân bổ Tiền thực nhận đều khớp sổ tiền thực.
+                Không có cảnh báo quá hạn, lệch phân bổ hay thay đổi sau đối chiếu nào trong phạm vi đang lọc.
               </div>
             ) : (
               <>
+                {/* P1.3: Tóm tắt mức ưu tiên & nhóm cảnh báo — KHÔNG cộng tổng tiền chồng chéo */}
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg bg-[#F7F9FC] border border-[#E6EBF7] text-xs">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span className="font-semibold text-[#DC2626]">
+                      {kpiSummary.urgentActionCount} ưu tiên cao
+                    </span>
+                    <span className="text-[#9CA3AF]" aria-hidden="true">·</span>
+                    <span className="font-semibold text-[#9A4A10]">
+                      {mediumCount} cần rà soát
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[#475569]">
+                    {alertGroups.slice(0, 4).map((g) => (
+                      <span key={g.key}>
+                        {g.label}: <strong className="font-mono text-[#232B78]">{g.count}</strong>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="divide-y divide-[#E6EBF7]">
-                  {actionItems.slice(0, 6).map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() =>
-                        openArchiveView({
-                          subTab: item.targetTab,
-                          search:
-                            item.targetTab === 'receipts' || item.targetTab === 'reconciliation'
-                              ? ''
-                              : item.code,
-                          onlyNeedsAttention:
-                            item.targetTab === 'contracts' || item.targetTab === 'expenses',
-                        })
-                      }
-                      className="w-full py-2.5 px-2 -mx-2 rounded-lg flex items-center justify-between gap-3 text-left hover:bg-[#EDF7FD]/60 transition-colors cursor-pointer"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 text-xs text-[#4B5563]">
-                          <span className="font-mono font-semibold text-[#232B78]">{item.code}</span>
-                          <span aria-hidden="true">·</span>
-                          <span
-                            className={
-                              item.severity === 'high'
-                                ? 'text-[#DC2626] font-medium'
-                                : 'text-[#D97706] font-medium'
-                            }
-                          >
-                            {item.severity === 'high' ? 'Ưu tiên xử lý' : 'Cần rà soát'}
-                          </span>
+                  {actionItems.slice(0, 6).map((item) => {
+                    const related = findRelatedAlertSuggestion(item, actionItems);
+                    return (
+                      <div
+                        key={item.id}
+                        className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#475569]">
+                            <span className="font-mono font-semibold text-[#232B78]">{item.code}</span>
+                            <span aria-hidden="true">·</span>
+                            <span
+                              className={
+                                item.severity === 'high'
+                                  ? 'text-[#DC2626] font-semibold'
+                                  : 'text-[#9A4A10] font-semibold'
+                              }
+                            >
+                              {item.severity === 'high' ? 'Ưu tiên xử lý' : 'Cần rà soát'}
+                            </span>
+                            {item.owner && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>Phụ trách: {item.owner}</span>
+                              </>
+                            )}
+                          </div>
+                          <p className="text-sm font-medium text-[#111827] leading-snug">
+                            {item.title}
+                          </p>
+                          <p className="text-xs text-[#475569] leading-relaxed">{item.detail}</p>
+                          {related && (
+                            <button
+                              type="button"
+                              onClick={() => setDrilldownKind('action_required')}
+                              className="text-xs font-medium text-[#1577AA] hover:text-[#232B78] underline underline-offset-2 cursor-pointer"
+                            >
+                              {related.note}
+                            </button>
+                          )}
                         </div>
-                        <p className="text-sm font-medium text-[#111827] truncate mt-0.5">
-                          {item.title}
-                        </p>
-                        <p className="text-xs text-[#6B7280] truncate">{item.detail}</p>
+                        <div className="shrink-0 flex flex-wrap items-center justify-between sm:justify-end gap-2">
+                          <span className="font-mono tabular-nums text-sm font-semibold text-[#232B78]">
+                            {formatVND(item.amount, true)}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {item.allowForecastEval && item.assessmentKey ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openForecastOverdueEvaluation(item.assessmentKey!, {
+                                    fromTab: 'dashboard',
+                                    fromLabel: 'Tổng quan tài chính',
+                                    note: `Đang đánh giá khoản quá hạn ${item.code} từ Tổng quan tài chính.`,
+                                  })
+                                }
+                                className="min-h-[38px] px-3 py-1.5 rounded-[7px] bg-[#232B78] hover:bg-[#1B2261] text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                              >
+                                Đánh giá thu hồi
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openArchiveView({
+                                  subTab: item.targetTab,
+                                  search: item.code,
+                                  onlyNeedsAttention:
+                                    item.targetTab === 'contracts' || item.targetTab === 'expenses',
+                                  returnContext: {
+                                    fromTab: 'dashboard',
+                                    fromLabel: 'Tổng quan tài chính',
+                                    note: `Đang lọc bản ghi đích ${item.code} từ mục Việc cần xử lý.`,
+                                  },
+                                })
+                              }
+                              className="min-h-[38px] inline-flex items-center gap-1 px-3 py-1.5 rounded-[7px] border border-[#DCE2F2] bg-white hover:bg-[#EDF7FD] hover:border-[#1577AA]/40 text-xs font-semibold text-[#1577AA] whitespace-nowrap cursor-pointer"
+                            >
+                              {item.actionLabel || 'Mở xử lý'}
+                              <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
                       </div>
-                      <div className="shrink-0 text-right flex items-center gap-2">
-                        <span className="font-mono tabular-nums text-sm font-semibold text-[#232B78]">
-                          {formatVND(item.amount, true)}
-                        </span>
-                        <ArrowUpRight className="w-4 h-4 text-[#1577AA]" />
-                      </div>
-                    </button>
-                  ))}
+                    );
+                  })}
                 </div>
                 <div className="pt-2 border-t border-[#DCE2F2] flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="text-[#6B7280]">
-                    Đang hiển thị {Math.min(6, actionItems.length)}/{actionItems.length} mục cần xử lý
+                  <span className="text-[#475569]">
+                    Đang hiển thị {Math.min(6, actionItems.length)}/{actionItems.length} cảnh báo (không cộng gộp tổng tiền giữa các cảnh báo)
                   </span>
                   <button
                     type="button"
                     onClick={() => setDrilldownKind('action_required')}
-                    className="font-medium text-[#1577AA] hover:text-[#1577AA] inline-flex items-center gap-1 cursor-pointer"
+                    className="font-semibold text-[#1577AA] hover:text-[#232B78] hover:underline inline-flex items-center gap-1 cursor-pointer"
                   >
-                    Xem toàn bộ danh sách &amp; nguồn
-                    <ArrowUpRight className="w-3.5 h-3.5" />
+                    Xem &amp; lọc toàn bộ danh sách ({actionItems.length})
+                    <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                 </div>
               </>
             )}
           </div>
         );
+      }
 
       case 'investment_snapshot':
         return (
@@ -1362,8 +1537,18 @@ export default function DashboardView() {
                   return (
                     <tr
                       key={row.entity.id}
+                      tabIndex={0}
+                      role="button"
+                      aria-pressed={isActive}
+                      aria-label={`Lọc theo pháp nhân ${row.entity.shortName}`}
                       onClick={() => setEntityFilter(isActive ? 'ALL' : row.entity.id)}
-                      className={`cursor-pointer transition-colors ${
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setEntityFilter(isActive ? 'ALL' : row.entity.id);
+                        }
+                      }}
+                      className={`cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[#1D95D1] ${
                         isActive ? 'bg-[#EDF7FD]' : 'hover:bg-[#F7F9FC]'
                       }`}
                     >
@@ -1376,14 +1561,14 @@ export default function DashboardView() {
                           />
                           <div className="min-w-0">
                             <p className="font-medium text-[#232B78] truncate">{row.entity.shortName}</p>
-                            <p className="text-xs text-[#6B7280] font-mono">{row.entity.code}</p>
+                            <p className="text-xs text-[#475569] font-mono">{row.entity.code}</p>
                           </div>
                         </div>
                       </td>
                       <td className="py-2.5 text-right font-mono tabular-nums text-[#111827]">
                         {formatVND(row.cash, true)}
                       </td>
-                      <td className="py-2.5 text-right font-mono tabular-nums text-[#16A34A]">
+                      <td className="py-2.5 text-right font-mono tabular-nums text-[#1577AA]">
                         {formatVND(row.receivable, true)}
                       </td>
                       <td className="py-2.5 text-right font-mono tabular-nums text-[#DC2626]">
@@ -1407,140 +1592,92 @@ export default function DashboardView() {
 
   return (
     <div className="space-y-4 sm:space-y-5">
-      {/* Banner điều hành gọn nhẹ (trên mobile giảm chiều cao tối đa để KPI lên ngay màn hình đầu) */}
-      <section className="rounded-xl bg-gradient-to-br from-[#1A2060] via-[#232B78] to-[#2D3791] text-white p-4 sm:p-5">
-        <div className="flex items-start sm:items-end justify-between gap-3">
-          <div className="space-y-1 min-w-0">
-            <h1 className="font-editorial text-xl sm:text-2xl font-semibold tracking-tight text-balance">
-              Dashboard <span className="italic text-[#DF8B42]">quản trị</span> tài chính
+      {/* Banner điều hành gọn nhẹ (giảm chiều cao trên mobile để KPI hiển thị ngay) */}
+      <section className="rounded-xl bg-gradient-to-br from-[#1A2060] via-[#232B78] to-[#2D3791] text-white px-4 py-3.5 sm:px-5 sm:py-4">
+        <div className="flex items-center justify-between gap-3">
+          <div className="space-y-0.5 min-w-0">
+            <h1 className="font-editorial text-lg sm:text-2xl font-semibold tracking-tight text-balance">
+              Tổng quan tài chính
             </h1>
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] sm:text-xs text-[#C8D3F5]">
-              <span className="truncate">{entityLabel}</span>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#D5DDF7]">
+              <span>{entityLabel}</span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">
                 Ngày chốt: {formatDateVN(cutoffDateISO)}
               </span>
-              <span className="hidden sm:inline" aria-hidden="true">
+              <span className="hidden md:inline" aria-hidden="true">
                 ·
               </span>
-              <span className="hidden sm:inline">
-                Đồng bộ:{' '}
+              <span className="hidden md:inline">
+                Cập nhật:{' '}
                 {isSyncingSheet
                   ? 'Đang cập nhật...'
                   : workspace.lastSheetsSyncAt
-                    ? new Date(workspace.lastSheetsSyncAt).toLocaleString('vi-VN')
+                    ? new Date(workspace.lastSheetsSyncAt).toLocaleString('vi-VN', {
+                        day: '2-digit',
+                        month: '2-digit',
+                        year: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })
                     : 'Chưa đồng bộ'}
               </span>
             </div>
           </div>
 
-          {/* Desktop: nút Tùy chỉnh kéo thả & Thư viện Widget */}
-          <div className="hidden sm:flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setIsCustomizing((prev) => !prev)}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                isCustomizing
-                  ? 'bg-[#DF8B42] text-white'
-                  : 'bg-white/10 text-white hover:bg-white/20 border border-white/15'
-              }`}
-            >
-              {isCustomizing ? (
-                <Check className="w-3.5 h-3.5" />
-              ) : (
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-              )}
-              {isCustomizing ? 'Hoàn tất tùy chỉnh' : 'Tùy chỉnh kéo thả'}
-            </button>
+          {/* P2.1: Gom toàn bộ tùy chỉnh bố cục, kéo thả và khối thông tin vào 1 điểm vào duy nhất */}
+          <div className="flex items-center gap-2 shrink-0">
+            {isCustomizing && (
+              <button
+                type="button"
+                onClick={() => setIsCustomizing(false)}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-[7px] bg-[#FEF6EE] text-[#7C3F12] border border-[#DF8B42] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                Xong sắp xếp
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowWidgetDrawer(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] bg-[#1D95D1] hover:bg-[#1577AA] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-[7px] bg-[#1577AA] hover:bg-[#11648F] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <LayoutGrid className="w-3.5 h-3.5" />
-              Widget ({visibleWidgets.length}/{dashboardLayout.widgets.length})
+              <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Tùy chỉnh giao diện</span>
             </button>
-          </div>
-
-          {/* Mobile: gom toàn bộ tùy chỉnh Widget & Bố cục vào 1 nút Menu gọn */}
-          <div className="relative sm:hidden shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowMobileActionsMenu((v) => !v)}
-              aria-expanded={showMobileActionsMenu}
-              aria-label="Mở menu tùy chỉnh Dashboard"
-              className="min-h-[40px] px-3 rounded-[7px] bg-white/15 hover:bg-white/25 border border-white/15 text-xs font-medium text-white inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <MoreHorizontal className="w-4 h-4" />
-              Tùy chỉnh
-            </button>
-
-            {showMobileActionsMenu && (
-              <div className="absolute right-0 mt-2 w-60 rounded-xl bg-white text-[#232B78] border border-[#DCE2F2] shadow-lg p-2 z-40 space-y-1 text-xs">
-                <p className="px-2.5 py-1 text-[11px] font-semibold text-[#6B7280]">
-                  Bố cục mẫu nhanh
-                </p>
-                {(['executive', 'receivables_cost', 'capital_treasury'] as Array<
-                  Exclude<DashboardPresetId, 'custom'>
-                >).map((presetKey) => (
-                  <button
-                    key={presetKey}
-                    type="button"
-                    onClick={() => {
-                      applyDashboardPreset(presetKey);
-                      setShowMobileActionsMenu(false);
-                    }}
-                    className={`w-full min-h-[40px] px-2.5 py-2 rounded-lg text-left font-medium flex items-center justify-between cursor-pointer ${
-                      dashboardLayout.activePreset === presetKey
-                        ? 'bg-[#EDF7FD] text-[#1577AA]'
-                        : 'hover:bg-[#F7F9FC] text-[#232B78]'
-                    }`}
-                  >
-                    <span>{DASHBOARD_PRESETS[presetKey].label}</span>
-                    {dashboardLayout.activePreset === presetKey && (
-                      <Check className="w-3.5 h-3.5" />
-                    )}
-                  </button>
-                ))}
-                <div className="border-t border-[#E6EBF7] my-1" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsCustomizing((prev) => !prev);
-                    setShowMobileActionsMenu(false);
-                  }}
-                  className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-left font-medium hover:bg-[#F7F9FC] flex items-center gap-2 cursor-pointer"
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#1577AA]" />
-                  {isCustomizing ? 'Hoàn tất sắp xếp thẻ' : 'Sắp xếp thứ tự thẻ'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowWidgetDrawer(true);
-                    setShowMobileActionsMenu(false);
-                  }}
-                  className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-left font-medium hover:bg-[#F7F9FC] flex items-center gap-2 cursor-pointer"
-                >
-                  <LayoutGrid className="w-3.5 h-3.5 text-[#1577AA]" />
-                  Thư viện Widget ({visibleWidgets.length}/{dashboardLayout.widgets.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    resetDashboardLayout();
-                    setShowMobileActionsMenu(false);
-                  }}
-                  className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-left font-medium hover:bg-[#F7F9FC] text-[#4B5563] flex items-center gap-2 cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  Khôi phục mặc định
-                </button>
-              </div>
-            )}
           </div>
         </div>
       </section>
+
+      {/* Thanh phạm vi báo cáo nhất quán trên cả Desktop & Mobile */}
+      <ReportScopeBar
+        extraScopeLabel={
+          crossContractType || crossExpensePlan
+            ? `Lọc chéo: ${[
+                crossContractType === 'recurring'
+                  ? 'Tư vấn thường xuyên'
+                  : crossContractType === 'project'
+                    ? 'Hợp đồng dự án'
+                    : null,
+                crossExpensePlan === 'planned'
+                  ? 'Chi phí trong kế hoạch'
+                  : crossExpensePlan === 'unplanned'
+                    ? 'Chi phí ngoài kế hoạch'
+                    : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}`
+            : undefined
+        }
+        hasLocalFilters={Boolean(crossContractType || crossExpensePlan)}
+        onResetLocalFilters={() => {
+          setCrossContractType(null);
+          setCrossExpensePlan(null);
+        }}
+      />
+
+      {/* P2.5: Hướng dẫn nhanh lần đầu (đóng được, không chặn thao tác) */}
+      <FirstTimeIntroCard />
 
       {/* Báo lỗi tại chỗ kèm nút Thử lại khi đồng bộ / tải sổ gặp sự cố */}
       {lastSyncError && (
@@ -1552,91 +1689,29 @@ export default function DashboardView() {
         />
       )}
 
-      {/* Thanh Preset bố cục nhanh trên desktop & Bộ lọc chéo */}
-      <div className="hidden sm:flex sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-1 bg-[#EEF1F9] rounded-lg overflow-x-auto">
-          {(['executive', 'receivables_cost', 'capital_treasury'] as Array<
-            Exclude<DashboardPresetId, 'custom'>
-          >).map((presetKey) => {
-            const active = dashboardLayout.activePreset === presetKey;
-            return (
-              <button
-                key={presetKey}
-                type="button"
-                onClick={() => applyDashboardPreset(presetKey)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  active
-                    ? 'bg-white text-[#232B78] shadow-xs'
-                    : 'text-[#4B5563] hover:text-[#232B78]'
-                }`}
-              >
-                {DASHBOARD_PRESETS[presetKey].label}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3 text-xs">
-          {(crossContractType || crossExpensePlan) && (
-            <div className="flex items-center gap-2 text-[#232B78]">
-              <span>
-                Lọc chéo:{' '}
-                <strong>
-                  {[
-                    crossContractType === 'recurring'
-                      ? 'Tư vấn thường xuyên'
-                      : crossContractType === 'project'
-                        ? 'Hợp đồng dự án'
-                        : null,
-                    crossExpensePlan === 'planned'
-                      ? 'Chi phí trong kế hoạch'
-                      : crossExpensePlan === 'unplanned'
-                        ? 'Chi phí ngoài kế hoạch'
-                        : null,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </strong>
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setCrossContractType(null);
-                  setCrossExpensePlan(null);
-                }}
-                className="text-[#1577AA] hover:text-[#1577AA] font-medium underline cursor-pointer"
-              >
-                Bỏ lọc
-              </button>
-            </div>
-          )}
-
-          {isCustomizing && (
+      {isCustomizing && (
+        <div className="rounded-lg bg-[#EDF7FD] border border-[#1577AA]/30 px-4 py-2.5 text-xs sm:text-sm text-[#232B78] flex flex-wrap items-center justify-between gap-2">
+          <span>
+            Đang bật chế độ sắp xếp: kéo thả trực tiếp các khối trên máy tính hoặc dùng nút{' '}
+            <strong>Lên / Xuống / Ẩn</strong> ở tiêu đề từng khối thông tin.
+          </span>
+          <div className="flex items-center gap-3 shrink-0">
             <button
               type="button"
               onClick={resetDashboardLayout}
-              className="inline-flex items-center gap-1 text-[#4B5563] hover:text-[#232B78] font-medium cursor-pointer"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#475569] hover:text-[#232B78] cursor-pointer"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
               Khôi phục mặc định
             </button>
-          )}
-        </div>
-      </div>
-
-      {isCustomizing && (
-        <div className="rounded-lg bg-[#EDF7FD] border border-[#1D95D1]/30 px-4 py-2.5 text-xs text-[#232B78] flex flex-wrap items-center justify-between gap-2">
-          <span>
-            Trên máy tính: kéo thả trực tiếp các thẻ hoặc đổi độ rộng. Trên điện thoại: bấm nút{' '}
-            <strong>Lên / Xuống / Ẩn</strong> ngay ở tiêu đề thẻ hoặc sắp xếp trong Thư viện Widget.
-          </span>
-          <button
-            type="button"
-            onClick={() => setIsCustomizing(false)}
-            className="font-semibold text-[#1577AA] hover:underline cursor-pointer shrink-0"
-          >
-            Hoàn tất
-          </button>
+            <button
+              type="button"
+              onClick={() => setIsCustomizing(false)}
+              className="text-xs font-semibold text-[#1577AA] hover:underline cursor-pointer"
+            >
+              Hoàn tất
+            </button>
+          </div>
         </div>
       )}
 
@@ -1790,132 +1865,211 @@ export default function DashboardView() {
         </div>
       )}
 
-      {/* Thanh kiểm tra độ đầy đủ dữ liệu đặt gọn phía dưới để KPI ưu tiên luôn hiển thị sớm nhất trên cả mobile & desktop */}
-      <DataCompletenessBanner compact />
+      {/* Dải 3 trạng thái độc lập về độ tin cậy đặt gọn phía dưới để KPI & Việc cần xử lý hiển thị sớm nhất */}
+      <DataCompletenessBanner
+        compact
+        actionAlertsTotal={actionItems.length}
+        actionAlertsHigh={kpiSummary.urgentActionCount}
+      />
 
       {/* Ngăn kéo Truy xuất Cấu thành KPI & Cảnh báo về tận nguồn */}
       <DashboardKpiDrilldownDrawer
         openKind={drilldownKind}
-        onClose={() => setDrilldownKind(null)}
+        onClose={() => {
+          setDrilldownKind(null);
+          setSelectedWeekIndex(null);
+        }}
         workspace={workspace}
+        userRole={currentUser.role}
         entityLabel={entityLabel}
         cutoffDateISO={cutoffDateISO}
         cashBridge={cashBridge}
         lowestPoint={lowestPoint}
         lowestBucket={lowestBucket}
+        selectedBucket={selectedChartBucket}
+        onSelectLowestWeek={() => setSelectedWeekIndex(null)}
         contractSummaries={contractSummaries}
         scopedExpenses={scopedExpenses}
         scopedInvestments={scopedInvestments}
         actionItems={actionItems}
         onOpenArchive={openArchiveView}
+        onOpenForecastOverdueEval={openForecastOverdueEvaluation}
         onOpenTab={setActiveTab}
       />
 
-      {/* Ngăn kéo Thư viện Widget (hỗ trợ sắp xếp Lên / Xuống & Ẩn / Hiện thân thiện chạm mobile ≥ 44px) */}
+      {/* Ngăn kéo Tùy chỉnh giao diện hợp nhất (P2.1: Bố cục mẫu + Chế độ kéo thả + Khối thông tin) */}
       {showWidgetDrawer && (
         <div
           className="fixed inset-0 z-50 bg-[#232B78]/55 flex justify-end"
           role="dialog"
           aria-modal="true"
-          aria-label="Thư viện & Thứ tự Widget Dashboard"
+          aria-label="Tùy chỉnh giao diện Tổng quan tài chính"
           onClick={() => setShowWidgetDrawer(false)}
         >
           <div
-            className="w-full max-w-md bg-white h-full flex flex-col border-l border-[#DCE2F2]"
+            ref={widgetDrawerRef}
+            tabIndex={-1}
+            className="w-full max-w-md bg-white h-full flex flex-col border-l border-[#DCE2F2] focus:outline-none"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 sm:px-6 py-4 border-b border-[#DCE2F2] flex items-center justify-between">
               <div>
                 <h2 className="font-editorial text-lg font-semibold text-[#232B78]">
-                  Thư viện &amp; Thứ tự Widget
+                  Tùy chỉnh giao diện
                 </h2>
-                <p className="text-xs text-[#6B7280]">
-                  Bật, tắt hoặc sắp xếp thứ tự thẻ dễ dàng trên cả điện thoại và máy tính
+                <p className="text-xs text-[#475569] mt-0.5">
+                  Chọn bố cục mẫu, bật sắp xếp kéo thả hoặc ẩn/hiện từng khối thông tin
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowWidgetDrawer(false)}
-                aria-label="Đóng"
+                aria-label="Đóng bảng tùy chỉnh giao diện"
                 className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[#4B5563] hover:bg-[#F7F9FC] cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                <X className="w-5 h-5" aria-hidden="true" />
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-5 space-y-2.5">
-              {dashboardLayout.widgets.map((w, idx) => {
-                const meta = WIDGET_CATALOG[w.id];
-                return (
-                  <div
-                    key={w.id}
-                    className={`p-3.5 rounded-xl border space-y-2.5 ${
-                      w.visible ? 'border-[#1D95D1]/40 bg-[#EDF7FD]/40' : 'border-[#DCE2F2] bg-white'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <p className="text-[11px] text-[#6B7280]">{meta.category}</p>
-                      <p className="text-sm font-semibold text-[#232B78] mt-0.5">{meta.title}</p>
-                      <p className="text-xs text-[#4B5563] mt-0.5">{meta.subtitle}</p>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 pt-1">
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={idx === 0}
-                          onClick={() => moveWidgetByStep(w.id, -1, true)}
-                          aria-label={`Đưa ${meta.title} lên`}
-                          className="min-h-[40px] px-2.5 rounded-lg border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-xs font-medium text-[#374151] inline-flex items-center gap-1 disabled:opacity-35 cursor-pointer"
-                        >
-                          <ArrowUp className="w-3.5 h-3.5" />
-                          Lên
-                        </button>
-                        <button
-                          type="button"
-                          disabled={idx === dashboardLayout.widgets.length - 1}
-                          onClick={() => moveWidgetByStep(w.id, 1, true)}
-                          aria-label={`Đưa ${meta.title} xuống`}
-                          className="min-h-[40px] px-2.5 rounded-lg border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-xs font-medium text-[#374151] inline-flex items-center gap-1 disabled:opacity-35 cursor-pointer"
-                        >
-                          <ArrowDown className="w-3.5 h-3.5" />
-                          Xuống
-                        </button>
-                      </div>
+            <div className="flex-1 overflow-y-auto p-5 space-y-5">
+              {/* Nhóm 1: Bố cục mẫu */}
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold text-[#232B78]">Bố cục mẫu nhanh</h3>
+                <div className="grid grid-cols-1 gap-2">
+                  {(['executive', 'receivables_cost', 'capital_treasury'] as Array<
+                    Exclude<DashboardPresetId, 'custom'>
+                  >).map((presetKey) => {
+                    const active = dashboardLayout.activePreset === presetKey;
+                    return (
                       <button
+                        key={presetKey}
                         type="button"
-                        onClick={() => toggleWidgetVisibility(w.id)}
-                        className={`min-h-[40px] inline-flex items-center gap-1.5 px-3 rounded-[7px] text-xs font-medium shrink-0 cursor-pointer transition-colors ${
-                          w.visible
-                            ? 'bg-[#1D95D1] text-white hover:bg-[#1577AA]'
-                            : 'bg-[#EEF1F9] text-[#374151] hover:bg-[#DCE2F2]'
+                        onClick={() => applyDashboardPreset(presetKey)}
+                        className={`w-full p-3 rounded-lg border text-left transition-colors cursor-pointer ${
+                          active
+                            ? 'border-[#1577AA] bg-[#EDF7FD] text-[#232B78]'
+                            : 'border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-[#232B78]'
                         }`}
                       >
-                        {w.visible ? (
-                          <Eye className="w-3.5 h-3.5" />
-                        ) : (
-                          <EyeOff className="w-3.5 h-3.5" />
-                        )}
-                        {w.visible ? 'Đang hiện' : 'Đang ẩn'}
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold">
+                            {DASHBOARD_PRESETS[presetKey].label}
+                          </span>
+                          {active && <Check className="w-4 h-4 text-[#1577AA]" aria-hidden="true" />}
+                        </div>
+                        <p className="text-xs text-[#475569] mt-0.5 leading-snug">
+                          {DASHBOARD_PRESETS[presetKey].description}
+                        </p>
                       </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Nhóm 2: Bật/tắt kéo thả trực tiếp */}
+              <div className="p-3.5 rounded-lg border border-[#DCE2F2] bg-[#F7F9FC] flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#232B78]">
+                    Chế độ sắp xếp trực tiếp trên trang
+                  </p>
+                  <p className="text-xs text-[#475569] mt-0.5">
+                    Bật kéo thả hoặc đổi độ rộng từng khối ngay trên màn hình chính.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsCustomizing((prev) => !prev);
+                    setShowWidgetDrawer(false);
+                  }}
+                  className={`min-h-[40px] px-3 py-1.5 rounded-[7px] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    isCustomizing
+                      ? 'bg-[#FEF6EE] text-[#7C3F12] border border-[#DF8B42]'
+                      : 'bg-[#232B78] text-white hover:bg-[#1B2261]'
+                  }`}
+                >
+                  {isCustomizing ? 'Đang bật' : 'Bật sắp xếp'}
+                </button>
+              </div>
+
+              {/* Nhóm 3: Danh sách khối thông tin */}
+              <div className="space-y-2.5">
+                <h3 className="text-xs font-semibold text-[#232B78]">
+                  Khối thông tin ({visibleWidgets.length}/{dashboardLayout.widgets.length} đang hiện)
+                </h3>
+                {dashboardLayout.widgets.map((w, idx) => {
+                  const meta = WIDGET_CATALOG[w.id];
+                  return (
+                    <div
+                      key={w.id}
+                      className={`p-3.5 rounded-xl border space-y-2.5 ${
+                        w.visible ? 'border-[#1577AA]/40 bg-[#EDF7FD]/40' : 'border-[#DCE2F2] bg-white'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs text-[#475569]">{meta.category}</p>
+                        <p className="text-sm font-semibold text-[#232B78] mt-0.5">{meta.title}</p>
+                        <p className="text-xs text-[#475569] mt-0.5 leading-snug">{meta.subtitle}</p>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => moveWidgetByStep(w.id, -1, true)}
+                            aria-label={`Đưa ${meta.title} lên`}
+                            className="min-h-[40px] px-2.5 rounded-lg border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-xs font-medium text-[#374151] inline-flex items-center gap-1 disabled:opacity-35 cursor-pointer"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
+                            Lên
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === dashboardLayout.widgets.length - 1}
+                            onClick={() => moveWidgetByStep(w.id, 1, true)}
+                            aria-label={`Đưa ${meta.title} xuống`}
+                            className="min-h-[40px] px-2.5 rounded-lg border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-xs font-medium text-[#374151] inline-flex items-center gap-1 disabled:opacity-35 cursor-pointer"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
+                            Xuống
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => toggleWidgetVisibility(w.id)}
+                          className={`min-h-[40px] inline-flex items-center gap-1.5 px-3 rounded-[7px] text-xs font-semibold shrink-0 cursor-pointer transition-colors ${
+                            w.visible
+                              ? 'bg-[#1577AA] text-white hover:bg-[#11648F]'
+                              : 'bg-[#EEF1F9] text-[#232B78] hover:bg-[#DCE2F2]'
+                          }`}
+                        >
+                          {w.visible ? (
+                            <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                          ) : (
+                            <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                          )}
+                          {w.visible ? 'Đang hiện' : 'Đang ẩn'}
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
 
             <div className="px-5 sm:px-6 py-4 border-t border-[#DCE2F2] flex items-center justify-between">
               <button
                 type="button"
                 onClick={resetDashboardLayout}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#4B5563] hover:text-[#232B78] cursor-pointer"
+                className="min-h-[40px] inline-flex items-center gap-1.5 text-xs font-medium text-[#475569] hover:text-[#232B78] cursor-pointer"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                 Khôi phục mặc định
               </button>
               <button
                 type="button"
                 onClick={() => setShowWidgetDrawer(false)}
-                className="px-4 py-2 text-xs font-medium rounded-[7px] bg-[#232B78] text-white hover:bg-[#2D3791] cursor-pointer"
+                className="min-h-[40px] px-4 py-2 text-xs font-semibold rounded-[7px] bg-[#232B78] text-white hover:bg-[#1B2261] cursor-pointer"
               >
                 Xong
               </button>
