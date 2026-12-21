@@ -72,6 +72,7 @@ import type {
   UserProfile,
   WorkspaceConfig,
 } from '../domain/types.ts';
+import type { CfoSheetExtensionBundle } from '../domain/cfoExtensions.ts';
 import type { SheetTabSnapshots } from './googleSheetsSync.ts';
 import { db, handleFirestoreError, OperationType } from './firebase.ts';
 
@@ -495,6 +496,7 @@ export interface LiveRealtimeCallbacks {
   onSyncBatches: (items: SyncBatchRecord[]) => void;
   onAllowedEmails: (items: AllowedEmailRecord[]) => void;
   onDashboardLayout: (layout: UserDashboardLayout | null) => void;
+  onCfoExtensions?: (bundle: CfoSheetExtensionBundle | null) => void;
   onPermissionDenied?: (path: string, message: string) => void;
   onError: (message: string) => void;
 }
@@ -666,9 +668,41 @@ export function subscribeLiveWorkspaceStreams(
     );
   }
 
+  unsubs.push(
+    onSnapshot(
+      doc(db, 'cfo_sheet_extensions', 'kna-main'),
+      (snap) => {
+        callbacks.onCfoExtensions?.(snap.exists() ? (snap.data() as CfoSheetExtensionBundle) : null);
+      },
+      (err) => {
+        // Không làm gián đoạn luồng chính nếu tài liệu mở rộng chưa được khởi tạo
+        console.warn('Firestore stream warning on cfo_sheet_extensions/kna-main:', err);
+      },
+    ),
+  );
+
   return () => {
     for (const u of unsubs) u();
   };
+}
+
+export async function saveLiveCfoExtensions(bundle: CfoSheetExtensionBundle): Promise<void> {
+  try {
+    await setDoc(
+      doc(db, 'cfo_sheet_extensions', bundle.id || 'kna-main'),
+      stripUndefined({
+        ...bundle,
+        id: bundle.id || 'kna-main',
+        updatedAt: new Date().toISOString(),
+      }),
+    );
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.WRITE,
+      `cfo_sheet_extensions/${bundle.id || 'kna-main'}`,
+    );
+  }
 }
 
 export async function saveLiveReportAggregate(snapshot: ReportAggregateSnapshot): Promise<void> {
@@ -800,6 +834,42 @@ export async function deleteLiveAllowedEmail(
     return { syncedProfiles };
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `allowed_emails/${docId}`);
+  }
+}
+
+export async function saveLiveExpenseWithBusinessKey(record: ExpenseRecord): Promise<void> {
+  const keyId = buildBusinessKeyDocId('expense', record.entityId, record.code);
+  const expenseRef = doc(db, 'expenses', record.id);
+  const keyRef = doc(db, 'business_keys', keyId);
+  try {
+    await runTransaction(db, async (tx) => {
+      const existingKey = await tx.get(keyRef);
+      if (existingKey.exists()) {
+        const existingRecordId = String(existingKey.data()?.recordId ?? '');
+        if (existingRecordId && existingRecordId !== record.id) {
+          throw new Error(
+            `Mã khoản chi "${record.code}" đã tồn tại trong cùng pháp nhân. Vui lòng đổi mã khoản chi khác.`,
+          );
+        }
+      }
+      tx.set(expenseRef, stripUndefined(record));
+      tx.set(
+        keyRef,
+        stripUndefined({
+          id: keyId,
+          ledgerType: 'expense' as LedgerCategory,
+          entityId: record.entityId,
+          normalizedCode: normalizeCodeValue(record.code),
+          recordId: record.id,
+          updatedAt: record.updatedAt,
+        }),
+      );
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('Mã khoản chi')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, `expenses/${record.id}`);
   }
 }
 

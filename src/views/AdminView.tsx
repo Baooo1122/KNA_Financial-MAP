@@ -98,6 +98,8 @@ export default function AdminView() {
     serverSyncCapabilities,
     nextScheduledPollAt,
     isSyncingSheet,
+    isSyncingCfoExtensions,
+    cfoAnalytics,
     lastSyncError,
     lastSyncWarnings,
     sheetsTokenAvailable,
@@ -113,12 +115,22 @@ export default function AdminView() {
     closePeriodUnlockWindow,
     acknowledgeSyncReview,
     syncLiveGoogleSheetNow,
+    syncCfoExtensionsNow,
     upsertAllowedEmail,
     removeAllowedEmail,
     signInGoogle,
   } = useFinance();
 
   const [liveSheetUrl, setLiveSheetUrl] = useState(workspace.liveSheetUrl || '');
+  const [sharedFundSheetUrl, setSharedFundSheetUrl] = useState(
+    workspace.driveLinks?.shared_fund?.url || '',
+  );
+  const [accountingSheetUrl, setAccountingSheetUrl] = useState(
+    workspace.driveLinks?.accounting?.url || '',
+  );
+  const [contractsSheetUrl, setContractsSheetUrl] = useState(
+    workspace.driveLinks?.department?.url || '',
+  );
   const [autoSyncEnabled, setAutoSyncEnabled] = useState(workspace.autoSyncEnabled ?? true);
   const [autoSyncIntervalSec, setAutoSyncIntervalSec] = useState(
     workspace.autoSyncIntervalSec ?? 30,
@@ -180,6 +192,9 @@ export default function AdminView() {
 
   useEffect(() => {
     setLiveSheetUrl(workspace.liveSheetUrl || '');
+    setSharedFundSheetUrl(workspace.driveLinks?.shared_fund?.url || '');
+    setAccountingSheetUrl(workspace.driveLinks?.accounting?.url || '');
+    setContractsSheetUrl(workspace.driveLinks?.department?.url || '');
     setAutoSyncEnabled(workspace.autoSyncEnabled ?? true);
     setAutoSyncIntervalSec(workspace.autoSyncIntervalSec ?? 30);
     setRecurringDateConvention(workspace.recurringDateConvention ?? 'last_friday_of_month');
@@ -227,6 +242,24 @@ export default function AdminView() {
         autoSyncEnabled,
         autoSyncIntervalSec,
         recurringDateConvention,
+        driveLinks: {
+          ...workspace.driveLinks,
+          shared_fund: {
+            ...workspace.driveLinks.shared_fund,
+            label: workspace.driveLinks.shared_fund?.label || 'File Quỹ chi chung (3 sheet mới)',
+            url: sharedFundSheetUrl.trim() || KNA_DEFAULT_DRIVE_FOLDER,
+          },
+          accounting: {
+            ...workspace.driveLinks.accounting,
+            label: workspace.driveLinks.accounting?.label || 'File Kế toán (4 sheet mới)',
+            url: accountingSheetUrl.trim() || KNA_DEFAULT_DRIVE_FOLDER,
+          },
+          department: {
+            ...workspace.driveLinks.department,
+            label: workspace.driveLinks.department?.label || 'File Hợp đồng (4 sheet mới)',
+            url: contractsSheetUrl.trim() || KNA_DEFAULT_DRIVE_FOLDER,
+          },
+        },
         sheetTabNames: {
           contracts: tabContracts.trim() || 'Danh mục hợp đồng',
           receipts: tabReceipts.trim() || 'Tiền thực nhận',
@@ -445,7 +478,7 @@ export default function AdminView() {
 
           <div>
             <label htmlFor="sheet-url" className="block font-medium text-[#374151] mb-1">
-              Đường dẫn file Google Sheet chính (https://docs.google.com/spreadsheets/d/...)
+              Đường dẫn file Google Sheet chính (5 bảng lõi — https://docs.google.com/spreadsheets/d/...)
             </label>
             <input
               id="sheet-url"
@@ -455,6 +488,107 @@ export default function AdminView() {
               placeholder="https://docs.google.com/spreadsheets/d/1AbCdEf.../edit"
               className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] font-mono text-xs focus:outline-none focus:border-[#1D95D1]"
             />
+          </div>
+
+          <div className="p-4 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <p className="font-semibold text-[#232B78]">
+                  3 file Google Sheets nguồn đã nâng cấp (11 sheet chức năng CFO/CEO)
+                </p>
+                <p className="text-[11px] text-[#475569] mt-0.5">
+                  Dán trực tiếp link 3 file cũ đã bổ sung sheet mới (hoặc giữ cùng 1 file tổng). Bộ đọc cột linh hoạt tự nhận diện tên tab &amp; cột tiếng Việt mà không ảnh hưởng 5 tab lõi.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isSyncingCfoExtensions}
+                onClick={() => syncCfoExtensionsNow(false)}
+                className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-[7px] border border-[#232B78] text-[#232B78] hover:bg-[#EEF1F9] disabled:opacity-60 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncingCfoExtensions ? 'animate-spin' : ''}`} />
+                {isSyncingCfoExtensions ? 'Đang quét 11 sheet...' : 'Đồng bộ 11 sheet CFO'}
+              </button>
+            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+              <div>
+                <label htmlFor="sheet-url-shared-fund" className="block text-[11px] font-medium text-[#374151] mb-1">
+                  1. File Quỹ chi chung (Bàn giao GD quỹ · Kế hoạch quỹ · Dashboard CFO)
+                </label>
+                <input
+                  id="sheet-url-shared-fund"
+                  type="url"
+                  value={sharedFundSheetUrl}
+                  onChange={(e) => setSharedFundSheetUrl(e.target.value)}
+                  placeholder="https://docs.google.com/spreadsheets/d/..."
+                  className="w-full px-2.5 py-1.5 border border-[#DCE2F2] bg-white rounded-[7px] font-mono text-xs focus:outline-none focus:border-[#1D95D1]"
+                />
+              </div>
+              <div>
+                <label htmlFor="sheet-url-accounting" className="block text-[11px] font-medium text-[#374151] mb-1">
+                  2. File Kế toán (Phân bổ chi · Đối chiếu quỹ · Ngân sách chi · Dashboard CFO)
+                </label>
+                <input
+                  id="sheet-url-accounting"
+                  type="url"
+                  value={accountingSheetUrl}
+                  onChange={(e) => setAccountingSheetUrl(e.target.value)}
+                  placeholder="https://docs.google.com/spreadsheets/d/..."
+                  className="w-full px-2.5 py-1.5 border border-[#DCE2F2] bg-white rounded-[7px] font-mono text-xs focus:outline-none focus:border-[#1D95D1]"
+                />
+              </div>
+              <div>
+                <label htmlFor="sheet-url-contracts" className="block text-[11px] font-medium text-[#374151] mb-1">
+                  3. File Hợp đồng (Điều chỉnh thu · Đối chiếu bàn giao · Lịch sử dự báo · Dashboard CFO)
+                </label>
+                <input
+                  id="sheet-url-contracts"
+                  type="url"
+                  value={contractsSheetUrl}
+                  onChange={(e) => setContractsSheetUrl(e.target.value)}
+                  placeholder="https://docs.google.com/spreadsheets/d/..."
+                  className="w-full px-2.5 py-1.5 border border-[#DCE2F2] bg-white rounded-[7px] font-mono text-xs focus:outline-none focus:border-[#1D95D1]"
+                />
+              </div>
+            </div>
+            <div className="pt-2 border-t border-[#E6EBF7]">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#475569] mb-2">
+                <span>
+                  Trạng thái nhận diện 11 sheet chức năng:{' '}
+                  <strong className="text-[#232B78] tabular-nums">
+                    {cfoAnalytics.tabStatusSummary.detectedTabsCount}/{cfoAnalytics.tabStatusSummary.totalExpectedTabs} sheet
+                  </strong>
+                </span>
+                <span>
+                  {cfoAnalytics.tabStatusSummary.mode === 'demo'
+                    ? 'Chế độ dữ liệu mẫu đầy đủ 3 file'
+                    : cfoAnalytics.tabStatusSummary.mode === 'live_detected'
+                      ? 'Đã nhận diện đầy đủ nguồn thực'
+                      : cfoAnalytics.tabStatusSummary.mode === 'live_partial'
+                        ? 'Đã nhận diện một phần tab mới'
+                        : 'Chưa gắn link 3 file nâng cấp (đang dùng chỉ số suy ra từ 5 tab lõi)'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                {cfoAnalytics.tabStatusSummary.detectedTabs.map((t) => (
+                  <div
+                    key={t.tabKey}
+                    className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-white border border-[#E6EBF7] text-[11px]"
+                  >
+                    <span className="truncate text-[#1F2937] font-medium" title={t.expectedName}>
+                      {t.expectedName}
+                    </span>
+                    <span
+                      className={`shrink-0 font-mono tabular-nums ${
+                        t.detected ? 'text-[#15803D]' : 'text-[#6B7280]'
+                      }`}
+                    >
+                      {t.detected ? `${t.rowCount} dòng` : 'Chưa thấy'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

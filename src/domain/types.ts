@@ -84,7 +84,14 @@ export type DashboardWidgetId =
   | 'monthly_reconciliation'
   | 'receipt_timeliness'
   | 'entity_treasury'
-  | 'investment_snapshot';
+  | 'investment_snapshot'
+  | 'liquidity_shared_fund'
+  | 'budget_ap_obligations'
+  | 'ar_aging_top5'
+  | 'three_way_recon_fva'
+  | 'three_scenario_idle_cash';
+
+export type ExecutiveDashboardLens = 'consolidated' | 'cfo' | 'ceo';
 
 export type DashboardPresetId = 'executive' | 'receivables_cost' | 'capital_treasury' | 'custom';
 
@@ -922,7 +929,7 @@ export interface MonthlyReconciliationRow {
   accountReconciliations: AccountMonthlyReconciliation[];
 }
 
-export type ForecastScenarioPreset = 'base' | 'conservative';
+export type ForecastScenarioPreset = 'base' | 'conservative' | 'optimistic';
 
 export interface AccountCutoffBalance {
   accountId: string;

@@ -2336,10 +2336,17 @@ export function compute13WeekForecast(params: {
       ? Math.max(0, Math.min(100, scenario.overdueCollectionPct))
       : scenarioPreset === 'conservative'
         ? 0
-        : 50;
+        : scenarioPreset === 'optimistic'
+          ? 85
+          : 50;
   const unassessedStartWeekOffset = Math.max(
     0,
-    Math.min(6, Math.round(scenario?.unassessedOverdueDelayWeeks ?? 1)),
+    Math.min(
+      6,
+      Math.round(
+        scenario?.unassessedOverdueDelayWeeks ?? (scenarioPreset === 'optimistic' ? 0 : 1),
+      ),
+    ),
   );
   const conservativeAssessedDelayDays =
     scenarioPreset === 'conservative'

@@ -29,6 +29,14 @@ import {
   YAxis,
 } from 'recharts';
 import { CashflowSplitCharts } from '../components/CashflowSplitCharts.tsx';
+import {
+  ArAgingTop5Widget,
+  BudgetApObligationsWidget,
+  ExecutiveLensBrief,
+  LiquiditySharedFundWidget,
+  ThreeScenarioIdleCashWidget,
+  ThreeWayReconFvaWidget,
+} from '../components/CfoMasterWidgets.tsx';
 import { DataCompletenessBanner } from '../components/DataCompletenessBanner.tsx';
 import {
   DashboardKpiDrilldownDrawer,
@@ -66,11 +74,15 @@ import {
   formatVND,
   isActiveRecord,
 } from '../domain/engine.ts';
+import {
+  formatLiquidityMetricValue,
+} from '../domain/liquidityMetrics.ts';
 import type {
   ContractType,
   DashboardPresetId,
   DashboardWidgetConfig,
   DashboardWidgetId,
+  ExecutiveDashboardLens,
   ExpensePlanType,
   InvestmentAssetClass,
 } from '../domain/types.ts';
@@ -137,7 +149,59 @@ const WIDGET_CATALOG: Record<DashboardWidgetId, WidgetMeta> = {
     category: 'Phân tích bổ sung',
     allowHalfWidth: true,
   },
+  liquidity_shared_fund: {
+    title: 'Hệ thống 8 chỉ số Thanh khoản, Waterfall & Quỹ chi chung',
+    subtitle:
+      'Phân tách số dư sổ sách vs đã đối chiếu sao kê, tiền hạn chế, quỹ chi chung (không cộng trùng), nghĩa vụ hoàn ứng, đệm an toàn CFO & biểu đồ Waterfall',
+    category: 'CFO · Kế toán & Quỹ',
+    allowHalfWidth: false,
+  },
+  budget_ap_obligations: {
+    title: 'Ngân sách chi, Nghĩa vụ 3 tầng & Tuổi nợ phải trả',
+    subtitle: 'So sánh ngân sách với thực chi & cam kết, tách bạch nghĩa vụ đã phát sinh / đã duyệt / tiềm năng và tuổi nợ AP',
+    category: 'CFO · Kế toán',
+    allowHalfWidth: false,
+  },
+  ar_aging_top5: {
+    title: 'Hợp đồng, Tuổi công nợ (hạn gốc) & Top 5 Khách hàng',
+    subtitle: 'Tách hợp đồng chưa ký/chưa đủ điều kiện, giữ tuổi nợ quá hạn theo hạn gốc, cơ cấu nhóm dịch vụ & tập trung khách hàng',
+    category: 'CEO · Hợp đồng & Công nợ',
+    allowHalfWidth: false,
+  },
+  three_way_recon_fva: {
+    title: 'Đối chiếu 3 chiều, Cảnh báo nhập liệu & Forecast vs Actual',
+    subtitle: 'Kiểm soát gross thu/chi, trùng chứng từ, phân bổ vượt sao kê, chi chưa duyệt, bàn giao 3 bộ phận & độ khớp dự báo',
+    category: 'CFO · Kiểm soát nội bộ',
+    allowHalfWidth: false,
+  },
+  three_scenario_idle_cash: {
+    title: 'So sánh 3 kịch bản 13 tuần & Cửa sổ tiền nhàn rỗi (A2)',
+    subtitle: 'Xác định tiền đủ điều kiện xem xét đầu tư theo 9 yếu tố, đệm an toàn biến thiên từng tuần và tách độc lập từng pháp nhân (không bù trừ chéo)',
+    category: 'CFO / CEO · Dự báo',
+    allowHalfWidth: false,
+  },
 };
+
+const CFO_LENS_ORDER: DashboardWidgetId[] = [
+  'kpi_strip',
+  'liquidity_shared_fund',
+  'three_way_recon_fva',
+  'budget_ap_obligations',
+  'three_scenario_idle_cash',
+  'action_required',
+  'monthly_reconciliation',
+];
+
+const CEO_LENS_ORDER: DashboardWidgetId[] = [
+  'kpi_strip',
+  'ar_aging_top5',
+  'three_scenario_idle_cash',
+  'budget_ap_obligations',
+  'liquidity_shared_fund',
+  'investment_snapshot',
+  'revenue_mix',
+  'entity_treasury',
+];
 
 const ASSET_CLASS_LABELS: Record<InvestmentAssetClass, string> = {
   term_deposit: 'Tiền gửi kỳ hạn',
@@ -183,8 +247,14 @@ export default function DashboardView() {
     lastSyncError,
     syncLiveGoogleSheetNow,
     resetCutoffDate,
+    cfoAnalytics,
+    cfoSafetyBufferAmount,
+    setCfoSafetyBufferAmount,
+    idleCashPolicy,
+    updateIdleCashPolicy,
   } = useFinance();
 
+  const [executiveLens, setExecutiveLens] = useState<ExecutiveDashboardLens>('consolidated');
   const [isCustomizing, setIsCustomizing] = useState(false);
   const [showWidgetDrawer, setShowWidgetDrawer] = useState(false);
   const [showMobileActionsMenu, setShowMobileActionsMenu] = useState(false);
@@ -790,7 +860,22 @@ export default function DashboardView() {
     updateDashboardWidgets(next, 'custom');
   };
 
-  const visibleWidgets = dashboardLayout.widgets.filter((w) => w.visible);
+  const visibleWidgets = useMemo(() => {
+    if (executiveLens === 'consolidated' || isCustomizing) {
+      return dashboardLayout.widgets.filter((w) => w.visible);
+    }
+    const order = executiveLens === 'cfo' ? CFO_LENS_ORDER : CEO_LENS_ORDER;
+    const byId = new Map(dashboardLayout.widgets.map((w) => [w.id, w]));
+    return order.map((id) => {
+      const existing = byId.get(id);
+      if (existing) return { ...existing, visible: true };
+      return {
+        id,
+        visible: true,
+        span: WIDGET_CATALOG[id].allowHalfWidth ? 6 : 12,
+      } as DashboardWidgetConfig;
+    });
+  }, [dashboardLayout.widgets, executiveLens, isCustomizing]);
 
   if (isLoadingLedgers) {
     return <DashboardSkeleton />;
@@ -829,12 +914,30 @@ export default function DashboardView() {
                   <ArrowUpRight className="w-3.5 h-3.5 text-[#9CA3AF] group-hover:text-[#1577AA] shrink-0" />
                 </div>
                 <p className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-[#232B78]">
-                  {formatVND(kpiSummary.bookBalance, true)}
+                  {formatLiquidityMetricValue(
+                    cfoAnalytics.liquidity.standardized.bookCashBalance,
+                    { compact: true },
+                  )}
                 </p>
                 <p className="mt-1 text-xs text-[#475569] leading-snug">
-                  Chưa trừ tiền hạn chế sử dụng · Cuối tuần 13:{' '}
-                  <span className="font-mono tabular-nums text-[#232B78]">
-                    {formatVND(kpiSummary.closingWeek13, true)}
+                  {cfoAnalytics.liquidity.standardized.primaryHeadlineLabel}:{' '}
+                  <span className="font-mono tabular-nums font-medium text-[#232B78]">
+                    {formatLiquidityMetricValue(
+                      cfoAnalytics.liquidity.standardized.primaryHeadlineValue,
+                      { compact: true },
+                    )}
+                  </span>{' '}
+                  ·{' '}
+                  <span
+                    className={
+                      cfoAnalytics.liquidity.standardized.verificationTier === 'verified'
+                        ? 'text-[#15803D] font-medium'
+                        : cfoAnalytics.liquidity.standardized.verificationTier === 'partial'
+                          ? 'text-[#1577AA] font-medium'
+                          : 'text-[#B45309] font-medium'
+                    }
+                  >
+                    {cfoAnalytics.liquidity.standardized.verificationStatusLabel}
                   </span>
                 </p>
               </button>
@@ -1585,6 +1688,54 @@ export default function DashboardView() {
           </div>
         );
 
+      case 'liquidity_shared_fund':
+        return (
+          <LiquiditySharedFundWidget
+            analytics={cfoAnalytics}
+            cfoSafetyBufferAmount={cfoSafetyBufferAmount}
+            onChangeCfoSafetyBuffer={setCfoSafetyBufferAmount}
+            onOpenReconciliation={() =>
+              openArchiveView({
+                subTab: 'reconciliation',
+                returnContext: {
+                  fromTab: 'dashboard',
+                  fromLabel: 'Tổng quan tài chính',
+                  note: 'Mở đối chiếu sao kê ngân hàng để xác minh thanh khoản.',
+                },
+              })
+            }
+          />
+        );
+
+      case 'budget_ap_obligations':
+        return <BudgetApObligationsWidget analytics={cfoAnalytics} />;
+
+      case 'ar_aging_top5':
+        return <ArAgingTop5Widget analytics={cfoAnalytics} />;
+
+      case 'three_way_recon_fva':
+        return <ThreeWayReconFvaWidget analytics={cfoAnalytics} />;
+
+      case 'three_scenario_idle_cash':
+        return (
+          <ThreeScenarioIdleCashWidget
+            analytics={cfoAnalytics}
+            idleCashPolicy={idleCashPolicy}
+            onUpdateIdleCashPolicy={updateIdleCashPolicy}
+            onOpenForecast={() => setActiveTab('forecast')}
+            onOpenReconciliation={() =>
+              openArchiveView({
+                subTab: 'reconciliation',
+                returnContext: {
+                  fromTab: 'dashboard',
+                  fromLabel: 'Tổng quan tài chính',
+                  note: 'Hoàn thành đối chiếu 100% sao kê ngân hàng để mở khóa hạn mức xem xét đầu tư.',
+                },
+              })
+            }
+          />
+        );
+
       default:
         return null;
     }
@@ -1625,8 +1776,43 @@ export default function DashboardView() {
             </div>
           </div>
 
-          {/* P2.1: Gom toàn bộ tùy chỉnh bố cục, kéo thả và khối thông tin vào 1 điểm vào duy nhất */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* P2.1: Bộ chọn góc nhìn điều hành (Hợp nhất · CFO · CEO) & điểm tùy chỉnh bố cục */}
+          <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+            <div
+              role="group"
+              aria-label="Chọn góc nhìn điều hành"
+              className="inline-flex items-center rounded-[7px] bg-white/10 border border-white/20 p-0.5 text-xs"
+            >
+              {(
+                [
+                  { id: 'consolidated', label: 'Hợp nhất' },
+                  { id: 'cfo', label: 'Góc nhìn CFO' },
+                  { id: 'ceo', label: 'Góc nhìn CEO' },
+                ] as Array<{ id: ExecutiveDashboardLens; label: string }>
+              ).map((item) => {
+                const active = executiveLens === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      setExecutiveLens(item.id);
+                      if (item.id !== 'consolidated' && isCustomizing) {
+                        setIsCustomizing(false);
+                      }
+                    }}
+                    className={`min-h-[34px] px-2.5 sm:px-3 rounded-[5px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      active
+                        ? 'bg-white text-[#232B78] font-semibold'
+                        : 'text-[#DCE4FA] hover:text-white'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
             {isCustomizing && (
               <button
                 type="button"
@@ -1652,28 +1838,44 @@ export default function DashboardView() {
       {/* Thanh phạm vi báo cáo nhất quán trên cả Desktop & Mobile */}
       <ReportScopeBar
         extraScopeLabel={
-          crossContractType || crossExpensePlan
-            ? `Lọc chéo: ${[
+          crossContractType || crossExpensePlan || executiveLens !== 'consolidated'
+            ? [
+                executiveLens === 'cfo'
+                  ? 'Góc nhìn: CFO (6 câu hỏi thanh khoản & kiểm soát)'
+                  : executiveLens === 'ceo'
+                    ? 'Góc nhìn: CEO (5 câu hỏi tăng trưởng & vốn nhàn rỗi)'
+                    : null,
                 crossContractType === 'recurring'
-                  ? 'Tư vấn thường xuyên'
+                  ? 'Lọc chéo: Tư vấn thường xuyên'
                   : crossContractType === 'project'
-                    ? 'Hợp đồng dự án'
+                    ? 'Lọc chéo: Hợp đồng dự án'
                     : null,
                 crossExpensePlan === 'planned'
-                  ? 'Chi phí trong kế hoạch'
+                  ? 'Lọc chéo: Chi phí trong kế hoạch'
                   : crossExpensePlan === 'unplanned'
-                    ? 'Chi phí ngoài kế hoạch'
+                    ? 'Lọc chéo: Chi phí ngoài kế hoạch'
                     : null,
               ]
                 .filter(Boolean)
-                .join(' · ')}`
+                .join(' · ')
             : undefined
         }
-        hasLocalFilters={Boolean(crossContractType || crossExpensePlan)}
+        hasLocalFilters={Boolean(
+          crossContractType || crossExpensePlan || executiveLens !== 'consolidated',
+        )}
         onResetLocalFilters={() => {
           setCrossContractType(null);
           setCrossExpensePlan(null);
+          setExecutiveLens('consolidated');
         }}
+      />
+
+      {/* Khối tóm tắt điều hành theo góc nhìn Hợp nhất / CFO / CEO từ 3 nguồn nâng cấp */}
+      <ExecutiveLensBrief
+        lens={executiveLens}
+        analytics={cfoAnalytics}
+        onOpenForecast={() => setActiveTab('forecast')}
+        onOpenAdminSources={() => setActiveTab('admin')}
       />
 
       {/* P2.5: Hướng dẫn nhanh lần đầu (đóng được, không chặn thao tác) */}
@@ -1884,6 +2086,7 @@ export default function DashboardView() {
         entityLabel={entityLabel}
         cutoffDateISO={cutoffDateISO}
         cashBridge={cashBridge}
+        liquidityMetrics={cfoAnalytics.liquidity.standardized}
         lowestPoint={lowestPoint}
         lowestBucket={lowestBucket}
         selectedBucket={selectedChartBucket}

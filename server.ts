@@ -19,11 +19,20 @@ import type {
   UnpublishedSnapshotNotice,
   WorkspaceConfig,
 } from './src/domain/types.ts';
+import type { CfoSourceFileKey } from './src/domain/cfoExtensions.ts';
+import { fetchCfoExtensionsFromGoogleSheets } from './src/lib/cfoSheetsParser.ts';
 import {
   getServerSyncCapabilities,
+  mintServerServiceAccountAccessToken,
   runServerSyncPreparation,
   verifySchedulerSecret,
 } from './src/server/syncOrchestrator.ts';
+import type { QuickEntryDraft, QuickEntryMode } from './src/domain/quickEntryParser.ts';
+import { parseQuickEntryWithGeminiHybrid } from './src/server/quickEntryAi.ts';
+import {
+  generateExecutiveReportNarrative,
+  type ExecutiveNarrativeInput,
+} from './src/server/executiveReportAi.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -297,6 +306,209 @@ export function createApiApp() {
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Lỗi máy chủ khi tổng hợp báo cáo tài chính.';
+      res.status(500).json({
+        ok: false,
+        requestId: res.locals.requestId,
+        error: message,
+      });
+    }
+  });
+
+  /**
+   * Đọc mở rộng 11 sheet chức năng mới từ 1 hoặc 3 file Google Sheets đã cấu hình
+   * (File Quỹ chi chung, File Kế toán, File Hợp đồng).
+   */
+  app.post('/api/sync/cfo-extensions', async (req: Request, res: Response) => {
+    try {
+      const authHeader = req.header('authorization') || '';
+      const userBearerToken = authHeader.toLowerCase().startsWith('bearer ')
+        ? authHeader.slice(7).trim()
+        : '';
+
+      const body = req.body as {
+        sourceUrls?: Array<{ url?: string; sourceHint?: CfoSourceFileKey }>;
+        workspace?: WorkspaceConfig;
+      };
+
+      if (!body || !body.workspace || !Array.isArray(body.workspace.entities)) {
+        res.status(400).json({
+          ok: false,
+          requestId: res.locals.requestId,
+          error: 'Thiếu thông tin workspace hoặc danh mục pháp nhân.',
+        });
+        return;
+      }
+
+      let accessToken = userBearerToken;
+      if (!accessToken) {
+        const saToken = await mintServerServiceAccountAccessToken();
+        accessToken = saToken || '';
+      }
+      if (!accessToken) {
+        res.status(401).json({
+          ok: false,
+          requestId: res.locals.requestId,
+          error: 'Chưa có Google Access Token hợp lệ để đọc các tab mở rộng.',
+        });
+        return;
+      }
+
+      const sourceUrls = Array.isArray(body.sourceUrls) ? body.sourceUrls.slice(0, 6) : [];
+      const result = await fetchCfoExtensionsFromGoogleSheets({
+        sourceUrls,
+        accessToken,
+        entities: body.workspace.entities,
+      });
+
+      res.json({
+        ok: true,
+        requestId: res.locals.requestId,
+        bundle: result.bundle,
+        warnings: result.warnings,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Lỗi máy chủ khi đọc các tab mở rộng CFO.';
+      res.status(500).json({
+        ok: false,
+        requestId: res.locals.requestId,
+        error: message,
+      });
+    }
+  });
+
+  /**
+   * Phân tích tin nhắn chat nhập liệu nhanh (Chi phí thường xuyên & Đầu tư tiền nhàn rỗi)
+   * kết hợp bộ đọc cú pháp viết tắt và AI Gemini phía máy chủ.
+   */
+  app.post('/api/quick-entry/parse', async (req: Request, res: Response) => {
+    try {
+      const body = req.body as {
+        message?: string;
+        currentDraft?: QuickEntryDraft | null;
+        preferredMode?: QuickEntryMode;
+        entities?: WorkspaceConfig['entities'];
+        referenceDateISO?: string;
+        recentVendors?: string[];
+        recentCategories?: string[];
+      };
+
+      if (
+        !body ||
+        typeof body.message !== 'string' ||
+        !body.message.trim() ||
+        body.message.trim().length > 1000 ||
+        !Array.isArray(body.entities) ||
+        typeof body.referenceDateISO !== 'string' ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(body.referenceDateISO)
+      ) {
+        res.status(400).json({
+          ok: false,
+          requestId: res.locals.requestId,
+          error: 'Tin nhắn hoặc ngữ cảnh phân tích nhập liệu nhanh không hợp lệ.',
+        });
+        return;
+      }
+
+      const preferredMode: QuickEntryMode =
+        body.preferredMode === 'investment' ? 'investment' : 'expense';
+
+      const result = await parseQuickEntryWithGeminiHybrid({
+        message: body.message.trim(),
+        currentDraft: body.currentDraft ?? null,
+        preferredMode,
+        entities: body.entities,
+        referenceDateISO: body.referenceDateISO,
+        recentVendors: Array.isArray(body.recentVendors) ? body.recentVendors.slice(0, 20) : [],
+        recentCategories: Array.isArray(body.recentCategories)
+          ? body.recentCategories.slice(0, 20)
+          : [],
+      });
+
+      res.json({
+        ok: true,
+        requestId: res.locals.requestId,
+        result,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Lỗi máy chủ khi phân tích tin nhắn nhập liệu.';
+      res.status(500).json({
+        ok: false,
+        requestId: res.locals.requestId,
+        error: message,
+      });
+    }
+  });
+
+  /**
+   * Tổng hợp lời bình điều hành cho Ban lãnh đạo dựa strictly trên số liệu đã tính toán của Báo cáo quản trị.
+   */
+  app.post('/api/reports/executive-narrative', async (req: Request, res: Response) => {
+    try {
+      const body = req.body as Partial<ExecutiveNarrativeInput> | undefined;
+      if (
+        !body ||
+        typeof body.periodLabel !== 'string' ||
+        typeof body.scopeLabel !== 'string' ||
+        typeof body.deterministicSummary !== 'string'
+      ) {
+        res.status(400).json({
+          ok: false,
+          requestId: res.locals.requestId,
+          error: 'Thiếu dữ liệu báo cáo quản trị hợp lệ để tổng hợp nhận xét điều hành.',
+        });
+        return;
+      }
+
+      const narrative = await generateExecutiveReportNarrative({
+        periodLabel: body.periodLabel.slice(0, 60),
+        comparisonLabel: typeof body.comparisonLabel === 'string' ? body.comparisonLabel.slice(0, 60) : '',
+        scopeLabel: body.scopeLabel.slice(0, 120),
+        periodCloseLabel: typeof body.periodCloseLabel === 'string' ? body.periodCloseLabel.slice(0, 120) : '',
+        verificationLabel: typeof body.verificationLabel === 'string' ? body.verificationLabel.slice(0, 120) : '',
+        actualInflow: typeof body.actualInflow === 'number' ? body.actualInflow : null,
+        actualOutflow: typeof body.actualOutflow === 'number' ? body.actualOutflow : null,
+        netCashflow: typeof body.netCashflow === 'number' ? body.netCashflow : null,
+        inflowDeltaPct: typeof body.inflowDeltaPct === 'number' ? body.inflowDeltaPct : null,
+        outflowDeltaPct: typeof body.outflowDeltaPct === 'number' ? body.outflowDeltaPct : null,
+        bookCashBalance: typeof body.bookCashBalance === 'number' ? body.bookCashBalance : null,
+        verifiedAvailableCash:
+          typeof body.verifiedAvailableCash === 'number' ? body.verifiedAvailableCash : null,
+        potentialInvestableCash:
+          typeof body.potentialInvestableCash === 'number' ? body.potentialInvestableCash : null,
+        idleCashEligible: Boolean(body.idleCashEligible),
+        investmentCurrentValue:
+          typeof body.investmentCurrentValue === 'number' ? body.investmentCurrentValue : 0,
+        investmentWeightedYieldPct:
+          typeof body.investmentWeightedYieldPct === 'number' ? body.investmentWeightedYieldPct : null,
+        totalExpenseIncurred:
+          typeof body.totalExpenseIncurred === 'number' ? body.totalExpenseIncurred : 0,
+        totalExpenseActualPaid:
+          typeof body.totalExpenseActualPaid === 'number' ? body.totalExpenseActualPaid : 0,
+        unplannedExpenseAmount:
+          typeof body.unplannedExpenseAmount === 'number' ? body.unplannedExpenseAmount : 0,
+        unplannedExpenseCount:
+          typeof body.unplannedExpenseCount === 'number' ? body.unplannedExpenseCount : 0,
+        arTotalRemaining: typeof body.arTotalRemaining === 'number' ? body.arTotalRemaining : 0,
+        arOverdueAmount: typeof body.arOverdueAmount === 'number' ? body.arOverdueAmount : 0,
+        apTotalRemaining: typeof body.apTotalRemaining === 'number' ? body.apTotalRemaining : 0,
+        topCategories: Array.isArray(body.topCategories) ? body.topCategories.slice(0, 8) : [],
+        riskAlerts: Array.isArray(body.riskAlerts) ? body.riskAlerts.slice(0, 8) : [],
+        deterministicSummary: body.deterministicSummary.slice(0, 1500),
+        deterministicRecommendations: Array.isArray(body.deterministicRecommendations)
+          ? body.deterministicRecommendations.slice(0, 8)
+          : [],
+      });
+
+      res.json({
+        ok: true,
+        requestId: res.locals.requestId,
+        narrative,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Lỗi máy chủ khi tổng hợp nhận xét điều hành.';
       res.status(500).json({
         ok: false,
         requestId: res.locals.requestId,

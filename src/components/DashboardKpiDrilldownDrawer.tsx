@@ -22,6 +22,10 @@ import {
   formatDateVN,
   formatVND,
 } from '../domain/engine.ts';
+import {
+  formatLiquidityMetricValue,
+  type UnifiedLiquidityMetrics,
+} from '../domain/liquidityMetrics.ts';
 import type {
   CashBalanceBridge,
   ComputedContractSummary,
@@ -71,6 +75,7 @@ interface DashboardKpiDrilldownDrawerProps {
   entityLabel: string;
   cutoffDateISO: string;
   cashBridge: CashBalanceBridge;
+  liquidityMetrics?: UnifiedLiquidityMetrics;
   lowestPoint: LowestBalancePoint | null;
   lowestBucket: WeeklyForecastBucket | null;
   /** Tuần cụ thể người dùng vừa bấm trên biểu đồ (nếu khác tuần chạm đáy) */
@@ -126,6 +131,7 @@ export function DashboardKpiDrilldownDrawer({
   entityLabel,
   cutoffDateISO,
   cashBridge,
+  liquidityMetrics,
   lowestPoint,
   lowestBucket,
   selectedBucket,
@@ -292,6 +298,90 @@ export function DashboardKpiDrilldownDrawer({
                   </p>
                 </div>
               </div>
+
+              {liquidityMetrics && (
+                <div className="rounded-lg bg-white border border-[#DCE2F2] p-4 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E6EBF7]">
+                    <span className="font-semibold text-[#232B78]">
+                      Đối chiếu chuẩn thanh khoản (Phần A1)
+                    </span>
+                    <span
+                      className={`font-semibold ${
+                        liquidityMetrics.verificationTier === 'verified'
+                          ? 'text-[#15803D]'
+                          : liquidityMetrics.verificationTier === 'partial'
+                            ? 'text-[#1577AA]'
+                            : 'text-[#B45309]'
+                      }`}
+                    >
+                      {liquidityMetrics.verificationStatusLabel}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#475569]">Số dư đã đối chiếu NH</span>
+                      <span className="font-mono tabular-nums font-semibold text-[#232B78]">
+                        {formatLiquidityMetricValue(liquidityMetrics.reconciledCashBalance, {
+                          compact: true,
+                        })}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#475569]">Tiền bị hạn chế sử dụng</span>
+                      <span className="font-mono tabular-nums font-semibold text-[#B45309]">
+                        {formatLiquidityMetricValue(liquidityMetrics.restrictedCash, {
+                          compact: true,
+                        })}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#475569]">Tiền khả dụng ước tính</span>
+                      <span className="font-mono tabular-nums font-semibold text-[#232B78]">
+                        {formatLiquidityMetricValue(liquidityMetrics.estimatedAvailableCash, {
+                          compact: true,
+                        })}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#475569]">Tiền khả dụng đã xác minh</span>
+                      <span className="font-mono tabular-nums font-semibold text-[#15803D]">
+                        {formatLiquidityMetricValue(liquidityMetrics.verifiedAvailableCash, {
+                          compact: true,
+                        })}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#475569]">Ứng hộ chưa hoàn trả (Nghĩa vụ)</span>
+                      <span className="font-mono tabular-nums font-semibold text-[#B91C1C]">
+                        {formatLiquidityMetricValue(liquidityMetrics.unreimbursedAdvances, {
+                          compact: true,
+                        })}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#475569]">Đủ điều kiện xem xét đầu tư (A2)</span>
+                      <span
+                        className={`font-mono tabular-nums font-semibold ${
+                          liquidityMetrics.canConcludeInvestableCash
+                            ? 'text-[#15803D]'
+                            : 'text-[#B45309]'
+                        }`}
+                      >
+                        {formatLiquidityMetricValue(liquidityMetrics.potentialInvestableCash, {
+                          compact: true,
+                          nullLabel: 'Chưa đủ điều kiện',
+                        })}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-[#64748B] pt-1 border-t border-[#F1F5F9]">
+                    {liquidityMetrics.sharedFundAudit.note}
+                  </p>
+                  <p className="text-[11px] text-[#475569]">
+                    {liquidityMetrics.idleCashDisclaimer}
+                  </p>
+                </div>
+              )}
 
               {cashBridge.excludedUnverifiedInternalInflow > 0 && (
                 <div className="rounded-lg bg-[#FEF2F2] border border-[#DC2626]/25 px-3.5 py-2.5 text-xs text-[#991B1B] flex items-start gap-2">

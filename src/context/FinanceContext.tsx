@@ -35,6 +35,7 @@ import {
 import {
   analyzeReceiptAllocations,
   buildBankStatementCheckpointId,
+  buildBusinessKeyDocId,
   buildEmailDocId,
   buildOverdueAssessmentKey,
   detectSuspectedDuplicates,
@@ -43,6 +44,7 @@ import {
   isDateWithinActiveUnlockWindow,
   isSheetManagedRecord,
   isValidCalendarDate,
+  normalizeCodeValue,
   normalizeEmail,
 } from '../domain/engine.ts';
 import {
@@ -56,6 +58,20 @@ import {
   SyncHttpError,
   type FourSyncIndicators,
 } from '../domain/syncReliability.ts';
+import {
+  computeCfoMasterAnalytics,
+  createEmptyCfoExtensionBundle,
+  DEMO_CFO_EXTENSIONS,
+  type CfoMasterAnalyticsResult,
+  type CfoSheetExtensionBundle,
+} from '../domain/cfoExtensions.ts';
+import {
+  DEFAULT_IDLE_CASH_POLICY,
+  type DynamicBufferWeeksOption,
+  type IdleCashPolicyConfig,
+  type InvestmentAssetLiquidityTier,
+  type InvestmentHorizonWeeks,
+} from '../domain/idleCashEngine.ts';
 import type { SheetSyncPlan } from '../domain/syncPlan.ts';
 import type {
   AllowedEmailRecord,
@@ -124,7 +140,9 @@ import {
   recordLiveSyncFailureOrPartial,
   saveLiveAllowedEmail,
   saveLiveBankStatementCheckpoint,
+  saveLiveCfoExtensions,
   saveLiveDashboardLayout,
+  saveLiveExpenseWithBusinessKey,
   saveLiveFeedback,
   saveLiveInvestment,
   saveLiveInvestmentCashflow,
@@ -136,6 +154,29 @@ import {
   subscribeLiveWorkspaceStreams,
   updateLiveTransactionConfirmation,
 } from '../lib/firestoreStore.ts';
+import {
+  buildDocIdFromKnaRowId,
+  generateImmutableKnaRowId,
+} from '../lib/googleSheetsSync.ts';
+import {
+  appendExpenseRowToGoogleSheet,
+  appendInvestmentRowToGoogleSheet,
+  type SheetAppendResult,
+} from '../lib/googleSheetsQuickAppend.ts';
+import {
+  buildExpenseSheetRowForHeaders,
+  buildInvestmentSheetRowForHeaders,
+  sanitizeCodeToken,
+  type QuickEntryMode,
+  type QuickExpenseDraft,
+  type QuickInvestmentDraft,
+} from '../domain/quickEntryParser.ts';
+import {
+  getDefaultActiveEntryMonthKey,
+  getMonthDateRange,
+  isDateBlockedByPeriodClose,
+  shiftMonthKey,
+} from '../domain/managementReportEngine.ts';
 import type { SerializedLiveSheetPayload } from '../server/syncOrchestrator.ts';
 
 export type AppMode = 'demo' | 'live';
@@ -145,6 +186,7 @@ export type MainTabId =
   | 'archive'
   | 'investments'
   | 'forecast'
+  | 'reports'
   | 'feedback'
   | 'admin';
 
@@ -167,6 +209,12 @@ export interface ToastNotice {
   id: string;
   tone: 'success' | 'error' | 'info';
   message: string;
+}
+
+export interface QuickEntrySaveResult<T> {
+  record: T;
+  sheetResult: SheetAppendResult;
+  createdCashflowEvent?: InvestmentCashflowEvent;
 }
 
 interface DemoPersistedSnapshot {
@@ -193,6 +241,64 @@ interface DemoPersistedSnapshot {
 const DEMO_STORAGE_KEY = 'kna_finance_hub_v3_demo_snapshot';
 const MODE_STORAGE_KEY = 'kna_finance_hub_mode_v1';
 const FILTERS_STORAGE_KEY = 'kna_finance_hub_filters_v1';
+const CFO_SAFETY_BUFFER_STORAGE_KEY = 'kna_finance_hub_cfo_safety_buffers_v1';
+const IDLE_CASH_POLICY_STORAGE_KEY = 'kna_finance_hub_idle_cash_policy_v1';
+
+interface StoredIdleCashPolicySlice {
+  horizonWeeks: InvestmentHorizonWeeks;
+  assetLiquidityTier: InvestmentAssetLiquidityTier;
+  dynamicBufferWeeks: DynamicBufferWeeksOption;
+}
+
+function loadCfoSafetyBuffers(): Record<string, number> {
+  try {
+    const raw = window.localStorage.getItem(CFO_SAFETY_BUFFER_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const clean: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+        clean[k] = Math.round(v);
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function loadIdleCashPolicyMap(): Record<string, StoredIdleCashPolicySlice> {
+  try {
+    const raw = window.localStorage.getItem(IDLE_CASH_POLICY_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, Partial<StoredIdleCashPolicySlice>>;
+    const clean: Record<string, StoredIdleCashPolicySlice> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (!v || typeof v !== 'object') continue;
+      const horizonWeeks: InvestmentHorizonWeeks =
+        v.horizonWeeks === 4 || v.horizonWeeks === 8 || v.horizonWeeks === 13
+          ? v.horizonWeeks
+          : DEFAULT_IDLE_CASH_POLICY.horizonWeeks;
+      const assetLiquidityTier: InvestmentAssetLiquidityTier =
+        v.assetLiquidityTier === 'liquid_t0' ||
+        v.assetLiquidityTier === 'short_term_1m' ||
+        v.assetLiquidityTier === 'locked_term_3m'
+          ? v.assetLiquidityTier
+          : DEFAULT_IDLE_CASH_POLICY.assetLiquidityTier;
+      const dynamicBufferWeeks: DynamicBufferWeeksOption =
+        v.dynamicBufferWeeks === 2 ||
+        v.dynamicBufferWeeks === 4 ||
+        v.dynamicBufferWeeks === 6 ||
+        v.dynamicBufferWeeks === 8
+          ? v.dynamicBufferWeeks
+          : DEFAULT_IDLE_CASH_POLICY.dynamicBufferWeeks;
+      clean[k] = { horizonWeeks, assetLiquidityTier, dynamicBufferWeeks };
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
 
 function loadInitialMode(): AppMode {
   try {
@@ -503,6 +609,14 @@ interface FinanceContextValue {
   resetDemoData: () => void;
   signInGoogle: () => Promise<void>;
   signOutGoogle: () => Promise<void>;
+  cfoExtensions: CfoSheetExtensionBundle;
+  cfoAnalytics: CfoMasterAnalyticsResult;
+  cfoSafetyBufferAmount: number | null;
+  setCfoSafetyBufferAmount: (amount: number | null) => void;
+  idleCashPolicy: IdleCashPolicyConfig;
+  updateIdleCashPolicy: (patch: Partial<IdleCashPolicyConfig>) => void;
+  isSyncingCfoExtensions: boolean;
+  syncCfoExtensionsNow: (silent?: boolean) => Promise<void>;
   reloadFullLiveLedgers: (silent?: boolean) => Promise<void>;
   refreshServerSyncCapabilities: () => Promise<void>;
   syncLiveGoogleSheetNow: (silent?: boolean, trigger?: SyncTriggerSource) => Promise<void>;
@@ -595,6 +709,23 @@ interface FinanceContextValue {
     reason: string;
   }) => Promise<void>;
   closePeriodUnlockWindow: (reason?: string) => Promise<void>;
+  quickEntryOpen: boolean;
+  quickEntryDefaultMode: QuickEntryMode;
+  activeEntryMonthKey: string;
+  setActiveEntryMonthKey: (monthKey: string) => void;
+  closeMonthlyEntryPeriod: (monthKey: string, reason: string) => Promise<void>;
+  openQuickEntry: (defaultMode?: QuickEntryMode) => void;
+  closeQuickEntry: () => void;
+  quickCreateExpense: (
+    draft: QuickExpenseDraft,
+    options: { pushToSheet: boolean },
+  ) => Promise<QuickEntrySaveResult<ExpenseRecord>>;
+  quickCreateInvestment: (
+    draft: QuickInvestmentDraft,
+    options: { pushToSheet: boolean },
+  ) => Promise<QuickEntrySaveResult<InvestmentRecord>>;
+  pushSavedExpenseToSheet: (record: ExpenseRecord) => Promise<SheetAppendResult>;
+  pushSavedInvestmentToSheet: (record: InvestmentRecord) => Promise<SheetAppendResult>;
 }
 
 const FinanceContext = createContext<FinanceContextValue | null>(null);
@@ -612,6 +743,18 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   const [pendingOverdueAssessmentKey, setPendingOverdueAssessmentKey] = useState<string | null>(
     null,
   );
+  const [quickEntryOpen, setQuickEntryOpen] = useState(false);
+  const [quickEntryDefaultMode, setQuickEntryDefaultMode] = useState<QuickEntryMode>('expense');
+  const [activeEntryMonthOverride, setActiveEntryMonthOverride] = useState<string | null>(null);
+
+  const openQuickEntry = useCallback((defaultMode: QuickEntryMode = 'expense') => {
+    setQuickEntryDefaultMode(defaultMode);
+    setQuickEntryOpen(true);
+  }, []);
+
+  const closeQuickEntry = useCallback(() => {
+    setQuickEntryOpen(false);
+  }, []);
 
   const setActiveTab = useCallback((tab: MainTabId) => {
     setActiveTabState(tab);
@@ -635,6 +778,12 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   );
   const [liveTodayVN, setLiveTodayVN] = useState<string>(() => getVietnamTodayISO());
   const [freshnessNowMs, setFreshnessNowMs] = useState<number>(() => Date.now());
+  const [cfoSafetyBuffersMap, setCfoSafetyBuffersMap] = useState<Record<string, number>>(() =>
+    loadCfoSafetyBuffers(),
+  );
+  const [idleCashPolicyMap, setIdleCashPolicyMap] = useState<
+    Record<string, StoredIdleCashPolicySlice>
+  >(() => loadIdleCashPolicyMap());
 
   // Demo state
   const [demoState, setDemoState] = useState<DemoPersistedSnapshot>(initialDemo);
@@ -674,6 +823,10 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   const [nextScheduledPollAt, setNextScheduledPollAt] = useState<string | null>(null);
   const [liveDashboardLayout, setLiveDashboardLayout] = useState<UserDashboardLayout | null>(null);
   const [liveReportAggregate, setLiveReportAggregate] = useState<ReportAggregateSnapshot | null>(null);
+  const [liveCfoExtensions, setLiveCfoExtensions] = useState<CfoSheetExtensionBundle>(() =>
+    createEmptyCfoExtensionBundle('live_not_configured'),
+  );
+  const [isSyncingCfoExtensions, setIsSyncingCfoExtensions] = useState(false);
   const [liveCompleteness, setLiveCompleteness] = useState<
     Record<PaginatedLedgerCollection, CollectionCompletenessEntry>
   >(() => createInitialCompleteness(false));
@@ -1068,6 +1221,9 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       onSyncBatches: (items) => setLiveSyncBatches(items),
       onAllowedEmails: (items) => setLiveAllowedEmails(items),
       onDashboardLayout: (layout) => setLiveDashboardLayout(layout),
+      onCfoExtensions: (bundle) => {
+        setLiveCfoExtensions(bundle ?? createEmptyCfoExtensionBundle('live_not_configured'));
+      },
       onPermissionDenied: (path, msg) => {
         if (path === 'allowed_emails') {
           setLiveAllowedEmails([]);
@@ -1465,12 +1621,224 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       mode === 'live'
         ? liveDashboardLayout
         : demoState.dashboardLayouts[currentUser.uid];
-    // Người dùng đang dùng bố cục mặc định 'executive' tự động nhận thứ tự ưu tiên 5 tầng mới
+    const baseWidgets = DASHBOARD_PRESETS.executive.widgets;
+    // Người dùng đang dùng bố cục mặc định 'executive' tự động nhận thứ tự ưu tiên mới
     if (!stored || stored.activePreset === 'executive') {
       return buildDefaultLayout(currentUser.uid, 'executive');
     }
-    return stored;
+    const existingIds = new Set(stored.widgets.map((w) => w.id));
+    const missingWidgets = baseWidgets
+      .filter((w) => !existingIds.has(w.id))
+      .map((w) => ({ ...w }));
+    if (missingWidgets.length === 0) return stored;
+    return {
+      ...stored,
+      widgets: [...stored.widgets, ...missingWidgets],
+    };
   }, [mode, liveDashboardLayout, demoState.dashboardLayouts, currentUser.uid]);
+
+  const cfoExtensions = useMemo<CfoSheetExtensionBundle>(() => {
+    return mode === 'live' ? liveCfoExtensions : DEMO_CFO_EXTENSIONS;
+  }, [mode, liveCfoExtensions]);
+
+  const cfoSafetyBufferScopeKey = `${mode}::${workspace.id}::${entityFilter}`;
+  const cfoSafetyBufferAmount: number | null = Object.prototype.hasOwnProperty.call(
+    cfoSafetyBuffersMap,
+    cfoSafetyBufferScopeKey,
+  )
+    ? cfoSafetyBuffersMap[cfoSafetyBufferScopeKey]
+    : null;
+
+  const setCfoSafetyBufferAmount = useCallback(
+    (amount: number | null) => {
+      setCfoSafetyBuffersMap((prev) => {
+        const next = { ...prev };
+        if (amount === null || !Number.isFinite(amount) || amount < 0) {
+          delete next[cfoSafetyBufferScopeKey];
+        } else {
+          next[cfoSafetyBufferScopeKey] = Math.round(amount);
+        }
+        try {
+          window.localStorage.setItem(CFO_SAFETY_BUFFER_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore storage quota errors
+        }
+        return next;
+      });
+    },
+    [cfoSafetyBufferScopeKey],
+  );
+
+  const storedPolicySlice = idleCashPolicyMap[cfoSafetyBufferScopeKey];
+  const idleCashPolicy = useMemo<IdleCashPolicyConfig>(
+    () => ({
+      horizonWeeks: storedPolicySlice?.horizonWeeks ?? DEFAULT_IDLE_CASH_POLICY.horizonWeeks,
+      assetLiquidityTier:
+        storedPolicySlice?.assetLiquidityTier ?? DEFAULT_IDLE_CASH_POLICY.assetLiquidityTier,
+      dynamicBufferWeeks:
+        storedPolicySlice?.dynamicBufferWeeks ?? DEFAULT_IDLE_CASH_POLICY.dynamicBufferWeeks,
+      cfoSafetyBufferAmount,
+    }),
+    [storedPolicySlice, cfoSafetyBufferAmount],
+  );
+
+  const updateIdleCashPolicy = useCallback(
+    (patch: Partial<IdleCashPolicyConfig>) => {
+      if (patch.cfoSafetyBufferAmount !== undefined) {
+        setCfoSafetyBufferAmount(patch.cfoSafetyBufferAmount);
+      }
+      if (
+        patch.horizonWeeks !== undefined ||
+        patch.assetLiquidityTier !== undefined ||
+        patch.dynamicBufferWeeks !== undefined
+      ) {
+        setIdleCashPolicyMap((prev) => {
+          const current = prev[cfoSafetyBufferScopeKey] ?? {
+            horizonWeeks: DEFAULT_IDLE_CASH_POLICY.horizonWeeks,
+            assetLiquidityTier: DEFAULT_IDLE_CASH_POLICY.assetLiquidityTier,
+            dynamicBufferWeeks: DEFAULT_IDLE_CASH_POLICY.dynamicBufferWeeks,
+          };
+          const next = {
+            ...prev,
+            [cfoSafetyBufferScopeKey]: {
+              horizonWeeks: patch.horizonWeeks ?? current.horizonWeeks,
+              assetLiquidityTier: patch.assetLiquidityTier ?? current.assetLiquidityTier,
+              dynamicBufferWeeks: patch.dynamicBufferWeeks ?? current.dynamicBufferWeeks,
+            },
+          };
+          try {
+            window.localStorage.setItem(IDLE_CASH_POLICY_STORAGE_KEY, JSON.stringify(next));
+          } catch {
+            // ignore storage quota errors
+          }
+          return next;
+        });
+      }
+    },
+    [cfoSafetyBufferScopeKey, setCfoSafetyBufferAmount],
+  );
+
+  const cfoAnalytics = useMemo<CfoMasterAnalyticsResult>(() => {
+    return computeCfoMasterAnalytics({
+      workspace,
+      contracts,
+      expenses,
+      bankAccounts,
+      bankStatementCheckpoints,
+      transactions,
+      receiptAllocations,
+      allocationAnalysis,
+      investments,
+      investmentCashflows,
+      overdueAssessments,
+      cfoExtensions,
+      entityFilter,
+      referenceDateISO,
+      cutoffDateISO,
+      selectedYear,
+      cfoSafetyBufferAmount,
+      idleCashPolicy,
+      sharedFundIncludedInBookCash: true,
+    });
+  }, [
+    workspace,
+    contracts,
+    expenses,
+    bankAccounts,
+    bankStatementCheckpoints,
+    transactions,
+    receiptAllocations,
+    allocationAnalysis,
+    investments,
+    investmentCashflows,
+    overdueAssessments,
+    cfoExtensions,
+    entityFilter,
+    referenceDateISO,
+    cutoffDateISO,
+    selectedYear,
+    cfoSafetyBufferAmount,
+    idleCashPolicy,
+  ]);
+
+  const syncCfoExtensionsNow = useCallback(
+    async (silent = false) => {
+      if (mode === 'demo') {
+        if (!silent) {
+          notify(
+            'info',
+            'Đang ở chế độ dữ liệu mẫu: toàn bộ 11 sheet chức năng của 3 file (Quỹ chi chung · Kế toán · Hợp đồng) đã sẵn sàng.',
+          );
+        }
+        return;
+      }
+      if (!liveUser) return;
+      const sourceUrls = [
+        { url: workspace.driveLinks?.shared_fund?.url, sourceHint: 'shared_fund' as const },
+        { url: workspace.driveLinks?.accounting?.url, sourceHint: 'accounting' as const },
+        { url: workspace.driveLinks?.department?.url, sourceHint: 'contracts' as const },
+        { url: workspace.liveSheetUrl, sourceHint: undefined },
+      ].filter((s) => Boolean(s.url?.trim()));
+
+      if (sourceUrls.length === 0) return;
+      const token = getSheetsAccessToken();
+      const hasServerSa = Boolean(serverSyncCapabilities?.serverServiceAccountConfigured);
+      if (!token && !hasServerSa) {
+        if (!silent) {
+          notify('error', 'Cần kết nối quyền Google Sheets để đọc 11 tab mở rộng.');
+        }
+        return;
+      }
+
+      setIsSyncingCfoExtensions(true);
+      try {
+        const res = await fetch('/api/sync/cfo-extensions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            sourceUrls,
+            workspace,
+          }),
+        });
+        const json = (await res.json()) as {
+          ok?: boolean;
+          bundle?: CfoSheetExtensionBundle;
+          warnings?: string[];
+          error?: string;
+        };
+        if (!res.ok || !json.ok || !json.bundle) {
+          if (!silent) {
+            notify('error', json.error || 'Không thể đồng bộ các tab mở rộng CFO.');
+          }
+          return;
+        }
+        await saveLiveCfoExtensions(json.bundle);
+        setLiveCfoExtensions(json.bundle);
+        if (!silent) {
+          const found = json.bundle.syncMeta.detectedTabs.filter((t) => t.detected).length;
+          notify(
+            found > 0 ? 'success' : 'info',
+            found > 0
+              ? `Đã đồng bộ thành công ${found}/11 sheet mở rộng CFO từ 3 file nguồn.`
+              : 'Chưa phát hiện các tab mở rộng mới trong các link Google Sheet hiện cấu hình.',
+          );
+        }
+      } catch (err) {
+        if (!silent) {
+          notify(
+            'error',
+            err instanceof Error ? err.message : 'Lỗi kết nối khi đồng bộ tab mở rộng CFO.',
+          );
+        }
+      } finally {
+        setIsSyncingCfoExtensions(false);
+      }
+    },
+    [mode, liveUser, workspace, serverSyncCapabilities, notify],
+  );
 
   // Đầu mối đồng bộ tin cậy:
   // 1) Chiếm khóa phân tán `sync_state/live_sheet` + kiểm tra lạc quan `expectedPublishedVersion` + ghi `sync_batches` (`in_progress`)
@@ -2002,6 +2370,8 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
             summary,
           );
         }
+        // Chạy song song đồng bộ 11 tab mở rộng CFO từ 3 file nguồn (không chặn luồng 5 tab lõi)
+        void syncCfoExtensionsNow(true);
       } catch (err) {
         const classified = classifySyncError(err, currentStage);
         setLastSyncError(classified.message);
@@ -2070,6 +2440,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       liveTodayVN,
       serverSyncCapabilities,
       reloadFullLiveLedgers,
+      syncCfoExtensionsNow,
       notify,
     ],
   );
@@ -3493,6 +3864,414 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     [currentUser.role, mode, notify, recordAuditLog, workspace],
   );
 
+  const pushSavedExpenseToSheet = useCallback(
+    async (record: ExpenseRecord): Promise<SheetAppendResult> => {
+      const token = mode === 'live' ? getSheetsAccessToken() : null;
+      if (mode === 'demo') {
+        const fallback = buildExpenseSheetRowForHeaders([], record, workspace.entities);
+        return {
+          pushed: false,
+          status: 'skipped',
+          message:
+            'Đang ở chế độ Dữ liệu mẫu nên không ghi ra Google Sheets thật. Bạn có thể sao chép dòng TSV hoặc chuyển sang Dữ liệu thực.',
+          tabName: workspace.sheetTabNames?.expenses || 'Chi phí',
+          mappedColumns: [],
+          tsvLine: fallback.tsvLine,
+        };
+      }
+      const res = await appendExpenseRowToGoogleSheet({
+        workspace,
+        record,
+        entities: workspace.entities,
+        accessToken: token,
+      });
+      if (res.pushed) {
+        notify('success', res.message);
+      } else {
+        notify('info', res.message);
+      }
+      return res;
+    },
+    [mode, notify, workspace],
+  );
+
+  const pushSavedInvestmentToSheet = useCallback(
+    async (record: InvestmentRecord): Promise<SheetAppendResult> => {
+      const token = mode === 'live' ? getSheetsAccessToken() : null;
+      if (mode === 'demo') {
+        const fallback = buildInvestmentSheetRowForHeaders([], record, workspace.entities);
+        return {
+          pushed: false,
+          status: 'skipped',
+          message:
+            'Đang ở chế độ Dữ liệu mẫu nên không ghi ra Google Sheets thật. Bạn có thể sao chép dòng TSV hoặc chuyển sang Dữ liệu thực.',
+          tabName: workspace.sheetTabNames?.investments || 'Đầu tư tài chính',
+          mappedColumns: [],
+          tsvLine: fallback.tsvLine,
+        };
+      }
+      const res = await appendInvestmentRowToGoogleSheet({
+        workspace,
+        record,
+        entities: workspace.entities,
+        accessToken: token,
+      });
+      if (res.pushed) {
+        notify('success', res.message);
+      } else {
+        notify('info', res.message);
+      }
+      return res;
+    },
+    [mode, notify, workspace],
+  );
+
+  const quickCreateExpense = useCallback(
+    async (
+      draft: QuickExpenseDraft,
+      options: { pushToSheet: boolean },
+    ): Promise<QuickEntrySaveResult<ExpenseRecord>> => {
+      if (!draft.entityId) {
+        throw new Error('Thiếu pháp nhân chịu chi.');
+      }
+      if (draft.amount === null || !Number.isFinite(draft.amount) || draft.amount <= 0) {
+        throw new Error('Số tiền khoản chi phải lớn hơn 0.');
+      }
+      const cleanVendor = (draft.vendor || draft.description || '').trim().slice(0, 150);
+      if (!cleanVendor) {
+        throw new Error('Thiếu nhà cung cấp hoặc nội dung khoản chi.');
+      }
+
+      const now = new Date().toISOString();
+      const incurredDate = draft.incurredDate || referenceDateISO;
+      const periodCheck = isDateBlockedByPeriodClose(incurredDate, workspace, currentUser.uid);
+      if (periodCheck.blocked) {
+        throw new Error(periodCheck.reason || 'Kỳ nhập liệu đã chốt sổ.');
+      }
+      const dueDate = draft.dueDate || incurredDate;
+      const amount = Math.round(draft.amount);
+      const knaRowId = generateImmutableKnaRowId('CP');
+      const docId = buildDocIdFromKnaRowId('cp-sh', knaRowId);
+      const code = sanitizeCodeToken(draft.code, 'CP-TX', incurredDate);
+
+      const record: ExpenseRecord = {
+        id: docId,
+        knaRowId,
+        sourceTabName: workspace.sheetTabNames?.expenses || 'Chi phí',
+        syncStatus: 'active',
+        code,
+        entityId: draft.entityId,
+        sourceRole: draft.sourceRole || 'shared_fund',
+        department: (draft.department || 'Hành chính - Quỹ chi chung').trim().slice(0, 60),
+        vendor: cleanVendor,
+        category: (draft.category || 'Chi phí vận hành thường xuyên').trim().slice(0, 96),
+        description: (draft.description || cleanVendor).trim().slice(0, 230),
+        incurredDate,
+        planType: draft.planType || 'planned',
+        recurrenceType: draft.recurrenceType || 'recurring',
+        recurrenceCycle:
+          draft.recurrenceType === 'one_off' ? '' : (draft.recurrenceCycle || 'Hàng tháng').slice(0, 72),
+        costBehavior: draft.costBehavior || 'fixed',
+        ...(draft.unplannedReason?.trim()
+          ? { unplannedReason: draft.unplannedReason.trim().slice(0, 230) }
+          : {}),
+        dueDate,
+        plannedAmount: amount,
+        incurredAmount: amount,
+        confirmedUnpaid: !draft.paidNow,
+        actualPaidAmount: draft.paidNow ? amount : 0,
+        ...(draft.paidNow ? { latestPaymentDate: incurredDate } : {}),
+        status: draft.paidNow ? 'paid' : 'approved',
+        version: 1,
+        updatedAt: now,
+      };
+
+      if (mode === 'live') {
+        await saveLiveExpenseWithBusinessKey(record);
+        const nextExpenses = [record, ...liveExpenses];
+        setLiveExpenses(nextExpenses);
+        const nextAgg = await computeAggregateViaBackendOrFallback({
+          workspace: liveWorkspace,
+          contracts: liveContracts,
+          expenses: nextExpenses,
+          bankAccounts: liveBankAccounts,
+          transactions: liveTransactions,
+          receiptAllocations: liveReceiptAllocations,
+          investments: liveInvestments,
+          referenceDateISO: liveTodayVN,
+          syncVersion: liveWorkspace.sheetSyncVersion ?? 0,
+          sourceSpreadsheetTitle: liveReportAggregate?.sourceSpreadsheetTitle,
+          tabReports: liveReportAggregate?.tabReports,
+          validationIssues: liveReportAggregate?.validationIssues,
+          unpublishedSync: liveReportAggregate?.unpublishedSync,
+        });
+        await saveLiveReportAggregate(nextAgg);
+        setLiveReportAggregate(nextAgg);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          expenses: [record, ...prev.expenses],
+          businessKeys: [
+            ...prev.businessKeys,
+            {
+              id: buildBusinessKeyDocId('expense', record.entityId, record.code),
+              ledgerType: 'expense',
+              entityId: record.entityId,
+              normalizedCode: normalizeCodeValue(record.code),
+              recordId: record.id,
+              updatedAt: now,
+            },
+          ],
+        }));
+      }
+
+      let sheetResult: SheetAppendResult;
+      if (options.pushToSheet) {
+        sheetResult = await pushSavedExpenseToSheet(record);
+      } else {
+        const fallback = buildExpenseSheetRowForHeaders([], record, workspace.entities);
+        sheetResult = {
+          pushed: false,
+          status: 'skipped',
+          message: 'Đã lưu khoản chi vào hệ thống web. Bạn có thể bấm "Đẩy sang Google Sheets" bất cứ lúc nào.',
+          tabName: workspace.sheetTabNames?.expenses || 'Chi phí',
+          mappedColumns: [],
+          tsvLine: fallback.tsvLine,
+        };
+      }
+
+      notify(
+        'success',
+        `Đã lưu khoản chi ${record.code} (${amount.toLocaleString('vi-VN')} đ) vào sổ Chi phí.`,
+      );
+
+      return { record, sheetResult };
+    },
+    [
+      currentUser.uid,
+      liveBankAccounts,
+      liveContracts,
+      liveExpenses,
+      liveInvestments,
+      liveReceiptAllocations,
+      liveReportAggregate,
+      liveTodayVN,
+      liveTransactions,
+      liveWorkspace,
+      mode,
+      notify,
+      pushSavedExpenseToSheet,
+      referenceDateISO,
+      workspace,
+    ],
+  );
+
+  const quickCreateInvestment = useCallback(
+    async (
+      draft: QuickInvestmentDraft,
+      options: { pushToSheet: boolean },
+    ): Promise<QuickEntrySaveResult<InvestmentRecord>> => {
+      if (!draft.entityId) {
+        throw new Error('Thiếu pháp nhân đầu tư.');
+      }
+      if (!draft.assetClass) {
+        throw new Error('Thiếu loại tài sản đầu tư.');
+      }
+      if (
+        draft.principalAmount === null ||
+        !Number.isFinite(draft.principalAmount) ||
+        draft.principalAmount <= 0
+      ) {
+        throw new Error('Số tiền vốn gốc phải lớn hơn 0.');
+      }
+      const cleanInstitution = draft.institution.trim().slice(0, 150);
+      if (!cleanInstitution) {
+        throw new Error('Thiếu tên ngân hàng / tổ chức phát hành.');
+      }
+
+      const now = new Date().toISOString();
+      const startDate = draft.startDate || referenceDateISO;
+      const periodCheck = isDateBlockedByPeriodClose(startDate, workspace, currentUser.uid);
+      if (periodCheck.blocked) {
+        throw new Error(periodCheck.reason || 'Kỳ nhập liệu đã chốt sổ.');
+      }
+      const principal = Math.round(draft.principalAmount);
+      const yieldPct =
+        draft.expectedYieldPct !== null && Number.isFinite(draft.expectedYieldPct)
+          ? Math.round(draft.expectedYieldPct * 100) / 100
+          : 0;
+      const knaRowId = generateImmutableKnaRowId('DT');
+      const docId = buildDocIdFromKnaRowId('inv-sh', knaRowId);
+      const code = sanitizeCodeToken(draft.code, 'DT-NR', startDate);
+      const maturityDate = draft.maturityDate || '';
+      const resolvedAction: InvestmentMaturityAction = maturityDate
+        ? draft.maturityAction === 'none'
+          ? 'rollover'
+          : draft.maturityAction
+        : 'none';
+
+      const record: InvestmentRecord = {
+        id: docId,
+        knaRowId,
+        sourceTabName: workspace.sheetTabNames?.investments || 'Đầu tư tài chính',
+        syncStatus: 'active',
+        code,
+        entityId: draft.entityId,
+        assetClass: draft.assetClass,
+        name: (draft.name || `${cleanInstitution} · ${code}`).trim().slice(0, 190),
+        institution: cleanInstitution,
+        principalAmount: principal,
+        currentValue: principal,
+        expectedYieldPct: yieldPct,
+        realizedIncome: 0,
+        startDate,
+        maturityDate,
+        maturityAction: resolvedAction,
+        estimatedTaxFeePct: Math.max(0, Math.min(50, Number(draft.estimatedTaxFeePct) || 0)),
+        status: 'active',
+        ...(draft.note.trim() ? { note: draft.note.trim().slice(0, 380) } : {}),
+        appEnrichedAt: now,
+        appEnrichedByEmail: currentUser.email,
+        appEnrichmentNote: 'Nhập nhanh qua khung chat tiền nhàn rỗi',
+        updatedAt: now,
+      };
+
+      let createdCashflowEvent: InvestmentCashflowEvent | undefined;
+      if (maturityDate && draft.createMaturityCashflow && resolvedAction === 'withdraw') {
+        const cfId = `icf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        const daysApprox = draft.tenorDays
+          ? draft.tenorDays
+          : draft.tenorMonths
+            ? draft.tenorMonths * 30
+            : 90;
+        const estInterest = Math.round((principal * (yieldPct / 100) * daysApprox) / 365);
+        const grossAmount = principal + Math.max(0, estInterest);
+        const taxAndFeeAmount = Math.round((Math.max(0, estInterest) * (record.estimatedTaxFeePct || 0)) / 100);
+        createdCashflowEvent = {
+          id: cfId,
+          investmentId: record.id,
+          investmentCode: record.code,
+          entityId: record.entityId,
+          eventType: 'principal_maturity',
+          title: `Đáo hạn rút gốc & lãi · ${record.name}`.slice(0, 190),
+          scheduledDate: maturityDate,
+          grossAmount,
+          taxAndFeeAmount,
+          handling: 'withdraw_to_cash',
+          status: 'planned',
+          note: 'Tạo tự động từ Nhập liệu nhanh Đầu tư tiền nhàn rỗi',
+          createdByUid: currentUser.uid,
+          updatedAt: now,
+        };
+      }
+
+      if (mode === 'live') {
+        await saveLiveInvestment(record);
+        const nextInvestments = [record, ...liveInvestments];
+        setLiveInvestments(nextInvestments);
+        if (createdCashflowEvent) {
+          await saveLiveInvestmentCashflow(createdCashflowEvent);
+          setLiveInvestmentCashflows((prev) => [createdCashflowEvent!, ...prev]);
+        }
+        const nextAgg = await computeAggregateViaBackendOrFallback({
+          workspace: liveWorkspace,
+          contracts: liveContracts,
+          expenses: liveExpenses,
+          bankAccounts: liveBankAccounts,
+          transactions: liveTransactions,
+          receiptAllocations: liveReceiptAllocations,
+          investments: nextInvestments,
+          referenceDateISO: liveTodayVN,
+          syncVersion: liveWorkspace.sheetSyncVersion ?? 0,
+          sourceSpreadsheetTitle: liveReportAggregate?.sourceSpreadsheetTitle,
+          tabReports: liveReportAggregate?.tabReports,
+          validationIssues: liveReportAggregate?.validationIssues,
+          unpublishedSync: liveReportAggregate?.unpublishedSync,
+        });
+        await saveLiveReportAggregate(nextAgg);
+        setLiveReportAggregate(nextAgg);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          investments: [record, ...prev.investments],
+          investmentCashflows: createdCashflowEvent
+            ? [createdCashflowEvent, ...prev.investmentCashflows]
+            : prev.investmentCashflows,
+        }));
+      }
+
+      let sheetResult: SheetAppendResult;
+      if (options.pushToSheet) {
+        sheetResult = await pushSavedInvestmentToSheet(record);
+      } else {
+        const fallback = buildInvestmentSheetRowForHeaders([], record, workspace.entities);
+        sheetResult = {
+          pushed: false,
+          status: 'skipped',
+          message: 'Đã lưu khoản đầu tư vào hệ thống web. Bạn có thể bấm "Đẩy sang Google Sheets" bất cứ lúc nào.',
+          tabName: workspace.sheetTabNames?.investments || 'Đầu tư tài chính',
+          mappedColumns: [],
+          tsvLine: fallback.tsvLine,
+        };
+      }
+
+      notify(
+        'success',
+        `Đã lưu khoản đầu tư ${record.code} (${principal.toLocaleString('vi-VN')} đ) vào danh mục K Capital.`,
+      );
+
+      return { record, sheetResult, createdCashflowEvent };
+    },
+    [
+      currentUser.email,
+      currentUser.uid,
+      liveBankAccounts,
+      liveContracts,
+      liveExpenses,
+      liveInvestments,
+      liveReceiptAllocations,
+      liveReportAggregate,
+      liveTodayVN,
+      liveTransactions,
+      liveWorkspace,
+      mode,
+      notify,
+      pushSavedInvestmentToSheet,
+      referenceDateISO,
+      workspace,
+    ],
+  );
+
+  const activeEntryMonthKey = useMemo(
+    () =>
+      activeEntryMonthOverride && /^\d{4}-\d{2}$/.test(activeEntryMonthOverride)
+        ? activeEntryMonthOverride
+        : getDefaultActiveEntryMonthKey(workspace.closedThroughDate, referenceDateISO),
+    [activeEntryMonthOverride, referenceDateISO, workspace.closedThroughDate],
+  );
+
+  const setActiveEntryMonthKey = useCallback((monthKey: string) => {
+    if (/^\d{4}-\d{2}$/.test(monthKey)) {
+      setActiveEntryMonthOverride(monthKey);
+    }
+  }, []);
+
+  const closeMonthlyEntryPeriod = useCallback(
+    async (monthKey: string, reason: string) => {
+      const range = getMonthDateRange(monthKey);
+      const cleanReason =
+        reason.trim() || `Chốt kỳ nhập liệu ${range.label} và chuyển sang kỳ mới`;
+      await updateClosedThroughDateWithAudit(range.endDate, cleanReason);
+      const nextMonth = shiftMonthKey(range.monthKey, 1);
+      setActiveEntryMonthOverride(nextMonth);
+      notify(
+        'success',
+        `Đã chốt kỳ ${range.label} (khóa đến ${range.endDate}) và mở kỳ nhập ${getMonthDateRange(nextMonth).label}.`,
+      );
+    },
+    [notify, updateClosedThroughDateWithAudit],
+  );
+
   const value: FinanceContextValue = {
     mode,
     setMode,
@@ -3564,6 +4343,14 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     resetDemoData,
     signInGoogle,
     signOutGoogle,
+    cfoExtensions,
+    cfoAnalytics,
+    cfoSafetyBufferAmount,
+    setCfoSafetyBufferAmount,
+    idleCashPolicy,
+    updateIdleCashPolicy,
+    isSyncingCfoExtensions,
+    syncCfoExtensionsNow,
     reloadFullLiveLedgers,
     refreshServerSyncCapabilities,
     syncLiveGoogleSheetNow,
@@ -3591,6 +4378,17 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     updateClosedThroughDateWithAudit,
     openPeriodUnlockWindow,
     closePeriodUnlockWindow,
+    quickEntryOpen,
+    quickEntryDefaultMode,
+    activeEntryMonthKey,
+    setActiveEntryMonthKey,
+    closeMonthlyEntryPeriod,
+    openQuickEntry,
+    closeQuickEntry,
+    quickCreateExpense,
+    quickCreateInvestment,
+    pushSavedExpenseToSheet,
+    pushSavedInvestmentToSheet,
   };
 
   return <FinanceContext.Provider value={value}>{children}</FinanceContext.Provider>;

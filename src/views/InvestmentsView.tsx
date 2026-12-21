@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Edit3,
   ExternalLink,
+  MessageSquareText,
   Plus,
   RefreshCw,
   ShieldCheck,
@@ -103,6 +104,7 @@ export default function InvestmentsView() {
     upsertInvestmentCashflow,
     removeInvestmentCashflow,
     setActiveTab,
+    openQuickEntry,
   } = useFinance();
 
   const [classFilter, setClassFilter] = useState<'ALL' | InvestmentAssetClass>('ALL');
@@ -425,6 +427,14 @@ export default function InvestmentsView() {
               {investmentSourceLink.label}
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => openQuickEntry('investment')}
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-[7px] bg-[#1577AA] hover:bg-[#0F5E88] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <MessageSquareText className="w-3.5 h-3.5 shrink-0" />
+            Nhập nhanh đầu tư (Chat)
+          </button>
           <button
             type="button"
             disabled={isSyncingSheet}

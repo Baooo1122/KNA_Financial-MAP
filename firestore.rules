@@ -1029,5 +1029,49 @@ service cloud.firestore {
         && request.resource.data.syncVersion >= resource.data.syncVersion;
       allow delete: if isValidId(aggregateId) && isEffectiveAdmin();
     }
+
+    match /cfo_sheet_extensions/{docId} {
+      function isValidCfoSheetExtension(data) {
+        return data.keys().hasAll([
+            'id', 'fundHandovers', 'fundPlans', 'expenseAllocations',
+            'fundReconciliations', 'expenseBudgets', 'restrictedCashItems',
+            'receiptAdjustments', 'handoverReconciliations', 'forecastHistory',
+            'contractPipelineSupplements', 'syncMeta', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'fundHandovers', 'fundPlans', 'expenseAllocations',
+            'fundReconciliations', 'expenseBudgets', 'restrictedCashItems',
+            'receiptAdjustments', 'handoverReconciliations', 'forecastHistory',
+            'contractPipelineSupplements', 'syncMeta', 'updatedAt'
+          ])
+          && isValidId(data.id)
+          && data.fundHandovers is list && data.fundHandovers.size() <= 500
+          && data.fundPlans is list && data.fundPlans.size() <= 500
+          && data.expenseAllocations is list && data.expenseAllocations.size() <= 500
+          && data.fundReconciliations is list && data.fundReconciliations.size() <= 500
+          && data.expenseBudgets is list && data.expenseBudgets.size() <= 500
+          && data.restrictedCashItems is list && data.restrictedCashItems.size() <= 200
+          && data.receiptAdjustments is list && data.receiptAdjustments.size() <= 500
+          && data.handoverReconciliations is list && data.handoverReconciliations.size() <= 200
+          && data.forecastHistory is list && data.forecastHistory.size() <= 300
+          && data.contractPipelineSupplements is list && data.contractPipelineSupplements.size() <= 500
+          && data.syncMeta is map
+          && data.syncMeta.keys().hasAll(['mode', 'syncedAt', 'sourceSpreadsheetIds', 'detectedTabs'])
+          && data.syncMeta.keys().hasOnly(['mode', 'syncedAt', 'sourceSpreadsheetIds', 'detectedTabs'])
+          && data.syncMeta.mode in ['demo', 'live_detected', 'live_partial', 'live_not_configured']
+          && data.syncMeta.syncedAt is string && data.syncMeta.syncedAt.size() <= 40
+          && data.syncMeta.sourceSpreadsheetIds is list && data.syncMeta.sourceSpreadsheetIds.size() <= 20
+          && data.syncMeta.detectedTabs is list && data.syncMeta.detectedTabs.size() <= 20
+          && data.updatedAt is string && data.updatedAt.size() <= 40;
+      }
+
+      allow get: if isValidId(docId) && isEffectiveTeamMember();
+      allow list: if false;
+      allow create, update: if isValidId(docId)
+        && isValidCfoSheetExtension(request.resource.data)
+        && request.resource.data.id == docId
+        && isEffectiveTeamMember();
+      allow delete: if isValidId(docId) && isEffectiveAdmin();
+    }
   }
 }

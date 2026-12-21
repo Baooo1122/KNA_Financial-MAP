@@ -570,6 +570,41 @@
         "byEntity",
         "updatedAt"
       ]
+    },
+    "CfoSheetExtension": {
+      "title": "CfoSheetExtension",
+      "description": "Dữ liệu mở rộng đồng bộ từ 11 tab chức năng mới của 3 file Google Sheets nâng cấp (Quỹ chi chung, Kế toán, Hợp đồng) phục vụ Dashboard CFO/CEO hợp nhất.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "fundHandovers": { "type": "array" },
+        "fundPlans": { "type": "array" },
+        "expenseAllocations": { "type": "array" },
+        "fundReconciliations": { "type": "array" },
+        "expenseBudgets": { "type": "array" },
+        "restrictedCashItems": { "type": "array" },
+        "receiptAdjustments": { "type": "array" },
+        "handoverReconciliations": { "type": "array" },
+        "forecastHistory": { "type": "array" },
+        "contractPipelineSupplements": { "type": "array" },
+        "syncMeta": { "type": "object" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "id",
+        "fundHandovers",
+        "fundPlans",
+        "expenseAllocations",
+        "fundReconciliations",
+        "expenseBudgets",
+        "restrictedCashItems",
+        "receiptAdjustments",
+        "handoverReconciliations",
+        "forecastHistory",
+        "contractPipelineSupplements",
+        "syncMeta",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -652,6 +687,10 @@
     "/report_aggregates/{aggregateId}": {
       "schema": { "$ref": "#/entities/ReportAggregate" },
       "description": "Bản chụp tổng hợp KPI tài chính và báo cáo độ đầy đủ 5 tab bắt buộc (report_aggregates/kna-main)."
+    },
+    "/cfo_sheet_extensions/{docId}": {
+      "schema": { "$ref": "#/entities/CfoSheetExtension" },
+      "description": "Gói dữ liệu đồng bộ từ 11 sheet chức năng mới trên 3 file Quỹ chi chung, Kế toán và Hợp đồng (cfo_sheet_extensions/kna-main)."
     }
   }
 }

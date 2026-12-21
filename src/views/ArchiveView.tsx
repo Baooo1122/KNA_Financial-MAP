@@ -6,6 +6,7 @@ import {
   FilePlus2,
   Lock,
   LockOpen,
+  MessageSquareText,
   RefreshCw,
   Search,
   X,
@@ -145,6 +146,7 @@ export default function ArchiveView() {
     createAdjustmentTransaction,
     closePeriodUnlockWindow,
     setActiveTab,
+    openQuickEntry,
     isSyncingSheet,
   } = useFinance();
 
@@ -642,6 +644,16 @@ export default function ArchiveView() {
             >
               {activeSourceLink.label}
             </span>
+          )}
+          {subTab === 'expenses' && (
+            <button
+              type="button"
+              onClick={() => openQuickEntry('expense')}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <MessageSquareText className="w-3.5 h-3.5 shrink-0" />
+              Nhập nhanh chi phí (Chat)
+            </button>
           )}
           <button
             type="button"

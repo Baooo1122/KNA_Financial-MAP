@@ -6,11 +6,13 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  FileBarChart2,
   FlaskConical,
   LayoutDashboard,
   LogOut,
   Menu,
   MessageSquarePlus,
+  MessageSquareText,
   RefreshCw,
   RotateCcw,
   Settings,
@@ -19,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { QuickEntryChatDrawer } from './components/QuickEntryChatDrawer.tsx';
 import {
   BRAND_LOGO_PATHS,
   KCapitalSignature,
@@ -38,6 +41,7 @@ const DashboardView = lazy(() => import('./views/DashboardView.tsx'));
 const ArchiveView = lazy(() => import('./views/ArchiveView.tsx'));
 const InvestmentsView = lazy(() => import('./views/InvestmentsView.tsx'));
 const ForecastView = lazy(() => import('./views/ForecastView.tsx'));
+const ManagementReportView = lazy(() => import('./views/ManagementReportView.tsx'));
 const FeedbackView = lazy(() => import('./views/FeedbackView.tsx'));
 const AdminView = lazy(() => import('./views/AdminView.tsx'));
 
@@ -52,6 +56,7 @@ const PRIMARY_NAV: NavItem[] = [
   { id: 'archive', label: 'Sổ sách & Đối chiếu', icon: BookOpen },
   { id: 'investments', label: 'Đầu tư tài chính', icon: TrendingUp },
   { id: 'forecast', label: 'Dự báo dòng tiền', icon: Activity },
+  { id: 'reports', label: 'Báo cáo quản trị', icon: FileBarChart2 },
   { id: 'feedback', label: 'Gửi phản hồi', icon: MessageSquarePlus },
 ];
 
@@ -60,6 +65,7 @@ const TAB_TITLES: Record<MainTabId, string> = {
   archive: 'Sổ sách & Đối chiếu',
   investments: 'Đầu tư tài chính',
   forecast: 'Dự báo dòng tiền',
+  reports: 'Báo cáo quản trị',
   feedback: 'Gửi phản hồi',
   admin: 'Quản trị & Kết nối nguồn',
 };
@@ -136,6 +142,7 @@ function AppShell() {
     signInGoogle,
     signOutGoogle,
     syncLiveGoogleSheetNow,
+    openQuickEntry,
   } = useFinance();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -458,6 +465,7 @@ function AppShell() {
         {activeTab === 'archive' && <ArchiveView />}
         {activeTab === 'investments' && <InvestmentsView />}
         {activeTab === 'forecast' && <ForecastView />}
+        {activeTab === 'reports' && <ManagementReportView />}
         {activeTab === 'feedback' && <FeedbackView />}
         {activeTab === 'admin' && <AdminView />}
       </Suspense>
@@ -479,14 +487,14 @@ function AppShell() {
       </a>
 
       {/* Desktop Sidebar (256px) */}
-      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen border-r border-[#1A2060]">
+      <aside className="hidden lg:block print:hidden w-64 shrink-0 sticky top-0 h-screen border-r border-[#1A2060]">
         {renderSidebarContent(false)}
       </aside>
 
       {/* Mobile Drawer */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 z-50 lg:hidden bg-[#1A2060]/55 flex"
+          className="fixed inset-0 z-50 lg:hidden print:hidden bg-[#1A2060]/55 flex"
           role="dialog"
           aria-modal="true"
           aria-label="Thanh điều hướng KNA Group"
@@ -506,7 +514,7 @@ function AppShell() {
       {/* Vùng làm việc chính */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Sticky Top Bar (giữ gọn ≤ 15% màn hình mobile) */}
-        <header className="sticky top-0 z-30 bg-white border-b border-[#DCE2F2]">
+        <header className="sticky top-0 z-30 print:hidden bg-white border-b border-[#DCE2F2]">
           {/* Nhãn DỮ LIỆU MẪU thường trực, dễ thấy mọi lúc khi đang ở chế độ mẫu */}
           {mode === 'demo' && (
             <div
@@ -602,6 +610,21 @@ function AppShell() {
                     </button>
                   )}
                 </div>
+              )}
+
+              {(mode === 'demo' || isLiveAuthorized) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    openQuickEntry(activeTab === 'investments' ? 'investment' : 'expense')
+                  }
+                  title="Nhập nhanh Chi phí thường xuyên (Chị A) hoặc Đầu tư tiền nhàn rỗi bằng khung chat"
+                  aria-label="Mở khung chat nhập liệu nhanh"
+                  className="h-9 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 text-xs font-semibold rounded-[7px] bg-[#1577AA] hover:bg-[#0F5E88] text-white whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <MessageSquareText className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">Nhập nhanh</span>
+                </button>
               )}
 
               <button
@@ -774,7 +797,7 @@ function AppShell() {
         <main
           id="main-content"
           tabIndex={-1}
-          className="flex-1 p-3.5 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto focus:outline-none"
+          className="flex-1 p-3.5 sm:p-6 lg:p-8 print:p-0 max-w-[1440px] w-full mx-auto focus:outline-none"
         >
           {renderMainContent()}
         </main>
@@ -835,7 +858,7 @@ function AppShell() {
       {toasts.length > 0 && (
         <div
           aria-live="polite"
-          className="fixed bottom-4 right-4 z-50 space-y-2 max-w-sm w-[calc(100%-2rem)]"
+          className="fixed bottom-4 right-4 z-50 print:hidden space-y-2 max-w-sm w-[calc(100%-2rem)]"
         >
           {toasts.map((t) => (
             <div
@@ -861,6 +884,8 @@ function AppShell() {
           ))}
         </div>
       )}
+      {/* Khung chat nhập liệu nhanh (Chi phí thường xuyên & Đầu tư tiền nhàn rỗi) */}
+      <QuickEntryChatDrawer />
     </div>
   );
 }

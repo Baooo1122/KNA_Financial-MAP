@@ -32,6 +32,7 @@ import {
   parseAndValidateCalendarDate,
   parseFinancialNumber,
 } from '../domain/engine.ts';
+import { formatLiquidityMetricValue } from '../domain/liquidityMetrics.ts';
 import type {
   ForecastScenarioPreset,
   OverdueForecastItemDetail,
@@ -106,19 +107,33 @@ export default function ForecastView() {
     setActiveTab,
     pendingOverdueAssessmentKey,
     clearPendingOverdueAssessmentKey,
+    cfoAnalytics,
   } = useFinance();
 
   const isSingleEntity = entityFilter !== 'ALL';
   const selectedEntity = workspace.entities.find((e) => e.id === entityFilter);
   const canEditOpening = currentUser.role === 'admin' && !isSingleEntity;
 
-  // Kịch bản dự báo: Cơ sở (base) vs Thận trọng (conservative) + What-if tinh chỉnh (chỉ mô phỏng, không lưu)
+  // Kịch bản dự báo: Thận trọng (conservative) · Cơ sở (base) · Thuận lợi (optimistic) + What-if mô phỏng
   const [scenarioPreset, setScenarioPreset] = useState<ForecastScenarioPreset>('base');
   const [customOverduePct, setCustomOverduePct] = useState<number | null>(null);
   const [expenseShiftWeeks, setExpenseShiftWeeks] = useState<number>(0);
 
   const effectiveUnassessedPct =
-    customOverduePct !== null ? customOverduePct : scenarioPreset === 'conservative' ? 0 : 50;
+    customOverduePct !== null
+      ? customOverduePct
+      : scenarioPreset === 'conservative'
+        ? 0
+        : scenarioPreset === 'optimistic'
+          ? 85
+          : 50;
+
+  const scenarioLabel =
+    scenarioPreset === 'conservative'
+      ? 'Thận trọng'
+      : scenarioPreset === 'optimistic'
+        ? 'Thuận lợi'
+        : 'Cơ sở';
 
   // Thu gọn mặc định chi tiết từng tài khoản & cấu hình dự phòng khi sổ quỹ đã hợp lệ (P3.4)
   const [showAccountBreakdown, setShowAccountBreakdown] = useState(false);
@@ -487,7 +502,7 @@ export default function ForecastView() {
 
           <div className="text-left lg:text-right font-mono tabular-nums shrink-0 pt-2 lg:pt-0 border-t border-white/15 lg:border-t-0">
             <p className="text-xs text-[#DCE4FA]">
-              Số dư tiền theo sổ dự kiến cuối tuần 13 ({scenarioPreset === 'conservative' ? 'Thận trọng' : 'Cơ sở'})
+              Số dư tiền theo sổ dự kiến cuối tuần 13 ({scenarioLabel})
             </p>
             <p className="text-2xl sm:text-3xl font-semibold text-[#F6C89F] mt-0.5">
               {formatVND(endingScenario)}
@@ -503,9 +518,7 @@ export default function ForecastView() {
 
       {/* Thanh phạm vi báo cáo & Thanh quay lại ngữ cảnh trước (P2.2) */}
       <ReportScopeBar
-        extraScopeLabel={`Kịch bản: ${
-          scenarioPreset === 'conservative' ? 'Thận trọng' : 'Cơ sở'
-        }${
+        extraScopeLabel={`Kịch bản: ${scenarioLabel}${
           customOverduePct !== null || expenseShiftWeeks !== 0
             ? ` (Mô phỏng: thu quá hạn ${effectiveUnassessedPct}% · giãn chi +${expenseShiftWeeks}T)`
             : ''
@@ -537,8 +550,26 @@ export default function ForecastView() {
           <p className="mt-1.5 text-xl font-semibold font-mono tabular-nums text-[#232B78]">
             {formatVND(scenarioForecast.buckets[0]?.openingBalance ?? 0, true)}
           </p>
-          <p className="mt-1 text-xs text-[#475569]">
-            Chốt đến {formatDateVN(cutoffDateISO)} ({cashBridge.accountBalances.length} TK) · Chưa trừ tiền hạn chế
+          <p className="mt-1 text-xs text-[#475569] leading-snug">
+            {cfoAnalytics.liquidity.standardized.primaryHeadlineLabel}:{' '}
+            <strong className="font-mono tabular-nums text-[#232B78]">
+              {formatLiquidityMetricValue(
+                cfoAnalytics.liquidity.standardized.primaryHeadlineValue,
+                { compact: true },
+              )}
+            </strong>{' '}
+            ·{' '}
+            <span
+              className={
+                cfoAnalytics.liquidity.standardized.verificationTier === 'verified'
+                  ? 'text-[#15803D] font-medium'
+                  : cfoAnalytics.liquidity.standardized.verificationTier === 'partial'
+                    ? 'text-[#1577AA] font-medium'
+                    : 'text-[#B45309] font-medium'
+              }
+            >
+              {cfoAnalytics.liquidity.standardized.verificationStatusLabel}
+            </span>
           </p>
         </div>
 
@@ -710,30 +741,8 @@ export default function ForecastView() {
               )}
             </div>
 
-            {/* Chọn kịch bản Cơ sở vs Thận trọng */}
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <button
-                type="button"
-                aria-pressed={scenarioPreset === 'base'}
-                onClick={() => {
-                  setScenarioPreset('base');
-                  setCustomOverduePct(null);
-                }}
-                className={`min-h-[56px] p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
-                  scenarioPreset === 'base'
-                    ? 'bg-[#232B78] text-white border-[#232B78]'
-                    : 'bg-[#F7F9FC] text-[#1F2937] border-[#DCE2F2] hover:border-[#232B78]/40'
-                }`}
-              >
-                <p className="font-semibold">Kịch bản Cơ sở</p>
-                <p
-                  className={`text-[11px] mt-0.5 ${
-                    scenarioPreset === 'base' ? 'text-[#DCE4FA]' : 'text-[#475569]'
-                  }`}
-                >
-                  Chưa đánh giá: 50% · Tuần 2–4
-                </p>
-              </button>
+            {/* Chọn 3 kịch bản: Thận trọng · Cơ sở · Thuận lợi */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
               <button
                 type="button"
                 aria-pressed={scenarioPreset === 'conservative'}
@@ -747,15 +756,121 @@ export default function ForecastView() {
                     : 'bg-[#F7F9FC] text-[#1F2937] border-[#DCE2F2] hover:border-[#232B78]/40'
                 }`}
               >
-                <p className="font-semibold">Kịch bản Thận trọng</p>
+                <p className="font-semibold">Thận trọng</p>
                 <p
                   className={`text-[11px] mt-0.5 ${
                     scenarioPreset === 'conservative' ? 'text-[#DCE4FA]' : 'text-[#475569]'
                   }`}
                 >
-                  Chưa đánh giá: 0% · Lùi +1T
+                  0% · Lùi +1T
                 </p>
               </button>
+              <button
+                type="button"
+                aria-pressed={scenarioPreset === 'base'}
+                onClick={() => {
+                  setScenarioPreset('base');
+                  setCustomOverduePct(null);
+                }}
+                className={`min-h-[56px] p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                  scenarioPreset === 'base'
+                    ? 'bg-[#232B78] text-white border-[#232B78]'
+                    : 'bg-[#F7F9FC] text-[#1F2937] border-[#DCE2F2] hover:border-[#232B78]/40'
+                }`}
+              >
+                <p className="font-semibold">Cơ sở</p>
+                <p
+                  className={`text-[11px] mt-0.5 ${
+                    scenarioPreset === 'base' ? 'text-[#DCE4FA]' : 'text-[#475569]'
+                  }`}
+                >
+                  50% · Tuần 2–4
+                </p>
+              </button>
+              <button
+                type="button"
+                aria-pressed={scenarioPreset === 'optimistic'}
+                onClick={() => {
+                  setScenarioPreset('optimistic');
+                  setCustomOverduePct(null);
+                }}
+                className={`min-h-[56px] p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                  scenarioPreset === 'optimistic'
+                    ? 'bg-[#232B78] text-white border-[#232B78]'
+                    : 'bg-[#F7F9FC] text-[#1F2937] border-[#DCE2F2] hover:border-[#232B78]/40'
+                }`}
+              >
+                <p className="font-semibold">Thuận lợi</p>
+                <p
+                  className={`text-[11px] mt-0.5 ${
+                    scenarioPreset === 'optimistic' ? 'text-[#DCE4FA]' : 'text-[#475569]'
+                  }`}
+                >
+                  85% · Tuần 1–3
+                </p>
+              </button>
+            </div>
+
+            {/* Tóm tắt nhanh đáy thanh khoản & cuối tuần 13 của cả 3 kịch bản */}
+            <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#E6EBF7] text-[11px] font-mono tabular-nums">
+              <div className="p-2 rounded-lg bg-[#FEF2F2]/60 border border-[#FECACA]">
+                <p className="font-sans text-[#991B1B] font-medium">Đáy Thận trọng</p>
+                <p className="font-semibold text-[#991B1B] mt-0.5">
+                  {formatVND(cfoAnalytics.forecastComparison.lowestConservative.amount, true)}
+                </p>
+                <p className="font-sans text-[#64748B]">
+                  {cfoAnalytics.forecastComparison.lowestConservative.weekLabel}
+                </p>
+              </div>
+              <div className="p-2 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2]">
+                <p className="font-sans text-[#232B78] font-medium">Đáy Cơ sở</p>
+                <p className="font-semibold text-[#232B78] mt-0.5">
+                  {formatVND(cfoAnalytics.forecastComparison.lowestBase.amount, true)}
+                </p>
+                <p className="font-sans text-[#64748B]">
+                  {cfoAnalytics.forecastComparison.lowestBase.weekLabel}
+                </p>
+              </div>
+              <div className="p-2 rounded-lg bg-[#EDF7FD]/70 border border-[#BAE6FD]">
+                <p className="font-sans text-[#1577AA] font-medium">Đáy Thuận lợi</p>
+                <p className="font-semibold text-[#1577AA] mt-0.5">
+                  {formatVND(cfoAnalytics.forecastComparison.lowestOptimistic.amount, true)}
+                </p>
+                <p className="font-sans text-[#64748B]">
+                  {cfoAnalytics.forecastComparison.lowestOptimistic.weekLabel}
+                </p>
+              </div>
+            </div>
+
+            {/* Đồng bộ hạn mức tiền nhàn rỗi (Phần A2) với Dashboard chính */}
+            <div className="p-2.5 rounded-lg bg-[#F8FAFC] border border-[#DCE2F2] text-[11px] space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[#232B78]">
+                  Tiền đủ điều kiện xem xét đầu tư ({cfoAnalytics.forecastComparison.idleCashAssessment.effectiveHorizonWeeks}T)
+                </span>
+                <span
+                  className={`font-mono tabular-nums font-bold ${
+                    cfoAnalytics.forecastComparison.idleCashAssessment.isEligible
+                      ? 'text-[#15803D]'
+                      : 'text-[#B45309]'
+                  }`}
+                >
+                  {cfoAnalytics.forecastComparison.idleCashAssessment.isEligible
+                    ? formatLiquidityMetricValue(
+                        cfoAnalytics.forecastComparison.idleCashAssessment.potentialInvestableCash,
+                        { compact: true },
+                      )
+                    : 'Chưa đủ điều kiện'}
+                </span>
+              </div>
+              {!cfoAnalytics.forecastComparison.idleCashAssessment.isEligible && (
+                <p className="text-[#92400E] leading-snug">
+                  {cfoAnalytics.forecastComparison.idleCashAssessment.blockedMessage}
+                </p>
+              )}
+              <p className="text-[#64748B] leading-snug">
+                {cfoAnalytics.forecastComparison.idleCashAssessment.disclaimer}
+              </p>
             </div>
 
             <div className="space-y-3 text-xs pt-2 border-t border-[#E6EBF7]">
@@ -985,7 +1100,7 @@ export default function ForecastView() {
                         </span>
                       ) : (
                         <span className="inline-block px-2 py-0.5 rounded border border-[#CBD5E1] bg-[#F8FAFC] text-[#334155] text-[11px] font-medium">
-                          Chưa đánh giá ({scenarioPreset === 'conservative' ? 'Thận trọng' : 'Cơ sở'})
+                          Chưa đánh giá ({scenarioLabel})
                         </span>
                       )}
                       {row.excludedByAssumptionAmount > 0 && (
@@ -1076,7 +1191,7 @@ export default function ForecastView() {
                           ) : (
                             <div className="space-y-1">
                               <span className="inline-block px-2 py-0.5 rounded border border-[#CBD5E1] bg-[#F8FAFC] text-[#334155] text-[11px] font-medium">
-                                Chưa đánh giá ({scenarioPreset === 'conservative' ? 'Thận trọng' : 'Cơ sở'})
+                                Chưa đánh giá ({scenarioLabel})
                               </span>
                               <p className="text-[11px] text-[#475569]">{item.assumptionLabel}</p>
                             </div>
@@ -1448,6 +1563,95 @@ export default function ForecastView() {
                 </div>
               </div>
             ))}
+          </div>
+        )}
+      </section>
+
+      {/* Lịch sử Dự báo đã chốt vs Thực tế (từ tab "Lịch sử dự báo" — File Hợp đồng) */}
+      <section className="bg-white rounded-xl border border-[#DCE2F2] overflow-hidden">
+        <div className="px-4 sm:px-5 py-4 border-b border-[#E6EBF7] flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-[#232B78]">
+              Lịch sử Dự báo đã chốt vs Thực tế (Forecast vs Actual)
+            </h2>
+            <p className="text-xs text-[#475569] mt-0.5">
+              Đối chiếu các kỳ dự báo đã khóa trên sheet Lịch sử dự báo với dòng tiền thu – chi thực tế phát sinh.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-4 text-xs font-mono tabular-nums">
+            <div>
+              <span className="font-sans text-[#475569] block">Độ khớp thu TB</span>
+              <span className="font-semibold text-[#232B78]">
+                {cfoAnalytics.forecastVsActual.avgInflowAccuracyPct}%
+              </span>
+            </div>
+            <div>
+              <span className="font-sans text-[#475569] block">Độ khớp chi TB</span>
+              <span className="font-semibold text-[#232B78]">
+                {cfoAnalytics.forecastVsActual.avgOutflowAccuracyPct}%
+              </span>
+            </div>
+            <div>
+              <span className="font-sans text-[#475569] block">Thu đúng/trước ngày chốt</span>
+              <span className="font-semibold text-[#1577AA]">
+                {cfoAnalytics.forecastVsActual.avgOnTimeReceiptPct}%
+              </span>
+            </div>
+          </div>
+        </div>
+        {cfoAnalytics.forecastVsActual.periods.length === 0 ? (
+          <p className="px-5 py-5 text-xs text-[#475569]">
+            Chưa có dữ liệu từ tab Lịch sử dự báo trong phạm vi lọc hiện tại.
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="bg-[#F7F9FC] border-b border-[#E6EBF7] text-[#334155]">
+                  <th className="px-4 py-2.5 text-left font-medium">Kỳ dự báo</th>
+                  <th className="px-3 py-2.5 text-left font-medium">Pháp nhân</th>
+                  <th className="px-3 py-2.5 text-right font-medium">Thu dự báo chốt</th>
+                  <th className="px-3 py-2.5 text-right font-medium">Thu thực tế</th>
+                  <th className="px-3 py-2.5 text-right font-medium">Chi dự báo chốt</th>
+                  <th className="px-3 py-2.5 text-right font-medium">Chi thực tế</th>
+                  <th className="px-4 py-2.5 text-right font-medium">Đúng / trước hạn</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F1F5F9] font-mono tabular-nums">
+                {cfoAnalytics.forecastVsActual.periods.map((rec) => {
+                  const onTimePct =
+                    rec.totalActualReceiptAmount > 0
+                      ? Math.round((rec.onTimeOrEarlyReceiptAmount / rec.totalActualReceiptAmount) * 100)
+                      : 0;
+                  return (
+                    <tr key={rec.id} className="hover:bg-[#F8FAFE]">
+                      <td className="px-4 py-2.5 font-sans">
+                        <span className="font-medium text-[#232B78]">{rec.periodLabel}</span>
+                        <span className="block text-[11px] text-[#64748B]">
+                          Chốt ngày {formatDateVN(rec.snapshotDate)}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 font-sans text-[#334155]">{rec.entityId}</td>
+                      <td className="px-3 py-2.5 text-right text-[#475569]">
+                        {formatVND(rec.lockedForecastInflow, true)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-semibold text-[#1577AA]">
+                        {formatVND(rec.actualInflow, true)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right text-[#475569]">
+                        {formatVND(rec.lockedForecastOutflow, true)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-semibold text-[#B91C1C]">
+                        {formatVND(rec.actualOutflow, true)}
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-semibold text-[#232B78]">
+                        {onTimePct}%
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         )}
       </section>
