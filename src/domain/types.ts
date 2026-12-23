@@ -209,6 +209,10 @@ export interface ContractInstallment {
 }
 
 export interface ContractRecord extends SourceProvenanceFields {
+  serviceGroup?: string;
+  serviceDetail?: string;
+  customerCode?: string;
+  renewalStatus?: string;
   id: string;
   code: string;
   entityId: string;

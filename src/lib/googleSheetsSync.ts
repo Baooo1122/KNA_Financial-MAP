@@ -610,15 +610,15 @@ export function parseContractsSheetRows(
   const typeCol = findColumnIndex(headers, ['loại', 'loai hop dong', 'hình thức']);
   const ownerCol = findColumnIndex(headers, ['người phụ trách', 'phụ trách', 'owner']);
   const termCol = findColumnIndex(headers, ['thời hạn', 'thoi han']);
-  const linkCol = findColumnIndex(headers, ['link hồ sơ', 'hồ sơ', 'drive']);
+  const linkCol = findColumnIndex(headers, ['link hđ / phụ lục', 'link hồ sơ', 'hồ sơ', 'drive']);
   const titleCol = findColumnIndex(headers, ['nội dung', 'tên hợp đồng', 'dịch vụ', 'mô tả']);
 
   // Nhóm Theo dự án (N-V)
   const totalCol = findColumnIndex(headers, ['tổng phải thu', 'tổng theo lịch', 'tổng giá trị', 'giá trị hợp đồng']);
   const advancePctCol = findColumnIndex(headers, ['% thu trước', 'tỷ lệ thu trước']);
-  const advanceDateCol = findColumnIndex(headers, ['ngày thu trước']);
+  const advanceDateCol = findColumnIndex(headers, ['ngày dự kiến thu trước', 'ngày thu trước']);
   const milestoneCountCol = findColumnIndex(headers, ['số đợt sau thu trước', 'số đợt']);
-  const allocCol = findColumnIndex(headers, ['phân bổ tiền', 'phân bổ']);
+  const allocCol = findColumnIndex(headers, ['tiền mỗi đợt', 'phân bổ tiền', 'phân bổ']);
   const milestoneDatesCol = findColumnIndex(headers, ['mốc nghiệm thu', 'ngày nghiệm thu']);
   const paymentTermCol = findColumnIndex(headers, [
     'điều khoản thanh toán',
@@ -631,7 +631,7 @@ export function parseContractsSheetRows(
   // Nhóm Định kỳ (W-AB)
   const perPeriodCol = findColumnIndex(headers, ['tiền mỗi kỳ', 'phí mỗi kỳ', 'giá trị mỗi kỳ']);
   const cycleCol = findColumnIndex(headers, ['chu kỳ', 'chu ky']);
-  const firstDueCol = findColumnIndex(headers, ['hạn kỳ đầu', 'kỳ đầu', 'ngày bắt đầu']);
+  const firstDueCol = findColumnIndex(headers, ['hạn thu kỳ đầu', 'hạn kỳ đầu', 'kỳ đầu', 'ngày bắt đầu']);
   const periodCountCol = findColumnIndex(headers, ['số kỳ', 'so ky']);
   const recurringShiftCol = findColumnIndex(headers, ['ngày dời lịch', 'ngày mới']);
 
@@ -1065,6 +1065,10 @@ export function parseContractsSheetRows(
     const docId = buildDocIdFromKnaRowId('hd-sh', knaRowId);
     if (newlyGenerated) newlyGeneratedDocIds.add(docId);
 
+    const readDimension = (label: string) => {
+      const column = headers.findIndex(h => normalizeHeader(h) === normalizeHeader(label));
+      return column < 0 ? '' : String(cells[column] ?? '').trim().slice(0, 160);
+    };
     const record: ContractRecord = {
       id: docId,
       knaRowId,
@@ -1073,7 +1077,11 @@ export function parseContractsSheetRows(
       syncStatus: 'active',
       code: code.slice(0, 100),
       entityId: entityRes.entityId.slice(0, 64),
-      department: isRecurring ? 'Tư vấn thường xuyên' : 'Dự án',
+      department: readDimension('Bộ phận phụ trách') || readDimension('Phòng ban') || 'Chưa phân bổ',
+      serviceGroup: readDimension('Nhóm dịch vụ'),
+      serviceDetail: readDimension('Dịch vụ chi tiết'),
+      customerCode: readDimension('Mã khách hàng'),
+      renewalStatus: readDimension('Trạng thái gia hạn (định kỳ)'),
       counterparty: counterparty.slice(0, 160),
       title: (
         (titleCol >= 0 ? String(cells[titleCol] ?? '').trim() : '') ||

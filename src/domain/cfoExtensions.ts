@@ -1845,9 +1845,7 @@ export function computeCfoMasterAnalytics(params: {
     cEntry.overdueAr += contractOverdueAr;
     customerMap.set(custName, cEntry);
 
-    const svcGroup =
-      contract.department?.trim() ||
-      (contract.contractType === 'recurring' ? 'Tư vấn thường xuyên' : 'Hợp đồng dự án');
+    const svcGroup = contract.serviceGroup?.trim() || 'Chưa phân nhóm dịch vụ';
     const sEntry = serviceGroupMap.get(svcGroup) ?? {
       signedValue: 0,
       remainingAr: 0,
