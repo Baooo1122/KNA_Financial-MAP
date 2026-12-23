@@ -53,6 +53,7 @@ import {
   InlineErrorCard,
 } from '../components/SystemStateBlocks.tsx';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog.ts';
+import { FinancialOverview } from '../components/FinancialOverview.tsx';
 import { useFinance } from '../context/FinanceContext.tsx';
 import { DASHBOARD_PRESETS } from '../domain/demoData.ts';
 import {
@@ -220,6 +221,7 @@ const ASSET_CLASS_COLORS: Record<InvestmentAssetClass, string> = {
 export default function DashboardView() {
   const {
     workspace,
+    mode,
     currentUser,
     contracts,
     expenses,
@@ -1871,6 +1873,18 @@ export default function DashboardView() {
       />
 
       {/* Khối tóm tắt điều hành theo góc nhìn Hợp nhất / CFO / CEO từ 3 nguồn nâng cấp */}
+      {mode === 'live' && currentUser.active &&
+        ['admin','finance'].includes(currentUser.role) &&
+        currentUser.entityScopes.length === 0 && currentUser.departmentScopes.length === 0 &&
+        entityFilter === 'ALL' && !crossContractType && !crossExpensePlan && (
+          <FinancialOverview
+            key={JSON.stringify([currentUser.uid, cutoffDateISO, workspace.driveLinks])}
+            links={workspace.driveLinks}
+            date={cutoffDateISO}
+            available={cfoAnalytics.liquidity.standardized.verifiedAvailableCash}
+            low={lowestPoint?.amount ?? null}
+          />
+        )}
       <ExecutiveLensBrief
         lens={executiveLens}
         analytics={cfoAnalytics}
