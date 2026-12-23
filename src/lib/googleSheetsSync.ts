@@ -630,10 +630,22 @@ export function parseContractsSheetRows(
 
   // Nhóm Định kỳ (W-AB)
   const perPeriodCol = findColumnIndex(headers, ['tiền mỗi kỳ', 'phí mỗi kỳ', 'giá trị mỗi kỳ']);
-  const cycleCol = findColumnIndex(headers, ['chu kỳ', 'chu ky']);
-  const firstDueCol = findColumnIndex(headers, ['hạn kỳ đầu', 'kỳ đầu', 'ngày bắt đầu']);
-  const periodCountCol = findColumnIndex(headers, ['số kỳ', 'so ky']);
+  const cycleCol = findColumnIndex(headers, ['chu kỳ thu', 'chu kỳ', 'chu ky']);
+  const firstDueCol = findColumnIndex(headers, ['hạn thu kỳ đầu', 'hạn kỳ đầu', 'kỳ đầu', 'ngày bắt đầu']);
+  const periodCountCol = findColumnIndex(headers, ['số kỳ cam kết', 'số kỳ', 'so ky']);
   const recurringShiftCol = findColumnIndex(headers, ['ngày dời lịch', 'ngày mới']);
+
+  // Cột mở rộng từ KNA_hop_dong nâng cấp (tách bạch tuyệt đối, không suy diễn chéo)
+  const customerCodeCol = findColumnIndex(headers, ['mã khách hàng', 'ma khach hang', 'mã kh']);
+  const serviceGroupCol = findColumnIndex(headers, ['nhóm dịch vụ', 'nhom dich vu']);
+  const serviceDetailCol = findColumnIndex(headers, ['dịch vụ chi tiết', 'dich vu chi tiet']);
+  const renewalStatusCol = findColumnIndex(headers, ['trạng thái gia hạn', 'trang thai gia han', 'gia hạn']);
+  const collectionOwnerCol = findColumnIndex(headers, ['người phụ trách thu', 'nguoi phu trach thu']);
+  const effectiveDateCol = findColumnIndex(headers, ['ngày hiệu lực', 'ngay hieu luc']);
+  const endDateCol = findColumnIndex(headers, ['ngày kết thúc', 'ngay ket thuc']);
+  const contractStatusCol = findColumnIndex(headers, ['trạng thái hợp đồng', 'trang thai hop dong']);
+  const cfoControlCol = findColumnIndex(headers, ['kiểm soát cfo', 'kiem soat cfo']);
+  const contractLockKeyCol = findColumnIndex(headers, ['khóa hợp đồng', 'khoa hop dong']);
 
   const missingColumns: string[] = [];
   if (codeCol === -1) missingColumns.push('Mã hợp đồng');
@@ -1093,6 +1105,47 @@ export function parseContractsSheetRows(
     if (safeFolderVal) record.folderUrl = safeFolderVal.slice(0, 500);
     if (advancePercentSaved !== undefined) record.advancePercent = advancePercentSaved;
     if (paymentTermsVal) record.paymentTermsRule = paymentTermsVal.slice(0, 120);
+
+    const customerCodeVal = customerCodeCol >= 0 ? String(cells[customerCodeCol] ?? '').trim() : '';
+    const serviceGroupVal = serviceGroupCol >= 0 ? String(cells[serviceGroupCol] ?? '').trim() : '';
+    const serviceDetailVal = serviceDetailCol >= 0 ? String(cells[serviceDetailCol] ?? '').trim() : '';
+    const renewalStatusVal = renewalStatusCol >= 0 ? String(cells[renewalStatusCol] ?? '').trim() : '';
+    const collectionOwnerVal =
+      collectionOwnerCol >= 0 ? String(cells[collectionOwnerCol] ?? '').trim() : '';
+    const contractStatusVal =
+      contractStatusCol >= 0 ? String(cells[contractStatusCol] ?? '').trim() : '';
+    const cfoControlVal = cfoControlCol >= 0 ? String(cells[cfoControlCol] ?? '').trim() : '';
+    const contractLockKeyVal =
+      contractLockKeyCol >= 0 ? String(cells[contractLockKeyCol] ?? '').trim() : '';
+    const effCell = parseStrictDateCell(effectiveDateCol >= 0 ? cells[effectiveDateCol] : '');
+    const endCell = parseStrictDateCell(endDateCol >= 0 ? cells[endDateCol] : '');
+    const rawBillingCycle = cycleCol >= 0 ? String(cells[cycleCol] ?? '').trim() : '';
+
+    if (customerCodeVal) record.customerCode = customerCodeVal.slice(0, 80);
+    if (serviceGroupVal) record.serviceGroup = serviceGroupVal.slice(0, 100);
+    if (serviceDetailVal) record.serviceDetail = serviceDetailVal.slice(0, 160);
+    if (renewalStatusVal) record.renewalStatus = renewalStatusVal.slice(0, 100);
+    if (collectionOwnerVal) record.collectionOwner = collectionOwnerVal.slice(0, 120);
+    if (effCell.kind === 'valid' && effCell.value) record.effectiveDate = effCell.value;
+    if (endCell.kind === 'valid' && endCell.value) record.endDate = endCell.value;
+    if (contractStatusVal) record.contractStatus = contractStatusVal.slice(0, 100);
+    if (cfoControlVal) record.cfoControlStatus = cfoControlVal.slice(0, 100);
+    if (contractLockKeyVal) record.contractLockKey = contractLockKeyVal.slice(0, 120);
+    if (isRecurring) {
+      const perPeriodCellMeta = parseStrictFinancialCell(
+        perPeriodCol >= 0 ? cells[perPeriodCol] : '',
+      );
+      if (perPeriodCellMeta.kind === 'valid' && (perPeriodCellMeta.value ?? 0) > 0) {
+        record.periodicAmount = perPeriodCellMeta.value!;
+      }
+      if (rawBillingCycle) record.billingCycle = rawBillingCycle.slice(0, 60);
+      const periodCountMeta = parseStrictFinancialCell(
+        periodCountCol >= 0 ? cells[periodCountCol] : '',
+      );
+      if (periodCountMeta.kind === 'valid' && (periodCountMeta.value ?? 0) > 0) {
+        record.commitmentPeriods = periodCountMeta.value!;
+      }
+    }
 
     contracts.push(record);
   }

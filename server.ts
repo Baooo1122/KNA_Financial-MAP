@@ -21,6 +21,7 @@ import type {
 } from './src/domain/types.ts';
 import type { CfoSourceFileKey } from './src/domain/cfoExtensions.ts';
 import { fetchCfoExtensionsFromGoogleSheets } from './src/lib/cfoSheetsParser.ts';
+import { fetchNineTabFinancialOverviewReadOnly } from './src/lib/financialOverviewSheetsReader.ts';
 import {
   getServerSyncCapabilities,
   mintServerServiceAccountAccessToken,
@@ -369,6 +370,78 @@ export function createApiApp() {
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Lỗi máy chủ khi đọc các tab mở rộng CFO.';
+      res.status(500).json({
+        ok: false,
+        requestId: res.locals.requestId,
+        error: message,
+      });
+    }
+  });
+
+  /**
+   * Đọc CHỈ-ĐỌC (READ-ONLY) 9 tab từ 3 file Google Sheets nâng cấp
+   * (KNA_hop_dong, KNA_Ke_toan, KNA_Quy_chi_chung) bằng UNFORMATTED_VALUE + SERIAL_NUMBER.
+   * TUYỆT ĐỐI không ghi ngược, không thêm cột ID, không sửa công thức Google Sheets nguồn.
+   */
+  app.post('/api/financial-overview/read-sources', async (req: Request, res: Response) => {
+    try {
+      const authHeader = req.header('authorization') || '';
+      const userBearerToken = authHeader.toLowerCase().startsWith('bearer ')
+        ? authHeader.slice(7).trim()
+        : '';
+
+      const body = req.body as {
+        sources?: {
+          contractsFileUrl?: string;
+          accountingFileUrl?: string;
+          sharedFundFileUrl?: string;
+        };
+        workspace?: WorkspaceConfig;
+      };
+
+      if (!body || !body.workspace || !Array.isArray(body.workspace.entities)) {
+        res.status(400).json({
+          ok: false,
+          requestId: res.locals.requestId,
+          error: 'Thiếu thông tin workspace hoặc danh mục pháp nhân KNA.',
+        });
+        return;
+      }
+
+      let accessToken = userBearerToken;
+      if (!accessToken) {
+        const saToken = await mintServerServiceAccountAccessToken();
+        accessToken = saToken || '';
+      }
+      if (!accessToken) {
+        res.status(401).json({
+          ok: false,
+          requestId: res.locals.requestId,
+          error: 'Chưa có Google Access Token hợp lệ để đọc 3 file Google Sheets nguồn.',
+        });
+        return;
+      }
+
+      const bundle = await fetchNineTabFinancialOverviewReadOnly({
+        sources: {
+          contractsFileUrl: body.sources?.contractsFileUrl ?? body.workspace.driveLinks?.department?.url,
+          accountingFileUrl: body.sources?.accountingFileUrl ?? body.workspace.driveLinks?.accounting?.url,
+          sharedFundFileUrl: body.sources?.sharedFundFileUrl ?? body.workspace.driveLinks?.shared_fund?.url,
+        },
+        accessToken,
+        entities: body.workspace.entities,
+      });
+
+      res.json({
+        ok: true,
+        requestId: res.locals.requestId,
+        bundle,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Lỗi máy chủ khi đọc dữ liệu tài chính tổng quan từ 3 file nguồn.';
       res.status(500).json({
         ok: false,
         requestId: res.locals.requestId,

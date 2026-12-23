@@ -76,6 +76,7 @@ export type InvestmentAssetClass =
   | 'capital_project';
 
 export type DashboardWidgetId =
+  | 'financial_overview'
   | 'kpi_strip'
   | 'cashflow_13w'
   | 'revenue_mix'
@@ -92,6 +93,43 @@ export type DashboardWidgetId =
   | 'three_scenario_idle_cash';
 
 export type ExecutiveDashboardLens = 'consolidated' | 'cfo' | 'ceo';
+
+export type FinancialOverviewDataStatus =
+  | 'no_data'
+  | 'zero'
+  | 'unverified'
+  | 'unsynced'
+  | 'verified'
+  | 'error';
+
+export type CashSourceDimension =
+  | 'service_group'
+  | 'service_detail'
+  | 'contract_type'
+  | 'customer'
+  | 'entity';
+
+export interface MonthlyFinancialStatementRecord {
+  id: string;
+  monthKey: string; // YYYY-MM
+  entityId: string;
+  entityRaw?: string;
+  netRevenue: number | null; // C: Doanh thu thuần
+  costOfGoodsSold: number | null; // D: Giá vốn
+  netProfit: number | null; // E: Lợi nhuận sau thuế
+  ebit: number | null; // F: EBIT
+  interestExpense: number | null; // G: Lãi vay
+  currentAssets: number | null; // H: Tài sản ngắn hạn
+  nonCurrentAssets: number | null; // I: Tài sản dài hạn
+  currentLiabilities: number | null; // J: Nợ ngắn hạn
+  nonCurrentLiabilities: number | null; // K: Nợ dài hạn
+  equity: number | null; // L: Vốn chủ sở hữu
+  operatingCashFlow: number | null; // M: Lưu chuyển tiền thuần HĐKD
+  capex: number | null; // N: Chi mua tài sản cố định
+  autoCheckStatus: string; // O: Kiểm tra tự động ("Khớp", ...)
+  sourceDocument?: string; // P: Nguồn/chứng từ
+  rowNumber?: number;
+}
 
 export type DashboardPresetId = 'executive' | 'receivables_cost' | 'capital_treasury' | 'custom';
 
@@ -214,6 +252,32 @@ export interface ContractRecord extends SourceProvenanceFields {
   entityId: string;
   department: string;
   counterparty: string;
+  /** Mã khách hàng tách riêng (AC trên Danh mục hợp đồng) để tránh gộp sai theo tên gần giống */
+  customerCode?: string;
+  /** Nhóm dịch vụ chính thức (AD): Pháp lý / Thuế / Kế toán / Tài chính / AI – Công nghệ / Khác */
+  serviceGroup?: string;
+  /** Dịch vụ chi tiết (AU) */
+  serviceDetail?: string;
+  /** Trạng thái gia hạn (AV) */
+  renewalStatus?: string;
+  /** Người phụ trách thu (AE), tách biệt với người phụ trách HĐ (F) và phòng ban */
+  collectionOwner?: string;
+  /** Ngày hiệu lực (G) YYYY-MM-DD */
+  effectiveDate?: string;
+  /** Ngày kết thúc (H) YYYY-MM-DD */
+  endDate?: string;
+  /** Tiền mỗi kỳ (N) của hợp đồng định kỳ */
+  periodicAmount?: number;
+  /** Chu kỳ thu (O): Hằng tháng / Hằng quý / Nửa năm / Hằng năm */
+  billingCycle?: string;
+  /** Số kỳ cam kết (Q) */
+  commitmentPeriods?: number;
+  /** Kiểm soát CFO (AN) */
+  cfoControlStatus?: string;
+  /** Trạng thái hợp đồng (AA) */
+  contractStatus?: string;
+  /** Khóa hợp đồng (W) */
+  contractLockKey?: string;
   title: string;
   contractType?: ContractType;
   owner?: string;

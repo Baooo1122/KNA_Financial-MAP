@@ -44,6 +44,7 @@ import {
   type DashboardDrilldownKind,
 } from '../components/DashboardKpiDrilldownDrawer.tsx';
 import { FirstTimeIntroCard } from '../components/FirstTimeIntroCard.tsx';
+import { FinancialOverview } from '../components/FinancialOverview.tsx';
 import { InfoTooltip } from '../components/InfoTooltip.tsx';
 import { KnaEntityGlyph } from '../components/KnaBrandAssets.tsx';
 import { ReportScopeBar } from '../components/ReportScopeBar.tsx';
@@ -54,7 +55,11 @@ import {
 } from '../components/SystemStateBlocks.tsx';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog.ts';
 import { useFinance } from '../context/FinanceContext.tsx';
-import { DASHBOARD_PRESETS } from '../domain/demoData.ts';
+import { DASHBOARD_PRESETS, DEMO_MONTHLY_BCTC } from '../domain/demoData.ts';
+import {
+  computeExecutiveFinancialOverview,
+  type ExecutiveTimeRange,
+} from '../domain/financialOverview.ts';
 import {
   findRelatedAlertSuggestion,
   summarizeAlertCategories,
@@ -78,12 +83,14 @@ import {
   formatLiquidityMetricValue,
 } from '../domain/liquidityMetrics.ts';
 import type {
+  CashSourceDimension,
   ContractType,
   DashboardPresetId,
   DashboardWidgetConfig,
   DashboardWidgetId,
   ExecutiveDashboardLens,
   ExpensePlanType,
+  ForecastScenarioPreset,
   InvestmentAssetClass,
 } from '../domain/types.ts';
 
@@ -95,8 +102,14 @@ interface WidgetMeta {
 }
 
 const WIDGET_CATALOG: Record<DashboardWidgetId, WidgetMeta> = {
+  financial_overview: {
+    title: 'Executive Financial Overview (Power BI · 3 nguồn KNA)',
+    subtitle: '6 KPI điều hành, Cầu dòng tiền chống cộng trùng, Nguồn thu, Sức khỏe tài chính, Thanh khoản 13T, BCTC tháng & Hành động ưu tiên',
+    category: 'Điều hành tổng quan',
+    allowHalfWidth: false,
+  },
   kpi_strip: {
-    title: 'Chỉ số điều hành ưu tiên',
+    title: 'Chỉ số điều hành ưu tiên (bản rút gọn cũ)',
     subtitle: 'Số dư tiền theo sổ, đáy 13 tuần, còn phải thu / còn phải trả và cảnh báo ưu tiên',
     category: 'Ưu tiên 1–4',
     allowHalfWidth: false,
@@ -183,7 +196,7 @@ const WIDGET_CATALOG: Record<DashboardWidgetId, WidgetMeta> = {
 };
 
 const CFO_LENS_ORDER: DashboardWidgetId[] = [
-  'kpi_strip',
+  'financial_overview',
   'liquidity_shared_fund',
   'three_way_recon_fva',
   'budget_ap_obligations',
@@ -193,14 +206,10 @@ const CFO_LENS_ORDER: DashboardWidgetId[] = [
 ];
 
 const CEO_LENS_ORDER: DashboardWidgetId[] = [
-  'kpi_strip',
+  'financial_overview',
   'ar_aging_top5',
   'three_scenario_idle_cash',
-  'budget_ap_obligations',
-  'liquidity_shared_fund',
   'investment_snapshot',
-  'revenue_mix',
-  'entity_treasury',
 ];
 
 const ASSET_CLASS_LABELS: Record<InvestmentAssetClass, string> = {
@@ -220,6 +229,7 @@ const ASSET_CLASS_COLORS: Record<InvestmentAssetClass, string> = {
 export default function DashboardView() {
   const {
     workspace,
+    mode,
     currentUser,
     contracts,
     expenses,
@@ -246,6 +256,10 @@ export default function DashboardView() {
     isLoadingLedgers,
     lastSyncError,
     syncLiveGoogleSheetNow,
+    nineTabBundle,
+    isSyncingNineTab,
+    nineTabSyncError,
+    syncNineTabFinancialOverviewNow,
     resetCutoffDate,
     cfoAnalytics,
     cfoSafetyBufferAmount,
@@ -255,6 +269,10 @@ export default function DashboardView() {
   } = useFinance();
 
   const [executiveLens, setExecutiveLens] = useState<ExecutiveDashboardLens>('consolidated');
+  const [overviewMonthKey, setOverviewMonthKey] = useState<string>(() => cutoffDateISO.slice(0, 7));
+  const [overviewRange, setOverviewRange] = useState<ExecutiveTimeRange>('6m');
+  const [overviewDimension, setOverviewDimension] = useState<CashSourceDimension>('service_group');
+  const [overviewScenario, setOverviewScenario] = useState<ForecastScenarioPreset>('base');
   const [isCustomizing, setIsCustomizing] = useState(false);
   const [showWidgetDrawer, setShowWidgetDrawer] = useState(false);
   const [showMobileActionsMenu, setShowMobileActionsMenu] = useState(false);
@@ -887,8 +905,104 @@ export default function DashboardView() {
     scopedInvestments.length > 0 ||
     cashBridge.accountBalances.length > 0;
 
+  const availableOverviewMonths = useMemo(() => {
+    const months = new Set<string>([cutoffDateISO.slice(0, 7)]);
+    for (const tx of transactions) {
+      if (tx.date && tx.date.length >= 7) months.add(tx.date.slice(0, 7));
+    }
+    if (mode === 'live' && nineTabBundle) {
+      for (const tx of nineTabBundle.bankTransactions) {
+        if (tx.date && tx.date.length >= 7) months.add(tx.date.slice(0, 7));
+      }
+      for (const b of nineTabBundle.monthlyBctc) {
+        if (b.monthKey) months.add(b.monthKey);
+      }
+    } else if (mode === 'demo') {
+      for (const b of DEMO_MONTHLY_BCTC) months.add(b.monthKey);
+    }
+    return Array.from(months).sort().reverse().slice(0, 18);
+  }, [cutoffDateISO, transactions, mode, nineTabBundle]);
+
+  const executiveOverview = useMemo(
+    () =>
+      computeExecutiveFinancialOverview({
+        mode,
+        user: currentUser,
+        entities: workspace.entities,
+        entityFilter,
+        referenceDateISO: cutoffDateISO,
+        selectedMonthKey: overviewMonthKey,
+        selectedRange: overviewRange,
+        selectedDimension: overviewDimension,
+        selectedScenario: overviewScenario,
+        nineTabBundle: mode === 'live' ? nineTabBundle : null,
+        contracts,
+        expenses,
+        bankAccounts,
+        bankStatementCheckpoints,
+        transactions,
+        receiptAllocations,
+        investments,
+        cfoAnalytics,
+        cfoSafetyBufferAmount: cfoSafetyBufferAmount ?? 0,
+        monthlyBctcRecords: mode === 'demo' ? DEMO_MONTHLY_BCTC : [],
+      }),
+    [
+      mode,
+      currentUser,
+      workspace.entities,
+      entityFilter,
+      cutoffDateISO,
+      overviewMonthKey,
+      overviewRange,
+      overviewDimension,
+      overviewScenario,
+      nineTabBundle,
+      contracts,
+      expenses,
+      bankAccounts,
+      bankStatementCheckpoints,
+      transactions,
+      receiptAllocations,
+      investments,
+      cfoAnalytics,
+      cfoSafetyBufferAmount,
+    ],
+  );
+
   const renderWidgetBody = (widget: DashboardWidgetConfig) => {
     switch (widget.id) {
+      case 'financial_overview':
+        return (
+          <FinancialOverview
+            overview={executiveOverview}
+            lens={executiveLens}
+            user={currentUser}
+            entities={workspace.entities}
+            entityFilter={entityFilter}
+            onChangeEntityFilter={setEntityFilter}
+            selectedMonthKey={overviewMonthKey}
+            availableMonthOptions={availableOverviewMonths}
+            onChangeMonthKey={setOverviewMonthKey}
+            selectedRange={overviewRange}
+            onChangeRange={setOverviewRange}
+            selectedDimension={overviewDimension}
+            onChangeDimension={setOverviewDimension}
+            selectedScenario={overviewScenario}
+            onChangeScenario={setOverviewScenario}
+            isSyncing={isSyncingSheet || isSyncingNineTab}
+            lastSyncedAt={nineTabBundle?.fetchedAt || workspace.lastSheetsSyncAt}
+            nineTabSources={nineTabBundle?.sources ?? []}
+            nineTabError={nineTabSyncError}
+            onSyncNow={() => {
+              void syncLiveGoogleSheetNow(false, 'manual');
+              void syncNineTabFinancialOverviewNow(false);
+            }}
+            onNavigateTab={setActiveTab}
+            onOpenArchive={openArchiveView}
+          />
+        );
+
       case 'kpi_strip':
         return (
           <div className="space-y-3">
@@ -1938,6 +2052,14 @@ export default function DashboardView() {
             const colClass = widget.span === 12 ? 'lg:col-span-12' : 'lg:col-span-6';
             const isBeingDragged = draggedId === widget.id;
             const isDropTarget = dragOverId === widget.id && draggedId && draggedId !== widget.id;
+
+            if (widget.id === 'financial_overview' && !isCustomizing) {
+              return (
+                <div key={widget.id} className="lg:col-span-12">
+                  {renderWidgetBody(widget)}
+                </div>
+              );
+            }
 
             return (
               <article

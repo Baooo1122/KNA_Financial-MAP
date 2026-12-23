@@ -4632,13 +4632,13 @@ describe('11. Tối ưu UI/UX: Độ tươi dữ liệu 30 phút, Đáy 13 tuầ
     expect(DEMO_SYNC_BATCHES.every((b) => b.source === 'demo_sample')).toBe(true);
     expect(DEMO_SYNC_BATCHES.some((b) => b.source === 'live_sheet')).toBe(false);
 
-    // Thứ tự ưu tiên mặc định (P2.1): KPI Strip -> Cần xử lý -> Biểu đồ 13 tuần -> Đầu tư -> Phân tích bổ sung
+    // Thứ tự ưu tiên mặc định (Executive Financial Intelligence Upgrade): Financial Overview (thay thế KPI Strip cũ để tránh trùng lặp) -> Cần xử lý -> Biểu đồ 13 tuần -> Đầu tư
     const executiveOrder = DASHBOARD_PRESETS.executive.widgets
       .filter((w) => w.visible)
       .map((w) => w.id);
 
     expect(executiveOrder.slice(0, 4)).toEqual([
-      'kpi_strip',
+      'financial_overview',
       'action_required',
       'cashflow_13w',
       'investment_snapshot',

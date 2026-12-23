@@ -1,0 +1,124 @@
+KNA FINANCE HUB | YÊU CẦU TRIỂN KHAI TIẾP TRÊN GOOGLE AI STUDIO
+Phiên bản bàn giao ngày 23/12/2026
+
+Bạn là kỹ sư phụ trách trực tiếp dự án KNA Finance Hub. Hãy đọc mã hiện tại, lập kế hoạch gọn, sau đó thực sự chỉnh sửa mã, chạy kiểm thử, mở bản xem trước và sửa lỗi phát hiện được. Tiếp tục đến khi hoàn tất các bước có thể thực hiện. Dùng tiếng Việt cho giao diện và báo cáo bàn giao.
+
+Mục tiêu là để người quản lý hợp đồng, kế toán và người giữ quỹ chỉ cập nhật nghiệp vụ một lần trong Google Sheets. Finance Hub tự đọc, kiểm tra, đối chiếu, tính toán và chỉ rõ việc cần xử lý. CEO cần nhìn thấy tiền đang ở đâu, vì sao thay đổi, tuần nào có rủi ro và hành động nào cần ưu tiên. CFO cần truy ngược con số về đúng nguồn dữ liệu.
+
+1. XÁC NHẬN ĐÚNG MÃ NGUỒN TRƯỚC KHI SỬA
+
+Kho mã https://github.com/Baooo1122/KNA_Financial-MAP
+PR hiện có https://github.com/Baooo1122/KNA_Financial-MAP/pull/1
+Nhánh finance-hub/executive-20261223
+Commit đã rà soát 5f35d6389d2aee640e9162d33f3705032b927303
+Nhánh main tại mốc bàn giao 45d0d32278d7a4abc6db6aab94633a226f7b065c.
+
+Tại mốc bàn giao, PR #1 vẫn mở. Kiểm tra trạng thái hiện hành trước khi thực hiện. Nếu PR đã được hợp nhất, dùng phiên bản mới nhất có các thay đổi trên. Nếu chưa, dùng nhánh PR hoặc tiếp tục từ một nhánh làm việc dựa trên đó. Giữ các cập nhật mới hơn, không reset hay ghi đè việc của người khác. Không dùng repo có hậu tố _V2 hoặc bản AI Studio cũ làm nguồn chuẩn.
+
+Nếu không có Git, kiểm tra các tệp dưới đây trong dự án đã nhập. Nếu thiếu phần PR và không thể đọc GitHub, yêu cầu tôi nhập mã nguồn nhánh PR hoặc ZIP của đúng nhánh. Không tự dựng một website thay thế rồi báo là đã nâng cấp dự án.
+
+Các tệp thuộc PR cần đọc trước
+- src/domain/financialOverview.ts — bộ đọc tiêu đề, phép tính và các điều kiện kiểm soát.
+- src/components/FinancialOverview.tsx — nút Đọc 3 nguồn, báo cáo tháng, KPI và biểu đồ.
+- src/views/DashboardView.tsx — nơi gắn module, phân quyền, ngày chốt, bộ lọc và bố cục.
+- src/lib/googleSheetsSync.ts, src/domain/types.ts, src/domain/cfoExtensions.ts — nhóm dịch vụ, mã khách, trạng thái gia hạn và mapping sổ.
+- scripts/check-financial-overview.mjs — 8 kiểm thử nền. Chạy bằng Node 24 với lệnh node --test scripts/check-financial-overview.mjs.
+
+Đọc tiếp src/context/FinanceContext.tsx, src/server/syncOrchestrator.ts, src/components/CfoMasterWidgets.tsx, src/views/ManagementReportView.tsx, src/domain/managementReportEngine.ts, src/domain/liquidityMetrics.ts và phần Quản trị. Kiểm tra quyền, cơ chế lưu sổ, API đồng bộ, khóa kỳ, đường đi của từng con số và các test có sẵn. Tận dụng kiến trúc React, TypeScript, Vite, Tailwind, Recharts và Firebase của dự án. Giữ nguyên các nghiệp vụ cũ về hồ sơ, công nợ, đối soát, ngân sách, dự báo 13 tuần, đầu tư, tùy chỉnh bố cục và báo cáo.
+
+2. GIỚI HẠN LÀM VIỆC
+
+Ba Google Sheets gốc đã hoàn thiện phần cấu trúc. Đợt này chỉ nâng cấp website. Không sửa hay tạo lại các bảng, không thêm cột ID, không ghi ngược dữ liệu thử, không can thiệp quyền chia sẻ, không đổi quy tắc Firebase để mở quyền. Đường đọc phân tích phải là chỉ đọc. Kiểm tra để tránh gọi nhầm đường đồng bộ có chức năng tự ghi mã dòng. Không làm hỏng quy trình ghi có chủ đích ở những module hiện hữu.
+
+Đọc ba URL do quản trị viên cấu hình qua workspace.driveLinks.department.url, workspace.driveLinks.accounting.url và workspace.driveLinks.shared_fund.url. Không ghi cứng URL riêng tư, mã bảng, email, token hoặc hồ sơ khách hàng vào source, fixture, log hay prompt AI. Không truyền dữ liệu hợp đồng thô cho mô hình AI. Nếu thiếu quyền, hiển thị đúng nguồn cần kết nối và vẫn hoàn tất phần lập trình bằng fixture biệt lập. Không đưa dữ liệu demo vào giao diện dữ liệu thật.
+
+Chỉ làm trên bản làm việc và preview. Không tự merge main, triển khai production hay thay cấu hình dịch vụ đang chạy.
+
+3. HỢP ĐỒNG DỮ LIỆU ĐÃ ĐỐI CHIẾU VỚI SHEETS
+
+Nguồn là 9 tab chính bên dưới. Hàng 7 là tiêu đề, từ hàng 8 là dữ liệu, trừ BCTC tháng dùng hàng 1 và 2. Chữ cột là vị trí hiện tại để đối chiếu. Viết bộ ánh xạ theo tên tiêu đề đã chuẩn hóa Unicode, khoảng trắng, hoa thường và bí danh đã xác nhận. Nếu có tiêu đề trùng hoặc thiếu trường bắt buộc, nêu chính xác file, tab, tên cột và dừng chỉ tiêu bị ảnh hưởng. Không âm thầm đọc nhầm cột bên cạnh. Đọc cả ô công thức theo giá trị đã tính, dùng UNFORMATTED_VALUE và SERIAL_NUMBER. Xử lý ngày serial của Sheets, dd/mm/yyyy và ISO theo ngày nghiệp vụ Việt Nam. Kiểm tra ngày không tồn tại. Không dùng parseFloat trực tiếp trên chuỗi tiền dạng Việt Nam. Phân biệt ô trống, lỗi công thức, số 0 và giá trị thực. Đọc tới cuối vùng dữ liệu, bỏ dòng mẫu chỉ có dropdown mặc định hay công thức trống.
+
+A. KNA_hop_dong · department
+
+1) Danh mục hợp đồng A:AV
+B mã hợp đồng, C khách hàng, D pháp nhân ký, E loại hợp đồng, F người phụ trách, G:H hiệu lực và kết thúc. I:M điều khoản dự án. N tiền mỗi kỳ, O chu kỳ, P hạn kỳ đầu, Q số kỳ. U việc cần xử lý, V điều khoản, W khóa hợp đồng, X điều kiện lập lịch. AA trạng thái, AB link hồ sơ, AC mã khách hàng, AD nhóm dịch vụ, AE người phụ trách thu, AF ngày xác nhận vòng đời, AG mức chắc chắn. AL phải thu xác nhận, AM quá hạn, AN kiểm soát CFO, AO thu gộp, AP hoàn/đảo, AQ chờ điều kiện, AU dịch vụ chi tiết, AV trạng thái gia hạn.
+- Lưu customerCode, serviceGroup, serviceDetail, contractType, department, entityId và renewalStatus thành những trường riêng. Loại “Định kỳ” hoặc “Theo dự án” không được thay cho nhóm dịch vụ. Không lấy tên người phụ trách làm bộ phận.
+- Danh mục khách hàng cấp mã KH cố định. Cột AC tự lấy mã theo C. Nhóm AD đang tách Pháp lý, Thuế, Kế toán, Tài chính, AI – Công nghệ và Khác. AU dùng danh sách phụ thuộc vào AD từ tab Danh mục dịch vụ. Nếu thiếu liên kết, đưa vào “Chưa phân loại” hay “Chưa ghép” kèm cảnh báo.
+- Dùng khóa hợp đồng ổn định, ít nhất gồm pháp nhân và mã hợp đồng. Không gộp khách hàng theo tên gần giống. Không đếm trùng hợp đồng hay khoản công nợ lặp theo khách hàng tại AS.
+
+2) Tiền thực nhận A:Z
+B ngày, C pháp nhân, D mã hợp đồng, E kỳ, F tài khoản, G mã giao dịch, H số tiền phân bổ, K khóa sao kê gốc, P kiểm tra giao dịch, Q khóa đợt, S kiểm tra phân bổ. Chỉ dùng phân bổ hợp lệ tại S để gán tiền về hợp đồng, kiểm tra cùng nguồn, đúng pháp nhân và số tiền. Liên kết K với M của Giao dịch ngân hàng. Không cộng tiền ở hai tab thành hai lần thu. Nếu một giao dịch có nhiều phân bổ, tổng phải bằng hoặc nhỏ hơn tiền gốc. Phần thiếu để “Chưa ghép”, phần vượt tách ra rà soát. Ghi chú thanh toán không tạo giao dịch.
+
+B. KNA_Ke_toan · accounting
+
+3) Giao dịch ngân hàng A:V
+B ngày, C tài khoản, D mã giao dịch, E Thu/Chi, F nhóm, G độ lớn, L pháp nhân, M khóa, N:O kiểm tra, Q ghi đè, R bản chất CFO áp dụng, S đối ứng, T kiểm soát CFO, U dòng tiền ngoài đã xác minh có dấu.
+- Lấy U có dấu khi T = “Đủ điều kiện”, E và G phù hợp, R là Hoạt động, Đầu tư hoặc Tài trợ. Không đảo dấu lần hai. Tôn trọng R đã tính, không tự ghi đè Q. Đưa dòng thiếu khóa, sai dấu, chờ xác định, trùng khóa hoặc chưa xác minh vào danh sách cần rà. Khi trùng, cô lập cả nhóm xung đột thay vì giữ ngẫu nhiên dòng đầu.
+- Loại chuyển nội bộ và cấp/hoàn quỹ khi đã khớp đúng phạm vi hợp nhất. Cặp chưa khớp phải hiện cảnh báo. Phân biệt tiền nhận từ khách hàng và tiền vay, góp vốn, thu hồi đầu tư. Ghi rõ khoản hoàn tiền ở biểu đồ gộp hoặc ròng.
+
+4) Số dư tiền công ty A:AC
+B kỳ, C tài khoản, D:E số dư đầu và cuối, K tiền tệ, Q đối chiếu, W:X người và ngày xác nhận, Y tiền hạn chế, Z tiền khả dụng đã đối chiếu, AB pháp nhân, AC trạng thái tài khoản. Không trộn tiền tệ hay trùng một tài khoản, một kỳ, một pháp nhân. Không cộng NAV vào tiền. Không mặc định tài khoản thiếu số dư bằng 0.
+
+5) Chi phí cố định A:AF và 6) Chi đột xuất A:AG
+C pháp nhân, D mã khoản, I ngày dự kiến, J số dự kiến, K phát sinh, L trạng thái duyệt, N đã chi ghi nhận, Q hạn gốc, R lịch cập nhật, V số duyệt, X:Z các tầng nghĩa vụ, AA ngày vào dự báo, AB kiểm soát duyệt, AE ngoại lệ, AF tính chất áp dụng.
+- Cố định dùng B kỳ, F nhóm, S bộ phận/dự án. Đột xuất dùng B ngày đề nghị, S nhóm, AG đơn vị chịu phí. Không dùng phòng ban đề nghị làm bên hưởng chi.
+- AF tự áp quy tắc từ tab Quy tắc chi phí và ưu tiên AE. Các giá trị là Cố định, Biến đổi, Hỗn hợp, Không áp dụng, Chưa phân loại. Phân biệt kỳ phát sinh và bản chất định phí. Hiển thị riêng dự kiến, đã duyệt, phát sinh và thực trả. Dự toán không cộng vào dòng tiền đã chi.
+
+7) BCTC tháng A:P, hàng 1 tiêu đề
+A ngày đầu tháng, B pháp nhân, C doanh thu thuần, D giá vốn, E lợi nhuận sau thuế, F EBIT, G lãi vay, H tài sản ngắn hạn, I tài sản dài hạn, J nợ ngắn hạn, K nợ dài hạn, L vốn chủ, M lưu chuyển thuần hoạt động kinh doanh, N chi mua TSCĐ, O kiểm tra, P nguồn.
+- C:G và M:N là số riêng tháng theo VND. H:L là số cuối kỳ. Chỉ nhận khi O = “Khớp”. Kiểm tra độc lập tháng, pháp nhân, trùng kỳ, trường thiếu, G và N không âm và H + I = J + K + L. Khi có hai dòng cùng pháp nhân và kỳ, không dùng cả hai cho đến khi xử lý.
+- Tính lãi gộp C − D, biên gộp (C − D)/C, biên ròng E/C, FCF theo quy ước M − N, thanh toán hiện hành H/J, bao phủ lãi vay F/G. Không chia cho 0. Hiện báo cáo từng pháp nhân. Không cộng số dư qua nhiều tháng. Không tự nhận tổng nhiều đơn vị là báo cáo hợp nhất nếu chưa loại trừ nội bộ. Chỉ hiện ROA/ROE khi có mẫu số bình quân và kỳ lợi nhuận tương ứng, ghi rõ kỳ. Không suy đoán Quick Ratio, nợ vay hay lợi nhuận từng dịch vụ khi thiếu dữ liệu.
+
+C. KNA_Quy_chi_chung · shared_fund
+
+8) Nhật ký quỹ A:U
+B ngày, C mã, D loại, F nhóm chi, G tiền, K ID cố định, L nguồn, M đối ứng, O đơn vị hưởng chi/dự án, P ID gốc, Q xác nhận, R kiểm soát, S biến động tiền quỹ, T biến động ứng hộ, U chi ròng. Pháp nhân quỹ lấy từ cấu hình đã kiểm tra tại F6. Chỉ ghi nhận dòng đủ điều kiện. Chi/Hoàn chi từ Tiền quỹ dùng S có dấu. Ứng hộ cá nhân theo dõi nghĩa vụ riêng. Chỉ tính tiền công ty thực ra khi bù ứng qua ngân hàng hoặc nguồn thực trả đã xác minh, đúng một lần.
+
+9) Chốt quỹ tháng A:AA
+B tháng, P tiền quỹ đầu sổ, R tiền quỹ cuối sổ, Q và S ứng hộ đầu/cuối, T:U sai lệch, W xác nhận, X kiểm soát. Đối chiếu dòng tiền theo P và R, không cộng khoản ứng hộ thành tiền mặt công ty.
+
+4. LUỒNG ĐỒNG BỘ VÀ PHÂN QUYỀN
+
+PR #1 đang có bộ đọc 9 tab riêng, cần nhấn “Đọc 3 nguồn”. Rà lại cách tích hợp với đồng bộ chính để người dùng không phải thao tác hai lần. Dùng chung hành động “Đồng bộ” và trạng thái cập nhật. Ưu tiên tận dụng API và lớp xác thực hiện có sau khi kiểm tra quyền. Tự cập nhật khi vào Tổng quan nếu cấu hình và quyền cho phép. Chống gửi trùng, bỏ kết quả cũ khi đổi tài khoản, phạm vi hoặc kỳ. Không để cache của người này hiện cho người khác. Không làm mất dữ liệu đồng bộ thành công khi một nguồn lỗi, chỉ hiển thị bản cũ có nhãn thời gian nếu cùng người và cùng phạm vi còn quyền. Sau thu hồi quyền phải xóa nội dung liên quan.
+
+Tách rõ hai lớp: số liệu lịch sử theo kỳ và số liệu hiện tại theo ngày chốt. Hợp nhất bộ đọc về một mô hình chuẩn, xác định mỗi chỉ tiêu lấy từ nguồn nào. Không cộng sổ trong database và dòng Sheets tương ứng vào cùng phép tính. Hiện thời gian cập nhật và độ đầy đủ từng nguồn. Nếu số A1, dự báo hoặc công nợ dùng snapshot khác ngày, hiển thị ngày tương ứng và cảnh báo. Không ghép các kỳ thành một báo cáo có vẻ khớp.
+
+Giữ nguyên giới hạn hiện có của module hợp nhất. Chỉ admin hoặc finance đang hoạt động và không giới hạn pháp nhân/phòng ban mới đọc toàn bộ. Không tự thêm vai trò CEO hoặc tăng quyền. CEO View là bố cục hiển thị. Chặn truy cập từ tầng dữ liệu, không chỉ ẩn nút. Với phạm vi hẹp, chỉ hiển thị dữ liệu được phép và tính lại đúng phạm vi hoặc ẩn tính năng chưa hỗ trợ. Trả lỗi đọc được cho 401, 403, thiếu tab, thiếu liên kết và sai cấu trúc. Không lộ token hay nội dung nhạy cảm trong thông báo.
+
+5. HOÀN THIỆN MÀN HÌNH ĐIỀU HÀNH
+
+Nâng cấp FinancialOverview ngay trong DashboardView. Tránh hai khối KPI lặp lại trên cùng màn hình. Giữ quyền tùy chỉnh của người dùng, tránh đổi bố cục họ đã lưu. Bố cục mới học cách đọc của dashboard Power BI, dùng số liệu nguồn thật và nhận diện KNA. Nền sáng #F5F7FB, thẻ trắng, Indigo #232B78, Cyan #1D95D2, cam #E08642. Màu cảnh báo có kèm chữ hoặc biểu tượng. Đơn vị Việt Nam, số tiền canh phải, số chi tiết hiện trong tooltip. Kiểm tra màn hình 1440, 1280, 768 và 390 px, không cắt số hay tràn ngang toàn trang.
+
+Thứ tự hiển thị
+- Thanh lọc pháp nhân, ngày chốt, kỳ, kỳ so sánh, kịch bản và trạng thái nguồn. Áp dụng nhất quán hoặc nêu rõ ngoại lệ. So sánh tháng đang chạy với cùng số ngày tháng trước, không so một phần kỳ với cả kỳ mà không ghi chú.
+- Sáu thẻ gồm A1 đã xác minh, thực thu, thực chi, dòng tiền ròng, nợ quá hạn, đáy 13 tuần. Có thay đổi so kỳ, xu hướng nhỏ nếu đủ điểm và bấm mở chi tiết. Với số âm, số gốc bằng 0 hoặc chưa đủ lịch sử, hiển thị chênh lệch tuyệt đối hoặc dấu gạch ngang đúng ngữ cảnh. Không tạo xu hướng giả.
+- Waterfall từ số dư ngân hàng và tiền quỹ đầu kỳ qua hoạt động, đầu tư, tài trợ đến cuối kỳ tính toán. Cuối kỳ đối chiếu số dư ngân hàng cộng quỹ thực tế theo sổ. Hiện số lệch, trạng thái kiểm soát và nút xem dòng gây lệch. Giữa tháng không so với số dư cuối tháng. Cảnh báo nếu thiếu tài khoản, thiếu quỹ, chưa đối soát hay có nhiều tiền tệ. Không dùng một khoản tự điều chỉnh để ép khớp.
+- Biểu đồ thực thu, thực chi và tiền ròng 3/6/12 tháng, từ đầu năm hoặc kỳ tùy chọn. Tách lịch sử với dự báo ba kịch bản 13 tuần. Phân biệt thực thu với doanh thu, chi tiền với chi phí và tiền ròng với lợi nhuận.
+- Cơ cấu thực thu theo nhóm dịch vụ, dịch vụ chi tiết, loại hợp đồng và khách hàng. Dùng biểu đồ tỷ trọng kèm bảng số tiền, phần trăm, thay đổi và “Chưa ghép”. Không bỏ phần chưa ghép ra khỏi mẫu số. Nếu tiền hoàn làm số âm, dùng biểu đồ cột và tách thu gộp, hoàn, thu ròng. Top 5 theo mã khách hàng, hiện cả tỷ lệ đã phân bổ và nhóm chưa biết mã. Bấm vào nhóm mở các phân bổ và sao kê trong phạm vi được phép.
+- Sức khỏe dòng tiền gồm phí định kỳ, mức bao phủ định phí, thời gian duy trì, tỷ lệ nợ quá hạn và độ chính xác dự báo nếu đủ lịch sử. Phí định kỳ quy tháng lấy N chia 1, 3, 6, 12 cho Hằng tháng, Hằng quý, Nửa năm, Hằng năm. Chỉ dùng hợp đồng định kỳ còn hiệu lực, đúng trạng thái và đủ căn cứ. Thiếu điều kiện thì cảnh báo, không suy ra từ ghi chú. Cảnh báo gia hạn theo mốc 30, 60, 90 ngày không trùng nhóm. Không biến dự kiến gia hạn thành tiền cam kết.
+- Tỷ lệ bao phủ = phí định kỳ đủ căn cứ / định phí tháng. Công khai dùng định phí dự kiến hay đã duyệt, không trộn thiếu chú thích. Nếu thiếu phí, còn khoản hỗn hợp chưa tách, chi chưa phân loại hoặc mẫu số không hợp lệ thì báo “Chưa đủ dữ liệu”. Có thể hiển thị riêng tổng phần đã xác minh. Thời gian duy trì = A1 / chi tiền hoạt động bình quân của ba tháng đã chốt gần nhất. Một giao dịch trong tháng không chứng minh tháng đó đã đủ dữ liệu. Không dùng lỗi không liên quan để ẩn một KPI hợp lệ.
+- BCTC tháng có khu vực riêng, thể hiện doanh thu, lợi nhuận, tiền tự do, tài sản, nguồn vốn và tỷ số tính được. Có trạng thái thiếu báo cáo và đường dẫn nguồn cho người có quyền.
+- Hiện tối đa 3–5 việc ưu tiên theo số tiền và hạn xử lý, gồm tình huống, tác động, hành động, người phụ trách nếu có và nút mở đúng chứng từ. Không suy diễn nguyên nhân. Quy tắc tính và lựa chọn cảnh báo chạy trong code, AI chỉ được diễn giải dữ liệu tổng hợp được phép. Luôn có phương án hiển thị khi AI không hoạt động.
+- Tận dụng báo cáo quản trị và chức năng in để tạo bản điều hành một trang A4 có kỳ, phạm vi và trạng thái kiểm chứng. Không mở quyền xuất cho người thiếu quyền.
+
+6. NGHIỆM THU BẰNG DỮ LIỆU GIẢ LẬP RIÊNG
+
+Tạo fixture trong test hoặc môi trường demo tách biệt. Không đưa vào Sheets gốc. Kiểm tra cả bộ đọc với tiêu đề thật, logic tính toán và giao diện sau khi bấm đồng bộ.
+
+Ca A. Đầu kỳ ngân hàng 1.000 triệu đồng, quỹ 0. Thu hợp đồng 100, chi hoạt động qua ngân hàng 12, chi đầu tư 8, chuyển ngân hàng sang quỹ 50 đã khớp, quỹ chi tiền mặt 35. Kết quả thực thu 100, thực chi 55, hoạt động ròng +53, đầu tư −8, tài trợ 0, tổng biến động +45. Ngân hàng cuối kỳ 1.030, quỹ 15, tổng 1.045, lệch 0. Một khoản ứng hộ chưa bù không làm giảm tiền công ty lần nữa.
+
+Ca B. Một khoản thu 100 chia 40 và 60 cho hai hợp đồng. Tổng chỉ là 100. Nếu phân bổ 120 thì chặn ghi nhận sai theo nhóm, báo vượt 20 và giữ tiền thật đúng 100. Nếu chỉ ghép 70, giữ 30 ở “Chưa ghép”. Kiểm thử trùng khóa, cùng mã hợp đồng khác pháp nhân, hoàn thu và đối ứng chưa khớp.
+
+Ca C. Phí 300 triệu mỗi quý quy đổi 100 triệu/tháng, định phí 125 triệu/tháng. Kết quả 80%, thiếu 25 triệu. Thử thêm Nửa năm và Hằng năm. Thiếu ngày hiệu lực, chu kỳ, số tiền hoặc định phí hỗn hợp chưa tách thì không công bố tỷ lệ chắc chắn.
+
+Ca D. BCTC tháng theo triệu đồng. Doanh thu 100, giá vốn 60, lợi nhuận sau thuế 20, EBIT 30, lãi vay 5, tài sản ngắn/dài hạn 100/80, nợ ngắn/dài hạn 50/30, vốn chủ 100, dòng tiền hoạt động 28, chi mua tài sản 6. Kỳ vọng lãi gộp 40, biên ròng 20%, thanh toán hiện hành 2 lần, bao phủ lãi vay 6 lần, FCF 22, tài sản 180. Thử thêm vốn chủ 99, trùng kỳ, lãi vay âm, tháng giữa kỳ, mẫu số 0, dữ liệu thiếu và lỗi công thức.
+
+Ca E. Mỗi file thiếu quyền lần lượt, sai tiêu đề, thời gian tải chậm, yêu cầu cũ trả về sau khi đổi bộ lọc, phiên hết hạn, đổi vai trò, quỹ chưa chốt, tháng chưa nhập liệu và không có dữ liệu lịch sử. Không có giao dịch không đồng nghĩa tiền bằng 0. Kiểm tra demo không rò vào live. Bấm KPI, lọc, mở chi tiết, quay lại và xuất báo cáo đúng quyền.
+
+7. CÁCH BÀN GIAO
+
+Chạy kiểm tra dependency theo lockfile. Đọc package.json rồi chạy node --test scripts/check-financial-overview.mjs, npm run lint, npm test và npm run build hoặc lệnh tương đương của repo. Chạy thêm test mới và kiểm tra preview desktop, mobile. Không đánh dấu thành công nếu chỉ bundle được một module hoặc thay dependency bằng mock. Nếu môi trường thiếu dịch vụ thật, báo rõ kiểm thử nào dùng mock và điều gì chưa xác minh.
+
+Khi hoàn tất, trả lời bằng tiếng Việt, gồm phiên bản nền, file đã sửa, kết quả test thực tế, ảnh preview nếu có, cách mở màn hình mới, các bước cấu hình còn thiếu, giới hạn và cách quay lại bản trước. Đánh dấu rõ phần đã chạy được trên preview, phần chưa kiểm chứng bằng dữ liệu thật và phần chưa triển khai. Không báo đã cập nhật website đang chạy khi mới sửa mã nguồn.
+
+Bắt đầu ngay bằng việc xác nhận phiên bản dự án và kiểm tra đường đi dữ liệu. Sau đó triển khai lần lượt, không dừng ở bản kế hoạch.

@@ -72,6 +72,7 @@ import {
   type InvestmentAssetLiquidityTier,
   type InvestmentHorizonWeeks,
 } from '../domain/idleCashEngine.ts';
+import type { NineTabReadOnlyBundle } from '../domain/financialOverview.ts';
 import type { SheetSyncPlan } from '../domain/syncPlan.ts';
 import type {
   AllowedEmailRecord,
@@ -617,6 +618,10 @@ interface FinanceContextValue {
   updateIdleCashPolicy: (patch: Partial<IdleCashPolicyConfig>) => void;
   isSyncingCfoExtensions: boolean;
   syncCfoExtensionsNow: (silent?: boolean) => Promise<void>;
+  nineTabBundle: NineTabReadOnlyBundle | null;
+  isSyncingNineTab: boolean;
+  nineTabSyncError: string | null;
+  syncNineTabFinancialOverviewNow: (silent?: boolean) => Promise<void>;
   reloadFullLiveLedgers: (silent?: boolean) => Promise<void>;
   refreshServerSyncCapabilities: () => Promise<void>;
   syncLiveGoogleSheetNow: (silent?: boolean, trigger?: SyncTriggerSource) => Promise<void>;
@@ -827,6 +832,9 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     createEmptyCfoExtensionBundle('live_not_configured'),
   );
   const [isSyncingCfoExtensions, setIsSyncingCfoExtensions] = useState(false);
+  const [liveNineTabBundle, setLiveNineTabBundle] = useState<NineTabReadOnlyBundle | null>(null);
+  const [isSyncingNineTab, setIsSyncingNineTab] = useState(false);
+  const [nineTabSyncError, setNineTabSyncError] = useState<string | null>(null);
   const [liveCompleteness, setLiveCompleteness] = useState<
     Record<PaginatedLedgerCollection, CollectionCompletenessEntry>
   >(() => createInitialCompleteness(false));
@@ -838,6 +846,8 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   const loadingLedgersRef = useRef(false);
   const initialLiveSyncKeyRef = useRef<string | null>(null);
   const liveSessionSeqRef = useRef(0);
+  const nineTabRequestSeqRef = useRef(0);
+  const nineTabInFlightRef = useRef(false);
   const liveUserRoleRef = useRef<UserProfile['role'] | null>(null);
 
   useEffect(() => {
@@ -866,6 +876,11 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 
   const clearLiveState = useCallback(() => {
     liveSessionSeqRef.current += 1;
+    nineTabRequestSeqRef.current += 1;
+    nineTabInFlightRef.current = false;
+    setLiveNineTabBundle(null);
+    setIsSyncingNineTab(false);
+    setNineTabSyncError(null);
     if (layoutSaveTimerRef.current) {
       window.clearTimeout(layoutSaveTimerRef.current);
       layoutSaveTimerRef.current = null;
@@ -1253,6 +1268,12 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 
   const applyModeChange = useCallback(
     (nextMode: AppMode) => {
+      nineTabRequestSeqRef.current += 1;
+      nineTabInFlightRef.current = false;
+      setNineTabSyncError(null);
+      if (nextMode === 'demo') {
+        setLiveNineTabBundle(null);
+      }
       setPendingDemoSwitchConfirm(false);
       setCutoffDateOverride(null);
       setSelectedYearOverride(null);
@@ -1840,6 +1861,125 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     [mode, liveUser, workspace, serverSyncCapabilities, notify],
   );
 
+  const syncNineTabFinancialOverviewNow = useCallback(
+    async (silent = false) => {
+      if (mode === 'demo') {
+        if (!silent) {
+          notify(
+            'info',
+            'Đang ở chế độ Dữ liệu mẫu: toàn bộ dữ liệu Tổng quan tài chính (kèm BCTC tháng mẫu) đã sẵn sàng.',
+          );
+        }
+        return;
+      }
+      if (!liveUser || !liveUser.active) return;
+      if (nineTabInFlightRef.current) return;
+
+      const contractsUrl = (workspace.driveLinks?.department?.url ?? '').trim();
+      const accountingUrl = (workspace.driveLinks?.accounting?.url ?? '').trim();
+      const sharedFundUrl = (workspace.driveLinks?.shared_fund?.url ?? '').trim();
+      if (!contractsUrl && !accountingUrl && !sharedFundUrl) {
+        if (!silent) {
+          notify(
+            'info',
+            'Chưa cấu hình đường dẫn 3 file Google Sheets nguồn (Hợp đồng · Kế toán · Quỹ chung) trong Quản trị.',
+          );
+        }
+        return;
+      }
+
+      const token = getSheetsAccessToken();
+      const hasServerSa = Boolean(serverSyncCapabilities?.serverServiceAccountConfigured);
+      if (!token && !hasServerSa) {
+        const msg = 'Cần kết nối quyền Google Sheets (Read-only) để đồng bộ 3 file nguồn nâng cấp.';
+        setNineTabSyncError(msg);
+        if (!silent) notify('error', msg);
+        return;
+      }
+
+      const requestSeq = ++nineTabRequestSeqRef.current;
+      const sessionAtStart = liveSessionSeqRef.current;
+      nineTabInFlightRef.current = true;
+      setIsSyncingNineTab(true);
+      setNineTabSyncError(null);
+
+      try {
+        const res = await fetch('/api/financial-overview/read-sources', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            sources: {
+              contractsFileUrl: contractsUrl,
+              accountingFileUrl: accountingUrl,
+              sharedFundFileUrl: sharedFundUrl,
+            },
+            workspace,
+          }),
+        });
+        const json = (await res.json()) as {
+          ok?: boolean;
+          bundle?: NineTabReadOnlyBundle;
+          error?: string;
+        };
+
+        // Chặn stale response khi người dùng đã đổi tài khoản, đổi chế độ hoặc gửi yêu cầu mới hơn
+        if (
+          requestSeq !== nineTabRequestSeqRef.current ||
+          sessionAtStart !== liveSessionSeqRef.current
+        ) {
+          return;
+        }
+
+        if (!res.ok || !json.ok || !json.bundle) {
+          const errMsg = json.error || 'Không thể đọc 3 file Google Sheets nguồn cho Tổng quan tài chính.';
+          setNineTabSyncError(errMsg);
+          if (!silent) notify('error', errMsg);
+          return;
+        }
+
+        const okSources = json.bundle.sources.filter((s) => s.ok).length;
+        const failedSources = json.bundle.sources.filter((s) => s.configured && !s.ok);
+        if (okSources > 0) {
+          setLiveNineTabBundle(json.bundle);
+        }
+        if (failedSources.length > 0) {
+          const warnMsg = failedSources
+            .map((s) => `${s.label}: ${s.error || 'không đọc được'}`)
+            .join(' · ');
+          setNineTabSyncError(warnMsg);
+          if (!silent) notify('info', `Đồng bộ ${okSources}/3 file nguồn thành công (${warnMsg}).`);
+        } else if (!silent) {
+          notify(
+            'success',
+            `Đã đồng bộ chỉ-đọc thành công ${okSources}/3 file Google Sheets nâng cấp.`,
+          );
+        }
+      } catch (err) {
+        if (
+          requestSeq !== nineTabRequestSeqRef.current ||
+          sessionAtStart !== liveSessionSeqRef.current
+        ) {
+          return;
+        }
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Lỗi kết nối khi đọc 3 file Google Sheets cho Tổng quan tài chính.';
+        setNineTabSyncError(msg);
+        if (!silent) notify('error', msg);
+      } finally {
+        if (requestSeq === nineTabRequestSeqRef.current) {
+          nineTabInFlightRef.current = false;
+          setIsSyncingNineTab(false);
+        }
+      }
+    },
+    [mode, liveUser, workspace, serverSyncCapabilities, notify],
+  );
+
   // Đầu mối đồng bộ tin cậy:
   // 1) Chiếm khóa phân tán `sync_state/live_sheet` + kiểm tra lạc quan `expectedPublishedVersion` + ghi `sync_batches` (`in_progress`)
   // 2) Gọi đầu mối máy chủ `POST /api/sync/prepare` (single-flight + retry/backoff + kiểm định 5 tab + tính diff & KPI)
@@ -2370,8 +2510,9 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
             summary,
           );
         }
-        // Chạy song song đồng bộ 11 tab mở rộng CFO từ 3 file nguồn (không chặn luồng 5 tab lõi)
+        // Chạy song song đồng bộ 11 tab mở rộng CFO & bộ 9 tab Tổng quan điều hành (chỉ đọc, không chặn 5 tab lõi)
         void syncCfoExtensionsNow(true);
+        void syncNineTabFinancialOverviewNow(true);
       } catch (err) {
         const classified = classifySyncError(err, currentStage);
         setLastSyncError(classified.message);
@@ -2441,6 +2582,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       serverSyncCapabilities,
       reloadFullLiveLedgers,
       syncCfoExtensionsNow,
+      syncNineTabFinancialOverviewNow,
       notify,
     ],
   );
@@ -4351,6 +4493,10 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     updateIdleCashPolicy,
     isSyncingCfoExtensions,
     syncCfoExtensionsNow,
+    nineTabBundle: mode === 'live' ? liveNineTabBundle : null,
+    isSyncingNineTab,
+    nineTabSyncError: mode === 'live' ? nineTabSyncError : null,
+    syncNineTabFinancialOverviewNow,
     reloadFullLiveLedgers,
     refreshServerSyncCapabilities,
     syncLiveGoogleSheetNow,
