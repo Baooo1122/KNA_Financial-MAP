@@ -2641,24 +2641,33 @@ describe('6. Sửa thu hồi quyền, vai trò thống nhất & ràng buộc ch�
     expect(unverified.allowed).toBe(false);
     if (!unverified.allowed) expect(unverified.revocationCode).toBe('unverified_email');
 
-    // Tài khoản admin gốc của dự án (anhanknguyen05@gmail.com) luôn được giữ nguyên quyền admin
-    expect(BOOTSTRAP_ADMIN_EMAIL).toBe('anhanknguyen05@gmail.com');
-    expect(isBootstrapAdminEmail('AnhanKNguyen05@gmail.com')).toBe(true);
-    const rootAccess = resolveEffectiveSessionAccess({
-      authUid: 'uid-root',
+    // V2.2: Tài khoản Root Admin duy nhất là baophamgia.work@gmail.com; anhanknguyen05@gmail.com đã bị loại bỏ hoàn toàn đặc quyền mặc định
+    expect(BOOTSTRAP_ADMIN_EMAIL).toBe('baophamgia.work@gmail.com');
+    expect(isBootstrapAdminEmail('AnhanKNguyen05@gmail.com')).toBe(false);
+    expect(isBootstrapAdminEmail('BaoPhamGia.Work@gmail.com')).toBe(true);
+    const removedOldAccess = resolveEffectiveSessionAccess({
+      authUid: 'uid-old-admin',
       authEmail: 'AnhanKNguyen05@gmail.com',
       allowRecord: null,
       userProfile: null,
     });
-    expect(rootAccess.allowed).toBe(true);
-    if (rootAccess.allowed) {
-      expect(rootAccess.isBootstrapAdmin).toBe(true);
-      expect(rootAccess.effectiveRole).toBe('admin');
-      expect(rootAccess.canExportMaster).toBe(true);
+    expect(removedOldAccess.allowed).toBe(false);
+
+    const prodAdminAccess = resolveEffectiveSessionAccess({
+      authUid: 'uid-prod-admin',
+      authEmail: 'baophamgia.work@gmail.com',
+      allowRecord: null,
+      userProfile: null,
+    });
+    expect(prodAdminAccess.allowed).toBe(true);
+    if (prodAdminAccess.allowed) {
+      expect(prodAdminAccess.isBootstrapAdmin).toBe(true);
+      expect(prodAdminAccess.effectiveRole).toBe('admin');
+      expect(prodAdminAccess.canExportMaster).toBe(true);
     }
   });
 
-  it('chặn người dùng tự sửa role/active/phạm vi quyền, chặn Member quản lý tài khoản, và bảo vệ admin gốc khỏi bị xóa/khóa/hạ quyền', () => {
+  it('chặn người dùng tự sửa role/active/phạm vi quyền, chặn Member quản lý tài khoản, và bảo vệ Root Admin duy nhất khỏi bị xóa/khóa/hạ quyền', () => {
     // Tự cập nhật hồ sơ cá nhân: chỉ được phép sửa displayName và updatedAt
     expect(canUserSelfUpdateProfileKeys(['displayName', 'updatedAt'])).toBe(true);
     expect(canUserSelfUpdateProfileKeys(['displayName'])).toBe(true);
@@ -2676,18 +2685,18 @@ describe('6. Sửa thu hồi quyền, vai trò thống nhất & ràng buộc ch�
     });
     expect(memberTryAdd.ok).toBe(false);
 
-    // Admin cũng không được xóa, khóa hoặc hạ vai trò admin gốc anhanknguyen05@gmail.com
+    // Admin không được xóa, khóa hoặc hạ vai trò Root Admin duy nhất baophamgia.work@gmail.com
     expect(
       validateAdminAllowlistMutation({
         actorRole: 'admin',
-        targetEmail: 'anhanknguyen05@gmail.com',
+        targetEmail: 'baophamgia.work@gmail.com',
         action: 'delete',
       }).ok
     ).toBe(false);
     expect(
       validateAdminAllowlistMutation({
         actorRole: 'admin',
-        targetEmail: 'ANHANKNGUYEN05@GMAIL.COM',
+        targetEmail: 'BAOPHAMGIA.WORK@GMAIL.COM',
         action: 'upsert',
         nextRole: 'admin',
         nextActive: false,
@@ -2696,12 +2705,20 @@ describe('6. Sửa thu hồi quyền, vai trò thống nhất & ràng buộc ch�
     expect(
       validateAdminAllowlistMutation({
         actorRole: 'admin',
-        targetEmail: 'anhanknguyen05@gmail.com',
+        targetEmail: 'baophamgia.work@gmail.com',
         action: 'upsert',
         nextRole: 'member',
         nextActive: true,
       }).ok
     ).toBe(false);
+    // Tài khoản cũ anhanknguyen05@gmail.com KHÔNG còn được bảo vệ như Root Admin (có thể xóa/thu hồi bình thường)
+    expect(
+      validateAdminAllowlistMutation({
+        actorRole: 'admin',
+        targetEmail: 'anhanknguyen05@gmail.com',
+        action: 'delete',
+      }).ok
+    ).toBe(true);
 
     // Admin được phép quản lý tài khoản khác bình thường
     expect(
@@ -2727,14 +2744,16 @@ describe('6. Sửa thu hồi quyền, vai trò thống nhất & ràng buộc ch�
     const rulesPath = path.resolve(process.cwd(), 'firestore.rules');
     const rulesSource = fs.readFileSync(rulesPath, 'utf8');
 
-    // 1. Giữ nguyên admin gốc dự án, không thay bằng email khác
-    expect(rulesSource).toContain("request.auth.token.email.lower() == 'anhanknguyen05@gmail.com'");
+    // 1. Root Admin duy nhất baophamgia.work@gmail.com; loại bỏ hoàn toàn anhanknguyen05@gmail.com khỏi firestore.rules
+    expect(rulesSource).not.toContain('anhanknguyen05@gmail.com');
+    expect(rulesSource).toContain("request.auth.token.email.lower() == 'baophamgia.work@gmail.com'");
     expect(rulesSource).toContain('function preservesRootBootstrapAdmin');
 
-    // 2. Nguồn phân quyền hiệu lực duy nhất từ allowed_emails
+    // 2. Nguồn phân quyền hiệu lực duy nhất từ allowed_emails & kiểm tra workspace_members chưa bị thu hồi
     expect(rulesSource).toContain('function hasEffectiveAccess()');
     expect(rulesSource).toContain('function isEffectiveAdmin()');
     expect(rulesSource).toContain('function isEffectiveTeamMember()');
+    expect(rulesSource).toContain('function isMemberNotRevoked()');
 
     // 3. Chặn người dùng tự sửa role / active / canExportMaster / scopes trên users/{userId}
     expect(rulesSource).toContain("affectedKeys().hasOnly(['displayName', 'updatedAt'])");

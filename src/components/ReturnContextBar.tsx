@@ -1,6 +1,7 @@
 import React from 'react';
 import { ArrowLeft, X } from 'lucide-react';
 import { useFinance } from '../context/FinanceContext.tsx';
+import { AlertBanner, Button } from '../design-system/index.ts';
 
 interface ReturnContextBarProps {
   /** Gọi khi người dùng muốn xóa bộ lọc bản ghi đích phát sinh từ cảnh báo. */
@@ -9,8 +10,7 @@ interface ReturnContextBarProps {
 }
 
 /**
- * Thanh ngữ cảnh điều hướng từ cảnh báo (P2.2):
- * Giúp người dùng biết rõ đang xem bản ghi đích từ đâu và có thể quay lại ngữ cảnh trước trong 1 chạm.
+ * Thanh ngữ cảnh điều hướng từ cảnh báo — chuẩn hóa bằng AlertBanner & Button (V2.4).
  */
 export function ReturnContextBar({
   onClearTargetFilter,
@@ -25,38 +25,35 @@ export function ReturnContextBar({
   if (!navigationReturnContext) return null;
 
   return (
-    <div
-      role="status"
-      className="rounded-xl border border-[#1577AA]/30 bg-[#EDF7FD] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-sm"
-    >
-      <div className="flex flex-wrap items-center gap-2 min-w-0">
-        <button
-          type="button"
-          onClick={returnToPreviousContext}
-          className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[7px] bg-[#232B78] hover:bg-[#1B2261] text-white text-xs font-semibold transition-colors cursor-pointer shrink-0"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-          Quay lại {navigationReturnContext.fromLabel}
-        </button>
-        <span className="text-xs sm:text-sm text-[#1F2937] leading-snug">
-          {navigationReturnContext.note}
-        </span>
-      </div>
-      <div className="flex items-center gap-2 shrink-0">
-        {onClearTargetFilter && (
-          <button
-            type="button"
-            onClick={() => {
-              onClearTargetFilter();
-              clearNavigationReturnContext();
-            }}
-            className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] border border-[#1577AA]/30 bg-white hover:bg-[#F7F9FC] text-xs font-semibold text-[#232B78] cursor-pointer"
+    <AlertBanner
+      tone="info"
+      actions={
+        <>
+          <Button
+            variant="primary"
+            size="sm"
+            leftIcon={<ArrowLeft className="w-3.5 h-3.5" />}
+            onClick={returnToPreviousContext}
           >
-            <X className="w-3.5 h-3.5" aria-hidden="true" />
-            {clearFilterLabel}
-          </button>
-        )}
-      </div>
-    </div>
+            Quay lại {navigationReturnContext.fromLabel}
+          </Button>
+          {onClearTargetFilter && (
+            <Button
+              variant="secondary"
+              size="sm"
+              leftIcon={<X className="w-3.5 h-3.5" />}
+              onClick={() => {
+                onClearTargetFilter();
+                clearNavigationReturnContext();
+              }}
+            >
+              {clearFilterLabel}
+            </Button>
+          )}
+        </>
+      }
+    >
+      {navigationReturnContext.note}
+    </AlertBanner>
   );
 }

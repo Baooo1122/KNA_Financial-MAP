@@ -15,6 +15,7 @@ import { DataCompletenessBanner } from '../components/DataCompletenessBanner.tsx
 import { ReportScopeBar } from '../components/ReportScopeBar.tsx';
 import { ReturnContextBar } from '../components/ReturnContextBar.tsx';
 import { TablePagination } from '../components/TablePagination.tsx';
+import { Button, PageHeader } from '../design-system/index.ts';
 import { useFinance, type ArchiveSubTab } from '../context/FinanceContext.tsx';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog.ts';
 import { resolveExternalSourceLinkMeta } from '../domain/displayHelpers.ts';
@@ -614,65 +615,43 @@ export default function ArchiveView() {
 
   return (
     <div className="space-y-5 sm:space-y-6">
-      {/* Tiêu đề & Liên kết nguồn Google Sheet gốc */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-        <div>
-          <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[#232B78] text-balance leading-tight">
-            Sổ sách &amp; Đối chiếu
-          </h1>
-          <p className="mt-1 text-sm text-[#475569]">
-            Sổ gốc tài chính nhập và sửa trực tiếp trên Google Sheets; phần xác nhận đối chiếu và mốc sao kê trên Web được tự động bảo toàn khi đồng bộ.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {activeSourceLink.url ? (
-            <a
-              href={activeSourceLink.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              title={activeSourceLink.helperNote}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] border border-[#DCE2F2] bg-white text-[#232B78] hover:bg-[#F7F9FC] transition-colors whitespace-nowrap shrink-0"
-            >
-              {activeSourceLink.label}
-              <ExternalLink className="w-3.5 h-3.5 text-[#1577AA]" />
-            </a>
-          ) : (
-            <span
-              title={activeSourceLink.helperNote}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] border border-[#DCE2F2] bg-[#F7F9FC] text-[#475569]"
-            >
-              {activeSourceLink.label}
-            </span>
-          )}
-          {subTab === 'expenses' && (
-            <button
-              type="button"
-              onClick={() => openQuickEntry('expense')}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <MessageSquareText className="w-3.5 h-3.5 shrink-0" />
-              Nhập nhanh chi phí (Chat)
-            </button>
-          )}
-          <button
-            type="button"
-            disabled={isSyncingSheet}
-            onClick={() => syncLiveGoogleSheetNow(false)}
-            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] bg-[#1577AA] hover:bg-[#11628E] text-white transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isSyncingSheet ? 'animate-spin' : ''}`} />
-            {isSyncingSheet ? 'Đang đồng bộ...' : 'Đồng bộ ngay'}
-          </button>
-        </div>
-      </div>
-
-      {/* Ghi chú nguồn khi liên kết chưa trỏ trực tiếp tới tab */}
-      {!activeSourceLink.isExactTab && (
-        <p className="text-xs text-[#475569] -mt-3">
-          {activeSourceLink.helperNote}
-        </p>
-      )}
+      {/* Tiêu đề & Liên kết nguồn Google Sheets chuẩn KNA Design System */}
+      <PageHeader
+        title="Sổ sách & Đối chiếu"
+        actions={
+          <>
+            {activeSourceLink.url ? (
+              <a
+                href={activeSourceLink.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={activeSourceLink.helperNote}
+                className="h-9 inline-flex items-center gap-1.5 px-3.5 text-xs font-medium rounded-[8px] border border-[#DCE2F2] bg-white text-[#232B78] hover:bg-[#F7F9FC] transition-colors whitespace-nowrap shrink-0"
+              >
+                {activeSourceLink.label}
+                <ExternalLink className="w-3.5 h-3.5 text-[#1577AA]" />
+              </a>
+            ) : (
+              <span
+                title={activeSourceLink.helperNote}
+                className="h-9 inline-flex items-center gap-1.5 px-3.5 text-xs font-medium rounded-[8px] border border-[#DCE2F2] bg-[#F8FAFC] text-[#475569]"
+              >
+                {activeSourceLink.label}
+              </span>
+            )}
+            {subTab === 'expenses' && (
+              <Button
+                variant="primary"
+                size="md"
+                leftIcon={<MessageSquareText className="w-3.5 h-3.5" />}
+                onClick={() => openQuickEntry('expense')}
+              >
+                Nhập chi phí
+              </Button>
+            )}
+          </>
+        }
+      />
 
       {/* Thanh phạm vi báo cáo & Quay lại ngữ cảnh trước (P2.2) */}
       <ReportScopeBar

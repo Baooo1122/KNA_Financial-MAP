@@ -31,6 +31,7 @@ import { InfoTooltip } from '../components/InfoTooltip.tsx';
 import { KnaEntityGlyph } from '../components/KnaBrandAssets.tsx';
 import { ReportScopeBar } from '../components/ReportScopeBar.tsx';
 import { TablePagination } from '../components/TablePagination.tsx';
+import { Button, KNA_CHART_SERIES_PALETTE, PageHeader } from '../design-system/index.ts';
 import { useFinance } from '../context/FinanceContext.tsx';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog.ts';
 import { resolveExternalSourceLinkMeta } from '../domain/displayHelpers.ts';
@@ -62,10 +63,10 @@ const ASSET_LABELS: Record<InvestmentAssetClass, string> = {
 };
 
 const ASSET_COLORS: Record<InvestmentAssetClass, string> = {
-  term_deposit: '#232B78',
-  bond: '#1D95D1',
-  equity_fund: '#DF8B42',
-  capital_project: '#5B7DD8',
+  term_deposit: KNA_CHART_SERIES_PALETTE[0],
+  bond: KNA_CHART_SERIES_PALETTE[1],
+  equity_fund: KNA_CHART_SERIES_PALETTE[2],
+  capital_project: KNA_CHART_SERIES_PALETTE[4],
 };
 
 const MATURITY_ACTION_LABELS: Record<InvestmentMaturityAction, string> = {
@@ -396,64 +397,58 @@ export default function InvestmentsView() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-        <div>
-          <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[#232B78] text-balance leading-tight">
-            Đầu tư tài chính K Capital
-          </h1>
-          <p className="mt-1 text-sm text-[#475569]">
-            Sổ gốc vị thế đầu tư quản lý trên Google Sheets; trên Web thiết lập hướng xử lý dòng tiền, thuế/phí và lịch cổ tức/rút vốn cho Dự báo 13 tuần.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+      <PageHeader
+        title="Đầu tư tài chính K Capital"
+        tooltipTitle="Sổ gốc Google Sheets & Thiết lập dòng tiền"
+        tooltipContent={`Vốn gốc, NAV và lợi suất cập nhật từ tab ${investmentTabName}. Chính sách đáo hạn, thuế/phí và lịch cổ tức thiết lập trên Web được tự động giữ lại khi đồng bộ.`}
+        meta={
+          legacyManualCount > 0 ? (
+            <span className="text-[#9A4A10] font-medium">
+              {legacyManualCount} bản ghi nội bộ cũ
+            </span>
+          ) : undefined
+        }
+        actions={
+          <>
           {investmentSourceLink.url ? (
             <a
               href={investmentSourceLink.url}
               target="_blank"
               rel="noopener noreferrer"
               title={investmentSourceLink.helperNote}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-[7px] bg-[#1577AA] hover:bg-[#11628E] text-white transition-colors whitespace-nowrap shrink-0"
+              className="h-9 inline-flex items-center gap-1.5 px-3.5 text-xs font-medium rounded-[8px] border border-[#DCE2F2] bg-white text-[#232B78] hover:bg-[#F7F9FC] transition-colors whitespace-nowrap shrink-0"
             >
               {investmentSourceLink.label}
-              <ExternalLink className="w-3.5 h-3.5" />
+              <ExternalLink className="w-3.5 h-3.5 text-[#1577AA]" />
             </a>
           ) : (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="md"
               onClick={() => setActiveTab('admin')}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {investmentSourceLink.label}
-            </button>
+            </Button>
           )}
-          <button
-            type="button"
+          <Button
+            variant="accent"
+            size="md"
+            leftIcon={<MessageSquareText className="w-3.5 h-3.5" />}
             onClick={() => openQuickEntry('investment')}
-            className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-[7px] bg-[#1577AA] hover:bg-[#0F5E88] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <MessageSquareText className="w-3.5 h-3.5 shrink-0" />
-            Nhập nhanh đầu tư (Chat)
-          </button>
-          <button
-            type="button"
-            disabled={isSyncingSheet}
-            onClick={() => syncLiveGoogleSheetNow(false)}
-            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] border border-[#DCE2F2] bg-white text-[#232B78] hover:bg-[#F7F9FC] transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 text-[#1577AA] ${isSyncingSheet ? 'animate-spin' : ''}`} />
-            {isSyncingSheet ? 'Đang đồng bộ...' : 'Đồng bộ ngay'}
-          </button>
-        </div>
-      </div>
+            Nhập đầu tư
+          </Button>
+          </>
+        }
+      />
 
-      {/* Thanh phạm vi báo cáo nhất quán trên Desktop & Mobile */}
+      {/* Chỉ hiển thị khi đang bật bộ lọc cục bộ */}
       <ReportScopeBar
         extraScopeLabel={
           classFilter !== 'ALL' || onlyNeedsReview
             ? [
                 classFilter !== 'ALL' ? `Nhóm: ${ASSET_LABELS[classFilter]}` : null,
-                onlyNeedsReview ? 'Chỉ xem cần rà soát' : null,
+                onlyNeedsReview ? 'Cần rà soát' : null,
               ]
                 .filter(Boolean)
                 .join(' · ')
@@ -466,31 +461,12 @@ export default function InvestmentsView() {
         }}
       />
 
-      {/* Thanh kiểm tra độ tin cậy dữ liệu Tab Đầu tư tài chính */}
+      {/* Cảnh báo chất lượng dữ liệu (chỉ hiện khi có lỗi/thiếu) */}
       <DataCompletenessBanner
         focusTabKey="investments"
         focusCollection="investments"
         compact
       />
-
-      {/* Quy ước thống nhất một nguồn dữ liệu: Sheet giữ sổ gốc · Web giữ thiết lập dòng tiền */}
-      <section className="rounded-xl border border-[#DCE2F2] bg-white px-4 sm:px-5 py-3.5 text-xs sm:text-sm flex flex-wrap items-center justify-between gap-3">
-        <div className="space-y-1 max-w-3xl">
-          <p className="font-semibold text-[#232B78]">
-            Sổ gốc Google Sheets &amp; Thiết lập dòng tiền trên Web
-          </p>
-          <p className="text-xs text-[#475569] leading-relaxed">
-            Thêm mới hoặc sửa <strong>Vốn gốc, Giá trị NAV, Lợi suất, Lãi thực nhận, Ngày</strong> tại tab{' '}
-            <strong className="text-[#232B78]">{investmentTabName}</strong> ({investmentSourceLink.helperNote}).
-            Trên Web cấu hình <strong>Thiết lập dòng tiền đáo hạn, Thuế/phí % và Lịch cổ tức/rút vốn</strong> — hệ thống tự giữ lại khi đồng bộ.
-          </p>
-        </div>
-        {legacyManualCount > 0 && (
-          <p className="text-xs text-[#7C3F12] font-medium shrink-0">
-            Có {legacyManualCount} bản ghi nội bộ cũ chưa nằm trên Sheet
-          </p>
-        )}
-      </section>
 
       {/* Cảnh báo các vị thế đầu tư bị Google Sheet thay đổi sau khi đã bổ sung chính sách Web */}
       {pendingReviewInvestments.length > 0 && (

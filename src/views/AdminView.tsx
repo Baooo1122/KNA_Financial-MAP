@@ -16,10 +16,16 @@ import {
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
-import { ReportScopeBar } from '../components/ReportScopeBar.tsx';
+import { SystemAdminIamPanel } from '../components/SystemAdminIamPanel.tsx';
+import { Button, PageHeader, SegmentedTabs } from '../design-system/index.ts';
 import { useFinance } from '../context/FinanceContext.tsx';
 import { resolveExternalSourceLinkMeta } from '../domain/displayHelpers.ts';
-import { BOOTSTRAP_ADMIN_EMAIL, KNA_DEFAULT_DRIVE_FOLDER } from '../domain/demoData.ts';
+import {
+  KNA_DEFAULT_DRIVE_FOLDER,
+  PRODUCTION_ADMIN_EMAIL,
+  PRODUCTION_DOMAIN,
+} from '../domain/demoData.ts';
+import { isBootstrapAdminEmail } from '../domain/accessControl.ts';
 import {
   addMonthsISO,
   DATA_EDIT_GOVERNANCE_RULES,
@@ -187,8 +193,8 @@ export default function AdminView() {
   const [checkingCapabilities, setCheckingCapabilities] = useState(false);
   const [acknowledgingReviewKey, setAcknowledgingReviewKey] = useState<string | null>(null);
   const [activeAdminTab, setActiveAdminTab] = useState<
-    'sources' | 'access' | 'periods' | 'diagnostics'
-  >('sources');
+    'iam' | 'sources' | 'access' | 'periods' | 'diagnostics'
+  >('iam');
 
   useEffect(() => {
     setLiveSheetUrl(workspace.liveSheetUrl || '');
@@ -344,70 +350,44 @@ export default function AdminView() {
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
-          <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[#232B78] text-balance leading-tight">
-            Quản trị hệ thống &amp; Tài khoản
-          </h1>
-          <p className="mt-1 text-sm text-[#475569]">
-            Quản lý kết nối Google Sheets, phân quyền thành viên, kỳ kế toán và nhật ký đồng bộ.
-          </p>
-        </div>
+    <div className="space-y-5">
+      <PageHeader
+        title="Quản trị hệ thống"
+        actions={
+          <a
+            href={KNA_DEFAULT_DRIVE_FOLDER}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="h-9 inline-flex items-center gap-1.5 px-3.5 text-xs font-medium rounded-[8px] border border-[#DCE2F2] bg-white text-[#232B78] hover:bg-[#F7F9FC] transition-colors whitespace-nowrap shrink-0"
+          >
+            Thư mục Drive KNA
+            <ExternalLink className="w-3.5 h-3.5 text-[#1577AA]" />
+          </a>
+        }
+      />
 
-        <a
-          href={KNA_DEFAULT_DRIVE_FOLDER}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-[7px] border border-[#DCE2F2] bg-white text-[#232B78] hover:bg-[#F7F9FC] whitespace-nowrap shrink-0"
-        >
-          Mở thư mục Drive KNA
-          <ExternalLink className="w-3.5 h-3.5 text-[#1577AA]" />
-        </a>
-      </div>
+      <SegmentedTabs
+        variant="underline"
+        ariaLabel="5 nhóm chức năng quản trị"
+        value={activeAdminTab}
+        onChange={(next) => setActiveAdminTab(next)}
+        items={[
+          { id: 'iam', label: 'Thành viên & Phân quyền' },
+          { id: 'sources', label: 'Nguồn dữ liệu' },
+          { id: 'access', label: 'Danh sách truy cập', count: allowedEmails.length },
+          { id: 'periods', label: 'Kỳ kế toán' },
+          {
+            id: 'diagnostics',
+            label: 'Nhật ký đồng bộ',
+            count:
+              reportAggregate.totalErrorRows + suspectedDuplicates.length > 0
+                ? reportAggregate.totalErrorRows + suspectedDuplicates.length
+                : undefined,
+          },
+        ]}
+      />
 
-      {/* Thanh phạm vi & 4 nhóm quản trị gọn gàng (P2.6) */}
-      <ReportScopeBar />
-
-      <div
-        role="tablist"
-        aria-label="4 nhóm chức năng quản trị"
-        className="flex items-center gap-1.5 p-1.5 rounded-xl bg-white border border-[#DCE2F2] overflow-x-auto text-xs"
-      >
-        {(
-          [
-            { id: 'sources', label: 'Kết nối nguồn' },
-            { id: 'access', label: `Người dùng & Quyền truy cập (${allowedEmails.length})` },
-            { id: 'periods', label: 'Kỳ kế toán' },
-            {
-              id: 'diagnostics',
-              label: `Nhật ký & Chẩn đoán${
-                reportAggregate.totalErrorRows + suspectedDuplicates.length > 0
-                  ? ` (${reportAggregate.totalErrorRows + suspectedDuplicates.length})`
-                  : ''
-              }`,
-            },
-          ] as Array<{ id: 'sources' | 'access' | 'periods' | 'diagnostics'; label: string }>
-        ).map((tab) => {
-          const isActive = activeAdminTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={isActive}
-              onClick={() => setActiveAdminTab(tab.id)}
-              className={`min-h-[38px] inline-flex items-center px-3.5 py-1.5 rounded-[7px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                isActive
-                  ? 'bg-[#232B78] text-white shadow-sm'
-                  : 'text-[#334155] hover:bg-[#EDF7FD] hover:text-[#1577AA]'
-              }`}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
+      {activeAdminTab === 'iam' && <SystemAdminIamPanel />}
 
       {/* NHÓM 1: KẾT NỐI NGUỒN */}
       {activeAdminTab === 'sources' && (
@@ -425,11 +405,19 @@ export default function AdminView() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveAdminTab('diagnostics')}
+              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[7px] border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-[#232B78] cursor-pointer"
+            >
+              <History className="w-3.5 h-3.5 text-[#1577AA]" />
+              Nhật ký đồng bộ
+            </button>
             {!sheetsTokenAvailable && (
               <button
                 type="button"
                 onClick={signInGoogle}
-                className="min-h-[38px] px-3 py-1.5 text-xs font-medium rounded-[7px] border border-[#1577AA] text-[#1577AA] hover:bg-[#EDF7FD] cursor-pointer"
+                className="min-h-[36px] px-3 py-1.5 text-xs font-medium rounded-[7px] border border-[#1577AA] text-[#1577AA] hover:bg-[#EDF7FD] cursor-pointer"
               >
                 Kết nối quyền Google Sheets
               </button>
@@ -438,7 +426,7 @@ export default function AdminView() {
               type="button"
               disabled={isSyncingSheet}
               onClick={() => syncLiveGoogleSheetNow(false, 'manual')}
-              className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-[7px] bg-[#1577AA] hover:bg-[#11628E] text-white disabled:opacity-60 cursor-pointer"
+              className="min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-[7px] bg-[#1577AA] hover:bg-[#11628E] text-white disabled:opacity-60 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isSyncingSheet ? 'animate-spin' : ''}`} />
               {isSyncingSheet ? 'Đang đồng bộ...' : 'Đồng bộ ngay'}
@@ -1521,15 +1509,15 @@ export default function AdminView() {
           </div>
 
           {mode === 'live' && (
-            <button
-              type="button"
-              disabled={isLoadingLedgers}
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={isLoadingLedgers}
+              leftIcon={<Database className="w-3.5 h-3.5 text-[#1577AA]" />}
               onClick={() => reloadFullLiveLedgers(false)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[7px] border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-[#232B78] disabled:opacity-50 cursor-pointer"
             >
-              <Database className={`w-3.5 h-3.5 text-[#1577AA] ${isLoadingLedgers ? 'animate-pulse' : ''}`} />
               {isLoadingLedgers ? 'Đang tải đủ theo trang...' : 'Tải lại đủ dữ liệu Firestore'}
-            </button>
+            </Button>
           )}
         </div>
 
@@ -2038,7 +2026,8 @@ export default function AdminView() {
             </p>
           </div>
           <span className="text-[11px] font-mono text-[#4B5563]">
-            Admin gốc: <strong className="text-[#232B78]">{BOOTSTRAP_ADMIN_EMAIL}</strong>
+            Tên miền: <strong className="text-[#232B78]">{PRODUCTION_DOMAIN.replace(/^https?:\/\//, '')}</strong> · Admin chính:{' '}
+            <strong className="text-[#232B78]">{PRODUCTION_ADMIN_EMAIL}</strong>
           </span>
         </div>
 
@@ -2161,7 +2150,7 @@ export default function AdminView() {
             </thead>
             <tbody className="divide-y divide-[#E6EBF7]">
               {allowedEmails.map((entry) => {
-                const isRoot = entry.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL;
+                const isRoot = isBootstrapAdminEmail(entry.email);
                 return (
                   <tr key={entry.id} className="hover:bg-[#F7F9FC]">
                     <td className="px-4 py-3 font-mono text-[#232B78] font-medium">

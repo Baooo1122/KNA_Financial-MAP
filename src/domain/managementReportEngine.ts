@@ -1630,13 +1630,30 @@ function fmtCsvNullableNumber(v: number | null): string {
 export function exportManagementReportToCsv(
   report: ExecutiveManagementReport,
   entities: LegalEntity[],
+  dataMode: 'demo' | 'live' = 'live',
 ): string {
   const entityMap = new Map(entities.map((e) => [e.id, e.shortName]));
   const lines: string[] = [];
 
   // Section 1: Metadata & Core KPIs
-  lines.push(csvRow(['BÁO CÁO QUẢN TRỊ TÀI CHÍNH — KNA GROUP & K CAPITAL']));
-  lines.push(csvRow(['Kỳ báo cáo', report.period.label, 'Từ ngày', report.period.startDate, 'Đến ngày', report.period.endDate]));
+  lines.push(
+    csvRow([
+      dataMode === 'demo'
+        ? 'BÁO CÁO QUẢN TRỊ TÀI CHÍNH — KNA GROUP (DỮ LIỆU MẪU MINH HỌA)'
+        : 'BÁO CÁO QUẢN TRỊ TÀI CHÍNH — KNA GROUP & K CAPITAL',
+    ]),
+  );
+  lines.push(
+    csvRow([
+      'Nguồn dữ liệu',
+      dataMode === 'demo'
+        ? 'Dữ liệu mẫu (không phải số liệu thực của KNA Group)'
+        : 'Dữ liệu thực KNA Group',
+      'Kỳ báo cáo',
+      report.period.label,
+    ]),
+  );
+  lines.push(csvRow(['Từ ngày', report.period.startDate, 'Đến ngày', report.period.endDate]));
   lines.push(csvRow(['Phạm vi pháp nhân', report.scopeLabel, 'Trạng thái kỳ', report.periodCloseLabel]));
   lines.push(csvRow(['Xác minh sao kê', report.dataVerification.verificationBadgeLabel, 'Ngày chốt số liệu', report.cutoffDateISO]));
   lines.push('');

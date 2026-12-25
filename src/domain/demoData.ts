@@ -36,7 +36,11 @@ export const DEMO_REFERENCE_DATE = '2026-12-11';
 export const KNA_DEFAULT_DRIVE_FOLDER =
   'https://drive.google.com/drive/u/0/folders/1W-d8WJ5QB_gb0HMMPinHv-EF-i1dgoGL';
 
-export const BOOTSTRAP_ADMIN_EMAIL = 'anhanknguyen05@gmail.com';
+export const PRODUCTION_DOMAIN = 'https://k-capital.vn';
+export const PRODUCTION_ADMIN_EMAIL = 'baophamgia.work@gmail.com';
+/** Tài khoản Root Admin duy nhất được chỉ định (KNA Finance Hub V2.2) */
+export const BOOTSTRAP_ADMIN_EMAIL = 'baophamgia.work@gmail.com';
+export const BOOTSTRAP_ADMIN_EMAILS = [PRODUCTION_ADMIN_EMAIL] as const;
 
 export const DASHBOARD_PRESETS: Record<
   Exclude<DashboardPresetId, 'custom'>,
@@ -178,39 +182,75 @@ export const DEMO_WORKSPACE: WorkspaceConfig = {
 
 export const DEMO_ALLOWED_EMAILS: AllowedEmailRecord[] = [
   {
-    id: buildEmailDocId(BOOTSTRAP_ADMIN_EMAIL),
-    email: BOOTSTRAP_ADMIN_EMAIL,
-    displayName: 'Nguyễn Quỳnh Anh (Admin)',
+    id: buildEmailDocId(PRODUCTION_ADMIN_EMAIL),
+    email: PRODUCTION_ADMIN_EMAIL,
+    displayName: 'Phạm Gia Bảo (Root Admin · CFO)',
     role: 'admin',
     active: true,
-    addedBy: BOOTSTRAP_ADMIN_EMAIL,
+    addedBy: PRODUCTION_ADMIN_EMAIL,
     updatedAt: '2026-12-01T08:00:00+07:00',
   },
   {
-    id: buildEmailDocId('member1.kna@gmail.com'),
-    email: 'member1.kna@gmail.com',
-    displayName: 'Trần Minh Đức (Nhập liệu Hợp đồng & Thu)',
+    id: buildEmailDocId('ops.admin@k-capital.vn'),
+    email: 'ops.admin@k-capital.vn',
+    displayName: 'Nguyễn Minh Quân (Administrator)',
+    role: 'admin',
+    active: true,
+    addedBy: PRODUCTION_ADMIN_EMAIL,
+    updatedAt: '2026-12-02T09:00:00+07:00',
+  },
+  {
+    id: buildEmailDocId('ceo@k-capital.vn'),
+    email: 'ceo@k-capital.vn',
+    displayName: 'Lê Hoàng Nam (CEO)',
     role: 'member',
     active: true,
-    addedBy: BOOTSTRAP_ADMIN_EMAIL,
+    addedBy: PRODUCTION_ADMIN_EMAIL,
+    updatedAt: '2026-12-03T09:00:00+07:00',
+  },
+  {
+    id: buildEmailDocId('cfo@k-capital.vn'),
+    email: 'cfo@k-capital.vn',
+    displayName: 'Trần Minh Đức (CFO / Finance Manager)',
+    role: 'member',
+    active: true,
+    addedBy: PRODUCTION_ADMIN_EMAIL,
     updatedAt: '2026-12-05T09:15:00+07:00',
   },
   {
-    id: buildEmailDocId('member2.kna@gmail.com'),
-    email: 'member2.kna@gmail.com',
-    displayName: 'Phạm Hoàng Lan (Nhập liệu Chi phí & Sổ quỹ)',
+    id: buildEmailDocId('ketoan@k-capital.vn'),
+    email: 'ketoan@k-capital.vn',
+    displayName: 'Vũ Thu Hà (Kế toán trưởng)',
     role: 'member',
     active: true,
-    addedBy: BOOTSTRAP_ADMIN_EMAIL,
+    addedBy: PRODUCTION_ADMIN_EMAIL,
+    updatedAt: '2026-12-05T09:18:00+07:00',
+  },
+  {
+    id: buildEmailDocId('quychung@k-capital.vn'),
+    email: 'quychung@k-capital.vn',
+    displayName: 'Phạm Hoàng Lan (Quản lý Quỹ chung)',
+    role: 'member',
+    active: true,
+    addedBy: PRODUCTION_ADMIN_EMAIL,
     updatedAt: '2026-12-05T09:20:00+07:00',
+  },
+  {
+    id: buildEmailDocId('analyst@k-capital.vn'),
+    email: 'analyst@k-capital.vn',
+    displayName: 'Đỗ Quốc Khánh (Viewer · KNA Services)',
+    role: 'member',
+    active: true,
+    addedBy: PRODUCTION_ADMIN_EMAIL,
+    updatedAt: '2026-12-05T09:25:00+07:00',
   },
 ];
 
 export const DEMO_USERS: UserProfile[] = [
   {
     uid: 'demo-admin',
-    email: BOOTSTRAP_ADMIN_EMAIL,
-    displayName: 'Nguyễn Quỳnh Anh (Admin)',
+    email: PRODUCTION_ADMIN_EMAIL,
+    displayName: 'Phạm Gia Bảo (Root Admin · CFO)',
     role: 'admin',
     entityScopes: [],
     departmentScopes: [],
@@ -218,9 +258,19 @@ export const DEMO_USERS: UserProfile[] = [
     active: true,
   },
   {
-    uid: 'demo-member-1',
-    email: 'member1.kna@gmail.com',
-    displayName: 'Trần Minh Đức (Thành viên nhập Sheet)',
+    uid: 'demo-ops-admin',
+    email: 'ops.admin@k-capital.vn',
+    displayName: 'Nguyễn Minh Quân (Administrator)',
+    role: 'admin',
+    entityScopes: [],
+    departmentScopes: [],
+    canExportMaster: false,
+    active: true,
+  },
+  {
+    uid: 'demo-ceo',
+    email: 'ceo@k-capital.vn',
+    displayName: 'Lê Hoàng Nam (CEO)',
     role: 'finance',
     entityScopes: [],
     departmentScopes: [],
@@ -228,11 +278,41 @@ export const DEMO_USERS: UserProfile[] = [
     active: true,
   },
   {
-    uid: 'demo-member-2',
-    email: 'member2.kna@gmail.com',
-    displayName: 'Phạm Hoàng Lan (Thành viên nhập Sheet)',
-    role: 'accounting',
+    uid: 'demo-cfo',
+    email: 'cfo@k-capital.vn',
+    displayName: 'Trần Minh Đức (CFO / Finance Manager)',
+    role: 'finance',
     entityScopes: [],
+    departmentScopes: [],
+    canExportMaster: true,
+    active: true,
+  },
+  {
+    uid: 'demo-accountant',
+    email: 'ketoan@k-capital.vn',
+    displayName: 'Vũ Thu Hà (Kế toán trưởng)',
+    role: 'accounting',
+    entityScopes: ['KNA-HOLDINGS', 'KNA-TRADING'],
+    departmentScopes: ['Kế toán'],
+    canExportMaster: false,
+    active: true,
+  },
+  {
+    uid: 'demo-fund-manager',
+    email: 'quychung@k-capital.vn',
+    displayName: 'Phạm Hoàng Lan (Quản lý Quỹ chung)',
+    role: 'shared_fund',
+    entityScopes: ['KNA-HOLDINGS'],
+    departmentScopes: ['Quỹ chung'],
+    canExportMaster: false,
+    active: true,
+  },
+  {
+    uid: 'demo-viewer',
+    email: 'analyst@k-capital.vn',
+    displayName: 'Đỗ Quốc Khánh (Viewer · KNA Services)',
+    role: 'department',
+    entityScopes: ['KNA-SERVICES'],
     departmentScopes: [],
     canExportMaster: false,
     active: true,

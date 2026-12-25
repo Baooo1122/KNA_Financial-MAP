@@ -14,6 +14,13 @@ import {
 } from 'recharts';
 import { findLowest13WeekBalance, formatDateVN, formatVND } from '../domain/engine.ts';
 import type { WeeklyForecastBucket } from '../domain/types.ts';
+import {
+  KNA_CHART_COLORS,
+  KNA_CHART_GRID_PROPS,
+  KNA_CHART_TOOLTIP_CLASS,
+  KNA_CHART_XAXIS_TICK,
+  KNA_CHART_YAXIS_TICK,
+} from '../design-system/chartTheme.ts';
 
 interface CashflowSplitChartsProps {
   buckets: WeeklyForecastBucket[];
@@ -214,28 +221,28 @@ export function CashflowSplitCharts({
                 }
               }}
             >
-              <CartesianGrid strokeDasharray="3 3" stroke="#E6EBF7" vertical={false} />
+              <CartesianGrid {...KNA_CHART_GRID_PROPS} />
               <XAxis
                 dataKey="label"
-                tick={{ fontSize: 11, fill: '#6B7280' }}
+                tick={KNA_CHART_XAXIS_TICK}
                 axisLine={false}
                 tickLine={false}
               />
               <YAxis
                 width={54}
-                tick={{ fontSize: 11, fill: '#4B5563' }}
+                tick={KNA_CHART_YAXIS_TICK}
                 axisLine={false}
                 tickLine={false}
                 tickFormatter={(v) => formatAxisTick(Number(v), flowUseBillion)}
               />
               <Tooltip
-                cursor={{ fill: '#EEF1F9', fillOpacity: 0.55 }}
+                cursor={{ fill: KNA_CHART_COLORS.cursorFill, fillOpacity: 0.55 }}
                 content={({ active, payload }) => {
                   if (!active || !payload || payload.length === 0) return null;
                   const point = payload[0]?.payload as SplitChartPoint | undefined;
                   if (!point) return null;
                   return (
-                    <div className="bg-white border border-[#DCE2F2] rounded-lg px-3 py-2.5 shadow-sm text-xs space-y-1">
+                    <div className={KNA_CHART_TOOLTIP_CLASS}>
                       <p className="font-semibold text-[#232B78]">
                         {point.label} · {point.fullRange}
                       </p>
@@ -248,8 +255,8 @@ export function CashflowSplitCharts({
                         <strong className="text-[#232B78]">{formatVND(point.outflowRaw)}</strong>
                       </div>
                       <div className="pt-1 border-t border-[#E6EBF7] flex items-center justify-between gap-4 font-mono tabular-nums">
-                        <span className="text-[#4B5563]">Dòng tiền thuần tuần:</span>
-                        <strong className={point.netRaw >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'}>
+                        <span className="text-[#475569]">Dòng tiền thuần tuần:</span>
+                        <strong className={point.netRaw >= 0 ? 'text-[#15803D]' : 'text-[#DC2626]'}>
                           {point.netRaw >= 0 ? '+' : ''}
                           {formatVND(point.netRaw)}
                         </strong>
@@ -261,14 +268,14 @@ export function CashflowSplitCharts({
               <Bar
                 dataKey="inflowScaled"
                 name="Thu tiền mặt"
-                fill="#1D95D1"
+                fill={KNA_CHART_COLORS.inflow}
                 radius={[3, 3, 0, 0]}
                 maxBarSize={20}
               />
               <Bar
                 dataKey="outflowScaled"
                 name="Chi tiền mặt"
-                fill="#DC2626"
+                fill={KNA_CHART_COLORS.outflow}
                 radius={[3, 3, 0, 0]}
                 maxBarSize={20}
               />
@@ -304,20 +311,20 @@ export function CashflowSplitCharts({
             >
               <defs>
                 <linearGradient id={`${syncId}-balance-fill`} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#232B78" stopOpacity={0.14} />
-                  <stop offset="95%" stopColor="#232B78" stopOpacity={0.01} />
+                  <stop offset="5%" stopColor={KNA_CHART_COLORS.balance} stopOpacity={0.14} />
+                  <stop offset="95%" stopColor={KNA_CHART_COLORS.balance} stopOpacity={0.01} />
                 </linearGradient>
               </defs>
-              <CartesianGrid strokeDasharray="3 3" stroke="#E6EBF7" vertical={false} />
+              <CartesianGrid {...KNA_CHART_GRID_PROPS} />
               <XAxis
                 dataKey="label"
-                tick={{ fontSize: 11, fill: '#4B5563' }}
+                tick={KNA_CHART_XAXIS_TICK}
                 axisLine={false}
                 tickLine={false}
               />
               <YAxis
                 width={54}
-                tick={{ fontSize: 11, fill: '#4B5563' }}
+                tick={KNA_CHART_YAXIS_TICK}
                 axisLine={false}
                 tickLine={false}
                 tickFormatter={(v) => formatAxisTick(Number(v), balanceUseBillion)}
@@ -329,19 +336,19 @@ export function CashflowSplitCharts({
                   if (!point) return null;
                   const isLowest = lowestPoint && point.weekIndex === lowestPoint.weekIndex;
                   return (
-                    <div className="bg-white border border-[#DCE2F2] rounded-lg px-3 py-2.5 shadow-sm text-xs space-y-1">
+                    <div className={KNA_CHART_TOOLTIP_CLASS}>
                       <p className="font-semibold text-[#232B78]">
                         {point.label} · {point.fullRange}
                         {isLowest ? ' (Số dư thấp nhất)' : ''}
                       </p>
                       <div className="flex items-center justify-between gap-4 font-mono tabular-nums">
-                        <span className="text-[#4B5563]">{balanceSeriesLabel}:</span>
+                        <span className="text-[#475569]">{balanceSeriesLabel}:</span>
                         <strong className={point.closingRaw < 0 ? 'text-[#DC2626]' : 'text-[#232B78]'}>
                           {formatVND(point.closingRaw)}
                         </strong>
                       </div>
                       {showBaseline && point.baselineRaw !== undefined && (
-                        <div className="flex items-center justify-between gap-4 font-mono tabular-nums text-[#6B7280]">
+                        <div className="flex items-center justify-between gap-4 font-mono tabular-nums text-[#64748B]">
                           <span>Kịch bản Cơ sở:</span>
                           <span>{formatVND(point.baselineRaw)}</span>
                         </div>
@@ -353,7 +360,7 @@ export function CashflowSplitCharts({
               {hasNegativeBalance && (
                 <ReferenceLine
                   y={0}
-                  stroke="#DC2626"
+                  stroke={KNA_CHART_COLORS.negative}
                   strokeDasharray="4 4"
                   strokeWidth={1.25}
                 />
@@ -363,7 +370,7 @@ export function CashflowSplitCharts({
                   type="monotone"
                   dataKey="baselineScaled"
                   name="Kịch bản Cơ sở"
-                  stroke="#94A3B8"
+                  stroke={KNA_CHART_COLORS.baseline}
                   strokeWidth={1.75}
                   strokeDasharray="4 4"
                   fill="none"
@@ -374,18 +381,27 @@ export function CashflowSplitCharts({
                 type="monotone"
                 dataKey="closingScaled"
                 name={balanceSeriesLabel}
-                stroke="#232B78"
+                stroke={KNA_CHART_COLORS.balance}
                 strokeWidth={2.4}
                 fill={`url(#${syncId}-balance-fill)`}
-                dot={{ r: 3, fill: '#232B78', strokeWidth: 0 }}
-                activeDot={{ r: 5, fill: '#DF8B42', stroke: '#232B78', strokeWidth: 2 }}
+                dot={{ r: 3, fill: KNA_CHART_COLORS.balance, strokeWidth: 0 }}
+                activeDot={{
+                  r: 5,
+                  fill: KNA_CHART_COLORS.accent,
+                  stroke: KNA_CHART_COLORS.balance,
+                  strokeWidth: 2,
+                }}
               />
               {lowestChartPoint && (
                 <ReferenceDot
                   x={lowestChartPoint.label}
                   y={lowestChartPoint.closingScaled}
                   r={6}
-                  fill={lowestChartPoint.closingRaw < 0 ? '#DC2626' : '#DF8B42'}
+                  fill={
+                    lowestChartPoint.closingRaw < 0
+                      ? KNA_CHART_COLORS.negative
+                      : KNA_CHART_COLORS.accent
+                  }
                   stroke="#FFFFFF"
                   strokeWidth={2}
                 />

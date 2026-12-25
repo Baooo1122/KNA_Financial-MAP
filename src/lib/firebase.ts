@@ -129,6 +129,15 @@ export function clearSheetsAccessToken(): void {
   cachedSheetsAccessToken = null;
 }
 
+export async function getCurrentFirebaseIdToken(forceRefresh = false): Promise<string | null> {
+  if (!auth.currentUser) return null;
+  try {
+    return await auth.currentUser.getIdToken(forceRefresh);
+  } catch {
+    return null;
+  }
+}
+
 export async function signOutGoogleWorkspace(): Promise<void> {
   cachedSheetsAccessToken = null;
   await signOut(auth);

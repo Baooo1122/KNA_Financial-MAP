@@ -1,36 +1,58 @@
 @import "tailwindcss";
+@import "./styles/tokens.css";
 
 @theme {
-  /* Bộ font bám sát logo: Lora (Serif cổ điển như chữ Capital) + Plus Jakarta Sans (Sans hình học như KNA GROUP) + JetBrains Mono */
+  /* Bộ font 2+1 chuẩn KNA Group & K Capital */
   --font-display: "Lora", Georgia, Cambria, "Times New Roman", serif;
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
-  /* Hệ màu trích xuất trực tiếp từ bộ nhận diện KNA GROUP & K Capital */
+  /* Hệ màu nhận diện KNA Group & K Capital */
   --color-kna-navy: #232B78;
   --color-kna-navy-deep: #1A2060;
   --color-kna-navy-hover: #2D3791;
   --color-kna-sky: #1D95D1;
   --color-kna-sky-hover: #1577AA;
+  --color-kna-sky-deep: #0F5E88;
   --color-kna-sky-soft: #EDF7FD;
   --color-kna-amber: #DF8B42;
   --color-kna-amber-hover: #C6722B;
+  --color-kna-amber-deep: #9A4A10;
   --color-kna-amber-soft: #FEF6EE;
 
   /* Bề mặt trung tính sạch (60-30-10) */
   --color-kna-canvas: #F7F9FC;
   --color-kna-surface: #FFFFFF;
+  --color-kna-subtle: #F8FAFC;
   --color-kna-muted: #EEF1F9;
   --color-kna-border: #DCE2F2;
+  --color-kna-border-subtle: #E6EBF7;
   --color-kna-ink: #111827;
   --color-kna-sub: #475569;
+  --color-kna-meta: #64748B;
+
+  /* Màu trạng thái ngữ nghĩa */
+  --color-status-success: #16A34A;
+  --color-status-success-ink: #15803D;
+  --color-status-success-bg: #F0FDF4;
+  --color-status-warning: #C6722B;
+  --color-status-warning-ink: #9A4A10;
+  --color-status-warning-bg: #FEF6EE;
+  --color-status-danger: #DC2626;
+  --color-status-danger-ink: #991B1B;
+  --color-status-danger-bg: #FEF2F2;
+  --color-status-info: #1577AA;
+  --color-status-info-ink: #0F5E88;
+  --color-status-info-bg: #EDF7FD;
 }
 
 @layer base {
   html {
     font-family: var(--font-sans);
-    color: var(--color-kna-ink);
-    background-color: var(--color-kna-canvas);
+    color: var(--ink-primary);
+    background-color: var(--surface-canvas);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   h1, h2 {
@@ -44,25 +66,26 @@
   }
 
   :focus-visible {
-    outline: 2px solid var(--color-kna-sky-hover);
+    outline: 2px solid var(--border-focus);
     outline-offset: 2px;
   }
 }
 
+/* Skip navigation link cho bàn phím & trình đọc màn hình */
 .skip-link {
   position: fixed;
   top: -100px;
   left: 16px;
   z-index: 100;
   padding: 10px 16px;
-  border-radius: 8px;
-  background-color: var(--color-kna-navy);
-  color: #ffffff;
+  border-radius: var(--radius-md);
+  background-color: var(--kna-navy-800);
+  color: var(--ink-on-brand);
   font-size: 13px;
   font-weight: 600;
-  border: 2px solid var(--color-kna-amber);
-  box-shadow: 0 10px 25px rgba(26, 32, 96, 0.25);
-  transition: top 120ms ease-out;
+  border: 2px solid var(--kna-amber-500);
+  box-shadow: var(--shadow-popover);
+  transition: top var(--duration-fast) var(--ease-standard);
 }
 
 .skip-link:focus {
@@ -75,6 +98,24 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Chuẩn hiển thị số liệu tài chính (căn cột chuẩn, không nhảy số) */
+.kna-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Bề mặt thẻ đơn cấp chuẩn KNA */
+.kna-card {
+  background-color: var(--surface-card);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+}
+
+/* Đường phân cách mảnh thống nhất */
+.kna-divider {
+  border-color: var(--border-subtle);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -121,4 +162,3 @@
     display: table-header-group;
   }
 }
-

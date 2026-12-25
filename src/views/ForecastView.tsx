@@ -20,6 +20,7 @@ import { InfoTooltip } from '../components/InfoTooltip.tsx';
 import { ReportScopeBar } from '../components/ReportScopeBar.tsx';
 import { ReturnContextBar } from '../components/ReturnContextBar.tsx';
 import { DashboardSkeleton, InlineErrorCard } from '../components/SystemStateBlocks.tsx';
+import { Card, PageHeader } from '../design-system/index.ts';
 import { useFinance } from '../context/FinanceContext.tsx';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog.ts';
 import { classifyOverdueForecastItems } from '../domain/displayHelpers.ts';
@@ -444,85 +445,49 @@ export default function ForecastView() {
           busy={isSyncingSheet}
         />
       )}
-      {/* Header Deep Navy gọn gàng + Chọn ngày chốt số thực tế */}
-      <section className="rounded-xl bg-gradient-to-br from-[#232B78] via-[#232B78] to-[#2D3791] text-white p-4 sm:p-6">
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-          <div className="space-y-2">
-            <h1 className="font-editorial text-xl sm:text-3xl font-semibold text-balance leading-tight">
-              Dự báo dòng tiền 13 tuần
-            </h1>
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm text-[#DCE4FA]">
-              <span>
-                Kỳ dự báo: {formatDateVN(scenarioForecast.buckets[0]?.startDate)} →{' '}
+      {/* Header gọn gàng chuẩn KNA Design System */}
+      <Card as="section" padding="md">
+        <PageHeader
+          title="Dự báo dòng tiền 13 tuần"
+          meta={
+            <>
+              <span className="font-mono tabular-nums">
+                {formatDateVN(scenarioForecast.buckets[0]?.startDate)} →{' '}
                 {formatDateVN(scenarioForecast.buckets[12]?.endDate)}
               </span>
               <span aria-hidden="true">·</span>
-              <span>Mốc đầu kỳ TK: {cashBridge.accountOpeningDateSummary}</span>
-              <span aria-hidden="true">·</span>
-              <span>
-                {isSingleEntity
-                  ? `Pháp nhân: ${selectedEntity?.shortName || entityFilter}`
-                  : 'Hợp nhất toàn KNA'}
-              </span>
+              <span>Mốc đầu kỳ: {cashBridge.accountOpeningDateSummary}</span>
+            </>
+          }
+          actions={
+            <div className="text-left lg:text-right font-mono tabular-nums shrink-0 pt-2 lg:pt-0 border-t border-[#E6EBF7] lg:border-t-0">
+              <p className="text-xs text-[#475569] font-sans">
+                Dự kiến cuối tuần 13 ({scenarioLabel})
+              </p>
+              <p className="text-2xl font-bold text-[#232B78] mt-0.5">
+                {formatVND(endingScenario)}
+              </p>
+              <p className="text-xs text-[#64748B] mt-0.5">
+                {lowestPoint
+                  ? `Đáy 13 tuần: ${formatVND(lowestPoint.amount, true)} (${lowestPoint.weekLabel})`
+                  : `Chưa gồm NAV đầu tư (${formatVND(scenarioForecast.investmentNavTotal, true)})`}
+              </p>
             </div>
+          }
+        />
+      </Card>
 
-            {/* Ngày chốt số thực tế */}
-            <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
-              <label
-                htmlFor="forecast-cutoff-date"
-                className="inline-flex items-center gap-1.5 text-[#DCE4FA] font-medium"
-              >
-                <Calendar className="w-3.5 h-3.5 text-[#F6C89F]" />
-                Ngày chốt số thực tế:
-              </label>
-              <input
-                id="forecast-cutoff-date"
-                type="date"
-                value={cutoffDateISO}
-                onChange={(e) => {
-                  if (e.target.value) setCutoffDateISO(e.target.value);
-                }}
-                className="min-h-[38px] px-2.5 py-1 rounded-[7px] bg-white/10 border border-white/25 text-white font-mono text-xs focus:outline-none focus:border-[#DF8B42]"
-              />
-              {isHistoricalCutoff && (
-                <button
-                  type="button"
-                  onClick={resetCutoffDate}
-                  className="min-h-[38px] px-2.5 py-1 rounded-[7px] bg-white/15 hover:bg-white/25 text-[#F6C89F] text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  Về mốc hiện tại ({formatDateVN(referenceDateISO)})
-                </button>
-              )}
-              <span className="text-xs text-[#C8D3F5]">
-                Ngày chốt giữ đồng bộ giữa Tổng quan, Dự báo và Sổ sách.
-              </span>
-            </div>
-          </div>
-
-          <div className="text-left lg:text-right font-mono tabular-nums shrink-0 pt-2 lg:pt-0 border-t border-white/15 lg:border-t-0">
-            <p className="text-xs text-[#DCE4FA]">
-              Số dư tiền theo sổ dự kiến cuối tuần 13 ({scenarioLabel})
-            </p>
-            <p className="text-2xl sm:text-3xl font-semibold text-[#F6C89F] mt-0.5">
-              {formatVND(endingScenario)}
-            </p>
-            <p className="text-xs text-[#C8D3F5] mt-0.5">
-              {lowestPoint
-                ? `Đáy 13 tuần: ${formatVND(lowestPoint.amount, true)} (${lowestPoint.weekLabel})`
-                : `Không gồm NAV Đầu tư (${formatVND(scenarioForecast.investmentNavTotal, true)})`}
-            </p>
-          </div>
-        </div>
-      </section>
-
-      {/* Thanh phạm vi báo cáo & Thanh quay lại ngữ cảnh trước (P2.2) */}
+      {/* Chỉ hiện khi kịch bản/mô phỏng cục bộ khác mặc định */}
       <ReportScopeBar
-        extraScopeLabel={`Kịch bản: ${scenarioLabel}${
-          customOverduePct !== null || expenseShiftWeeks !== 0
-            ? ` (Mô phỏng: thu quá hạn ${effectiveUnassessedPct}% · giãn chi +${expenseShiftWeeks}T)`
-            : ''
-        }`}
+        extraScopeLabel={
+          isCustomScenarioActive
+            ? `Kịch bản: ${scenarioLabel}${
+                customOverduePct !== null || expenseShiftWeeks !== 0
+                  ? ` (Thu quá hạn ${effectiveUnassessedPct}% · giãn chi +${expenseShiftWeeks}T)`
+                  : ''
+              }`
+            : undefined
+        }
         hasLocalFilters={isCustomScenarioActive}
         onResetLocalFilters={() => {
           setScenarioPreset('base');

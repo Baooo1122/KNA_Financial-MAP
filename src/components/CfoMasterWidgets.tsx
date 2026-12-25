@@ -139,48 +139,20 @@ export function ExecutiveLensBrief({
   const std = liquidity.standardized;
 
   if (lens === 'consolidated') {
+    if (tabStatusSummary.mode !== 'live_not_configured') {
+      return null;
+    }
     return (
-      <div className="bg-white rounded-xl border border-[#DCE2F2] px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[#374151]">
-          <span className="font-semibold text-[#232B78]">
-            Hợp nhất 3 nguồn (Hợp đồng · Kế toán · Quỹ chung)
-          </span>
-          <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
-          <span>
-            {std.primaryHeadlineLabel}:{' '}
-            <strong className="text-[#232B78] tabular-nums">
-              {formatLiquidityMetricValue(std.primaryHeadlineValue)}
-            </strong>{' '}
-            <span className={`font-medium ${getMetricStatusTone(std.primaryHeadlineStatus)}`}>
-              ({std.primaryHeadlineStatusLabel})
-            </span>
-          </span>
-          <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
-          <span>
-            Cảnh báo kiểm soát:{' '}
-            <strong
-              className={`tabular-nums ${
-                reconciliation.highSeverityCount > 0 ? 'text-[#B91C1C]' : 'text-[#15803D]'
-              }`}
-            >
-              {reconciliation.highSeverityCount} mức cao · {reconciliation.mediumSeverityCount} cần rà
-            </strong>
-          </span>
-          <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
-          <span className="text-[#475569] tabular-nums">
-            {tabStatusSummary.detectedTabsCount}/{tabStatusSummary.totalExpectedTabs} sheet mở rộng
-          </span>
-        </div>
-        {tabStatusSummary.mode === 'live_not_configured' && (
-          <button
-            type="button"
-            onClick={onOpenAdminSources}
-            className="text-xs font-medium text-[#1577AA] hover:underline inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
-          >
-            Gắn 3 link file nguồn nâng cấp
-            <ArrowUpRight className="w-3.5 h-3.5" />
-          </button>
-        )}
+      <div className="bg-[#FEF6EE] rounded-lg border border-[#DF8B42]/45 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#7C3F12]">
+        <span>Chưa gắn đầy đủ liên kết 3 file Google Sheets nguồn cho chế độ dữ liệu thực.</span>
+        <button
+          type="button"
+          onClick={onOpenAdminSources}
+          className="font-semibold text-[#232B78] hover:underline inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+        >
+          Thiết lập nguồn dữ liệu
+          <ArrowUpRight className="w-3.5 h-3.5" />
+        </button>
       </div>
     );
   }

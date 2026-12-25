@@ -570,16 +570,11 @@ export function QuickEntryChatDrawer() {
       >
         {/* Đầu ngăn trượt */}
         <div className="bg-white border-b border-[#DCE2F2] px-5 py-3.5 flex items-center justify-between gap-3 shrink-0">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <MessageSquareText className="w-4 h-4 text-[#1577AA] shrink-0" />
-              <h2 className="text-base font-semibold text-[#232B78] truncate">
-                Nhập liệu nhanh qua Chat
-              </h2>
-            </div>
-            <p className="text-xs text-[#6B7280] mt-0.5 truncate">
-              Gõ 1 câu ngắn · Tự đọc tiếng Việt &amp; cú pháp tắt · Hỏi bổ sung trường thiếu trước khi lưu
-            </p>
+          <div className="flex items-center gap-2 min-w-0">
+            <MessageSquareText className="w-4 h-4 text-[#1577AA] shrink-0" />
+            <h2 className="text-base font-semibold text-[#232B78] truncate">
+              Nhập liệu nhanh
+            </h2>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <button
@@ -626,7 +621,7 @@ export function QuickEntryChatDrawer() {
               }`}
             >
               <Wallet className="w-3.5 h-3.5 shrink-0" />
-              <span>Chi phí thường xuyên (Chị A)</span>
+              <span>Chi phí thường xuyên</span>
             </button>
             <button
               type="button"
@@ -871,7 +866,7 @@ export function QuickEntryChatDrawer() {
                 </div>
                 <div className="pt-0.5 space-y-1">
                   <div className="text-[11px] font-medium text-[#6B7280]">
-                    Bấm 1 chạm mẫu hay chi (Chị A):
+                    Mẫu chi phí thường dùng:
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {expenseTemplates.slice(0, 5).map((tpl) => (
@@ -1074,7 +1069,7 @@ export function QuickEntryChatDrawer() {
                 {msg.parsedBy && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span>{msg.parsedBy === 'gemini_hybrid' ? 'Phân tích AI + Cú pháp' : 'Đọc cú pháp nhanh'}</span>
+                    <span>{msg.parsedBy === 'gemini_hybrid' ? 'Trích xuất tự động' : 'Đọc theo cú pháp'}</span>
                   </>
                 )}
               </div>

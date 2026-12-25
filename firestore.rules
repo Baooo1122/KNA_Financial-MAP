@@ -29,26 +29,39 @@ service cloud.firestore {
         && request.auth.token.email is string;
     }
 
-    // Permanent Root Bootstrap Admin of the project — cannot be replaced, demoted, locked, or deleted.
+    // Sole Designated Root Admin (Owner) of KNA Finance Hub V2.2: baophamgia.work@gmail.com.
+    // Former admin accounts hold ZERO default, backup, bootstrap, or fallback privileges.
+    function isRootAdminEmail(emailLower) {
+      return emailLower == 'baophamgia.work@gmail.com';
+    }
+
     function isBootstrapAdmin() {
-      return isSignedIn() && request.auth.token.email.lower() == 'anhanknguyen05@gmail.com';
+      return isSignedIn() && request.auth.token.email.lower() == 'baophamgia.work@gmail.com';
     }
 
     function userDocPath() {
       return /databases/$(database)/documents/users/$(request.auth.uid);
     }
 
+    function memberDocPath() {
+      return /databases/$(database)/documents/workspace_members/$(request.auth.uid);
+    }
+
     function allowDocPathFromUser() {
       return /databases/$(database)/documents/allowed_emails/$(get(userDocPath()).data.allowedEmailDocId);
     }
 
+    function isMemberNotRevoked() {
+      return !exists(memberDocPath()) || get(memberDocPath()).data.status == 'ACTIVE';
+    }
+
     // Single Source of Truth for live effective access:
-    // Checks active user profile AND current active allowlist entry on every request.
-    // Locking or deleting an entry in `allowed_emails` (or setting `users/{uid}.active = false`)
-    // IMMEDIATELY revokes all Firestore access even for already-authenticated clients.
+    // Checks active membership (workspace_members/{uid}) AND active user profile + allowlist.
+    // Suspending, revoking, or expiring a member immediately blocks all Firestore operations.
     function hasEffectiveAccess() {
       return isBootstrapAdmin()
         || (isSignedIn()
+          && isMemberNotRevoked()
           && exists(userDocPath())
           && get(userDocPath()).data.active == true
           && get(userDocPath()).data.email.lower() == request.auth.token.email.lower()
@@ -60,8 +73,6 @@ service cloud.firestore {
           && get(allowDocPathFromUser()).data.role in ['admin', 'member']);
     }
 
-    // Effective role is read EXCLUSIVELY from `allowed_emails` (plus root bootstrap admin).
-    // Promoting or demoting a role in `allowed_emails` takes effect immediately for existing profiles.
     function isEffectiveAdmin() {
       return isBootstrapAdmin()
         || (hasEffectiveAccess()
@@ -190,7 +201,7 @@ service cloud.firestore {
       }
 
       function preservesRootBootstrapAdmin(data) {
-        return data.email.lower() != 'anhanknguyen05@gmail.com'
+        return !isRootAdminEmail(data.email.lower())
           || (data.role == 'admin' && data.active == true);
       }
 
@@ -211,14 +222,14 @@ service cloud.firestore {
         && isValidAllowedEmail(request.resource.data)
         && request.resource.data.id == emailDocId
         && preservesRootBootstrapAdmin(request.resource.data)
-        && (resource.data.email.lower() != 'anhanknguyen05@gmail.com'
-          || (request.resource.data.email.lower() == 'anhanknguyen05@gmail.com'
+        && (!isRootAdminEmail(resource.data.email.lower())
+          || (request.resource.data.email.lower() == resource.data.email.lower()
             && request.resource.data.role == 'admin'
             && request.resource.data.active == true))
         && isEffectiveAdmin();
       allow delete: if isValidId(emailDocId)
         && isEffectiveAdmin()
-        && resource.data.email.lower() != 'anhanknguyen05@gmail.com';
+        && !isRootAdminEmail(resource.data.email.lower());
     }
 
     match /users/{userId} {
@@ -257,7 +268,7 @@ service cloud.firestore {
         && request.resource.data.uid == userId
         && (
           (isEffectiveAdmin()
-            && (request.resource.data.email.lower() != 'anhanknguyen05@gmail.com'
+            && (!isRootAdminEmail(request.resource.data.email.lower())
               || (request.resource.data.role == 'admin' && request.resource.data.active == true))) ||
           (userId == request.auth.uid
             && request.resource.data.email.lower() == request.auth.token.email.lower()
@@ -278,7 +289,7 @@ service cloud.firestore {
         && request.resource.data.email.lower() == resource.data.email.lower()
         && (
           (isEffectiveAdmin()
-            && (resource.data.email.lower() != 'anhanknguyen05@gmail.com'
+            && (!isRootAdminEmail(resource.data.email.lower())
               || (request.resource.data.role == 'admin' && request.resource.data.active == true))) ||
           // Non-admin users may NEVER alter role, active, canExportMaster, entityScopes, departmentScopes, or allowedEmailDocId.
           (userId == request.auth.uid
@@ -1072,6 +1083,463 @@ service cloud.firestore {
         && request.resource.data.id == docId
         && isEffectiveTeamMember();
       allow delete: if isValidId(docId) && isEffectiveAdmin();
+    }
+
+    // ==================== V2.2 IAM, INVITATIONS, APPROVALS & NOTIFICATIONS ====================
+
+    match /workspace_members/{memberUid} {
+      function isValidWorkspaceMember(data) {
+        return data.keys().hasAll([
+            'uid', 'workspaceId', 'email', 'displayName', 'roles',
+            'entityScopes', 'allEntitiesAllowed', 'departmentScopes',
+            'explicitAllows', 'explicitDenies', 'canExportData',
+            'approvalLimitVnd', 'status', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'uid', 'workspaceId', 'email', 'displayName', 'avatarUrl',
+            'title', 'department', 'roles', 'entityScopes', 'allEntitiesAllowed',
+            'departmentScopes', 'allowedModules', 'explicitAllows', 'explicitDenies',
+            'canExportData', 'approvalLimitVnd', 'status', 'joinedAt', 'lastLoginAt',
+            'accessExpiresAt', 'invitedByUid', 'invitedByEmail', 'notes',
+            'sessionRevokedAfterMs', 'updatedAt'
+          ])
+          && isValidId(data.uid)
+          && isValidId(data.workspaceId)
+          && data.email is string && data.email.size() >= 3 && data.email.size() <= 180
+          && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+          && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 500))
+          && (!('title' in data) || (data.title is string && data.title.size() <= 120))
+          && (!('department' in data) || (data.department is string && data.department.size() <= 120))
+          && data.roles is list && data.roles.size() >= 1 && data.roles.size() <= 7
+          && data.roles.hasOnly(['ROOT_ADMIN', 'ADMINISTRATOR', 'EXECUTIVE', 'FINANCE_MANAGER', 'ACCOUNTANT', 'FUND_MANAGER', 'VIEWER'])
+          && data.entityScopes is list && data.entityScopes.size() <= 20
+          && data.allEntitiesAllowed is bool
+          && data.departmentScopes is list && data.departmentScopes.size() <= 20
+          && (!('allowedModules' in data) || (data.allowedModules is list && data.allowedModules.size() <= 25))
+          && data.explicitAllows is list && data.explicitAllows.size() <= 60
+          && data.explicitDenies is list && data.explicitDenies.size() <= 60
+          && data.canExportData is bool
+          && (data.approvalLimitVnd == null || (data.approvalLimitVnd is number && data.approvalLimitVnd >= 0))
+          && data.status in ['INVITED', 'PENDING', 'ACTIVE', 'SUSPENDED', 'REVOKED', 'EXPIRED', 'REJECTED']
+          && (!('joinedAt' in data) || (data.joinedAt is string && data.joinedAt.size() <= 40))
+          && (!('lastLoginAt' in data) || (data.lastLoginAt is string && data.lastLoginAt.size() <= 40))
+          && (!('accessExpiresAt' in data) || data.accessExpiresAt == null || (data.accessExpiresAt is string && data.accessExpiresAt.size() <= 40))
+          && (!('invitedByUid' in data) || (data.invitedByUid is string && data.invitedByUid.size() <= 128))
+          && (!('invitedByEmail' in data) || (data.invitedByEmail is string && data.invitedByEmail.size() <= 180))
+          && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+          && (!('sessionRevokedAfterMs' in data) || (data.sessionRevokedAfterMs is int && data.sessionRevokedAfterMs >= 0))
+          && data.updatedAt is string && data.updatedAt.size() <= 40
+          && (!('ROOT_ADMIN' in data.roles) || isRootAdminEmail(data.email.lower()));
+      }
+
+      allow get: if isSignedIn() && isValidId(memberUid) && (memberUid == request.auth.uid || isEffectiveAdmin());
+      allow list: if isEffectiveAdmin();
+      allow create: if isSignedIn()
+        && isValidId(memberUid)
+        && isValidWorkspaceMember(request.resource.data)
+        && request.resource.data.uid == memberUid
+        && (
+          isBootstrapAdmin() ||
+          (isEffectiveAdmin()
+            && !('ROOT_ADMIN' in request.resource.data.roles)
+            && !('ADMINISTRATOR' in request.resource.data.roles)
+            && memberUid != request.auth.uid)
+        );
+      allow update: if isSignedIn()
+        && isValidId(memberUid)
+        && isValidWorkspaceMember(request.resource.data)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.email.lower() == resource.data.email.lower()
+        && (
+          // Root Admin bảo toàn chính mình không bị tự khóa/hạ quyền
+          (isBootstrapAdmin()
+            && (!isRootAdminEmail(resource.data.email.lower())
+              || ('ROOT_ADMIN' in request.resource.data.roles && request.resource.data.status == 'ACTIVE'))) ||
+          // Administrator không sửa chính mình, không sửa Owner hay Administrator khác, không cấp ROOT_ADMIN/ADMINISTRATOR
+          (isEffectiveAdmin()
+            && memberUid != request.auth.uid
+            && !isRootAdminEmail(resource.data.email.lower())
+            && !('ROOT_ADMIN' in resource.data.roles)
+            && !('ADMINISTRATOR' in resource.data.roles)
+            && !('ROOT_ADMIN' in request.resource.data.roles)
+            && !('ADMINISTRATOR' in request.resource.data.roles)) ||
+          // Thành viên thường CHỈ được tự sửa displayName, title, lastLoginAt, updatedAt
+          (memberUid == request.auth.uid
+            && hasEffectiveAccess()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'title', 'lastLoginAt', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    match /invitations/{inviteId} {
+      function isValidInvitation(data) {
+        return data.keys().hasAll([
+            'id', 'workspaceId', 'email', 'fullName', 'roles', 'entityScopes',
+            'allEntitiesAllowed', 'allowedModules', 'canExportData',
+            'tokenHash', 'ttlHours', 'expiresAt', 'status', 'emailDeliveryStatus',
+            'invitedByUid', 'invitedByEmail', 'createdAt', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'workspaceId', 'email', 'fullName', 'title', 'department',
+            'roles', 'entityScopes', 'allEntitiesAllowed', 'allowedModules',
+            'canExportData', 'accessExpiresAt', 'notes', 'tokenHash', 'ttlHours',
+            'expiresAt', 'status', 'emailDeliveryStatus', 'invitedByUid',
+            'invitedByEmail', 'createdAt', 'acceptedAt', 'acceptedByUid',
+            'revokedAt', 'revokedByUid', 'updatedAt'
+          ])
+          && isValidId(data.id)
+          && isValidId(data.workspaceId)
+          && data.email is string && data.email.size() >= 3 && data.email.size() <= 180
+          && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+          && (!('title' in data) || (data.title is string && data.title.size() <= 120))
+          && (!('department' in data) || (data.department is string && data.department.size() <= 120))
+          && data.roles is list && data.roles.size() >= 1 && data.roles.size() <= 6
+          && data.roles.hasOnly(['ADMINISTRATOR', 'EXECUTIVE', 'FINANCE_MANAGER', 'ACCOUNTANT', 'FUND_MANAGER', 'VIEWER'])
+          && data.entityScopes is list && data.entityScopes.size() <= 20
+          && data.allEntitiesAllowed is bool
+          && data.allowedModules is list && data.allowedModules.size() <= 25
+          && data.canExportData is bool
+          && (!('accessExpiresAt' in data) || data.accessExpiresAt == null || (data.accessExpiresAt is string && data.accessExpiresAt.size() <= 40))
+          && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+          && data.tokenHash is string && data.tokenHash.size() == 64
+          && data.ttlHours is int && data.ttlHours >= 1 && data.ttlHours <= 720
+          && data.expiresAt is string && data.expiresAt.size() <= 40
+          && data.status in ['pending', 'accepted', 'expired', 'revoked']
+          && data.emailDeliveryStatus in ['not_configured_copy_link', 'sent']
+          && isValidId(data.invitedByUid)
+          && data.invitedByEmail is string && data.invitedByEmail.size() >= 3 && data.invitedByEmail.size() <= 180
+          && data.createdAt is string && data.createdAt.size() <= 40
+          && (!('acceptedAt' in data) || (data.acceptedAt is string && data.acceptedAt.size() <= 40))
+          && (!('acceptedByUid' in data) || isValidId(data.acceptedByUid))
+          && (!('revokedAt' in data) || (data.revokedAt is string && data.revokedAt.size() <= 40))
+          && (!('revokedByUid' in data) || isValidId(data.revokedByUid))
+          && data.updatedAt is string && data.updatedAt.size() <= 40;
+      }
+
+      allow get: if isSignedIn() && isValidId(inviteId) && (
+        isEffectiveAdmin() ||
+        (resource != null && resource.data.email.lower() == request.auth.token.email.lower())
+      );
+      allow list: if isEffectiveAdmin();
+      allow create: if isSignedIn()
+        && isValidId(inviteId)
+        && isValidInvitation(request.resource.data)
+        && request.resource.data.id == inviteId
+        && request.resource.data.status == 'pending'
+        && request.resource.data.invitedByUid == request.auth.uid
+        && (
+          isBootstrapAdmin() ||
+          (isEffectiveAdmin() && !('ADMINISTRATOR' in request.resource.data.roles))
+        );
+      allow update: if isSignedIn()
+        && isValidId(inviteId)
+        && isValidInvitation(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.tokenHash == resource.data.tokenHash
+        && request.resource.data.email == resource.data.email
+        && (
+          // Admin thu hồi hoặc gia hạn lời mời pending
+          (isEffectiveAdmin() && resource.data.status == 'pending') ||
+          // Đúng email được mời chấp nhận lời mời 1 lần duy nhất
+          (resource.data.status == 'pending'
+            && resource.data.email.lower() == request.auth.token.email.lower()
+            && request.resource.data.status == 'accepted'
+            && request.resource.data.acceptedByUid == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'acceptedAt', 'acceptedByUid', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    match /access_requests/{requestId} {
+      function isValidAccessRequest(data) {
+        return data.keys().hasAll([
+            'id', 'displayCode', 'workspaceId', 'requesterUid', 'verifiedEmail',
+            'fullName', 'department', 'title', 'requestedRole', 'reason',
+            'requestedEntityScopes', 'requestedModules', 'status', 'submittedAt', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'displayCode', 'workspaceId', 'requesterUid', 'verifiedEmail',
+            'fullName', 'department', 'title', 'requestedRole', 'reason',
+            'requestedEntityScopes', 'requestedModules', 'status', 'submittedAt',
+            'moreInfoNote', 'reviewedByUid', 'reviewedByEmail', 'reviewedAt',
+            'finalGrantedRoles', 'finalEntityScopes', 'rejectionReason', 'updatedAt'
+          ])
+          && isValidId(data.id)
+          && data.displayCode is string && data.displayCode.size() >= 4 && data.displayCode.size() <= 40
+          && isValidId(data.workspaceId)
+          && isValidId(data.requesterUid)
+          && data.verifiedEmail is string && data.verifiedEmail.size() >= 3 && data.verifiedEmail.size() <= 180
+          && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+          && data.department is string && data.department.size() >= 1 && data.department.size() <= 120
+          && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+          // Chặn tự yêu cầu ROOT_ADMIN hoặc ADMINISTRATOR
+          && data.requestedRole in ['EXECUTIVE', 'FINANCE_MANAGER', 'ACCOUNTANT', 'FUND_MANAGER', 'VIEWER']
+          && data.reason is string && data.reason.size() >= 10 && data.reason.size() <= 1000
+          && data.requestedEntityScopes is list && data.requestedEntityScopes.size() <= 20
+          && data.requestedModules is list && data.requestedModules.size() <= 25
+          && data.status in ['PENDING', 'NEED_MORE_INFORMATION', 'APPROVED', 'REJECTED', 'CANCELLED']
+          && data.submittedAt is string && data.submittedAt.size() <= 40
+          && (!('moreInfoNote' in data) || (data.moreInfoNote is string && data.moreInfoNote.size() <= 600))
+          && (!('reviewedByUid' in data) || isValidId(data.reviewedByUid))
+          && (!('reviewedByEmail' in data) || (data.reviewedByEmail is string && data.reviewedByEmail.size() <= 180))
+          && (!('reviewedAt' in data) || (data.reviewedAt is string && data.reviewedAt.size() <= 40))
+          && (!('finalGrantedRoles' in data) || (data.finalGrantedRoles is list && data.finalGrantedRoles.size() <= 6))
+          && (!('finalEntityScopes' in data) || (data.finalEntityScopes is list && data.finalEntityScopes.size() <= 20))
+          && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 600))
+          && data.updatedAt is string && data.updatedAt.size() <= 40;
+      }
+
+      allow get: if isSignedIn() && isValidId(requestId) && (isEffectiveAdmin() || resource.data.requesterUid == request.auth.uid);
+      allow list: if isSignedIn() && (isEffectiveAdmin() || resource.data.requesterUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(requestId)
+        && isValidAccessRequest(request.resource.data)
+        && request.resource.data.id == requestId
+        && request.resource.data.requesterUid == request.auth.uid
+        && request.resource.data.verifiedEmail.lower() == request.auth.token.email.lower()
+        && request.resource.data.status == 'PENDING';
+      allow update: if isSignedIn()
+        && isValidId(requestId)
+        && isValidAccessRequest(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.requesterUid == resource.data.requesterUid
+        && request.resource.data.verifiedEmail == resource.data.verifiedEmail
+        && (
+          // Admin xét duyệt (không cho tự duyệt yêu cầu của chính mình)
+          (isEffectiveAdmin() && resource.data.requesterUid != request.auth.uid) ||
+          // Người gửi bổ sung thông tin hoặc hủy khi đang chờ
+          (resource.data.requesterUid == request.auth.uid
+            && resource.data.status in ['PENDING', 'NEED_MORE_INFORMATION']
+            && request.resource.data.status in ['PENDING', 'CANCELLED']
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reason', 'status', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    match /approval_requests/{requestId} {
+      function isValidApprovalRequest(data) {
+        return data.keys().hasAll([
+            'id', 'displayCode', 'workspaceId', 'requestGroup', 'requestType',
+            'title', 'requesterUid', 'requesterEmail', 'requesterName', 'requesterRoles',
+            'entityId', 'createdAt', 'content', 'reason', 'routingStatus',
+            'assignedApproverRoles', 'currentStepLevel', 'totalStepLevels',
+            'status', 'comments', 'decisions', 'contentVersion', 'decisionVersion',
+            'executionMode', 'executesExternalMoneyMovement', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'displayCode', 'workspaceId', 'requestGroup', 'requestType',
+            'title', 'requesterUid', 'requesterEmail', 'requesterName', 'requesterRoles',
+            'entityId', 'createdAt', 'submittedAt', 'content', 'reason', 'amount', 'currency',
+            'supportingDataSummary', 'attachments', 'policyId', 'routingStatus',
+            'assignedApproverRoles', 'assignedApproverUids', 'currentStepLevel',
+            'totalStepLevels', 'dueAt', 'status', 'comments', 'decisions',
+            'contentVersion', 'decisionVersion', 'linkedActionId', 'executionMode',
+            'executesExternalMoneyMovement', 'linkedAccessRequestId', 'updatedAt'
+          ])
+          && isValidId(data.id)
+          && data.displayCode is string && data.displayCode.size() >= 4 && data.displayCode.size() <= 40
+          && isValidId(data.workspaceId)
+          && data.requestGroup in ['ACCESS', 'FINANCIAL']
+          && data.requestType is string && data.requestType.size() >= 3 && data.requestType.size() <= 60
+          && data.title is string && data.title.size() >= 3 && data.title.size() <= 240
+          && isValidId(data.requesterUid)
+          && data.requesterEmail is string && data.requesterEmail.size() >= 3 && data.requesterEmail.size() <= 180
+          && data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 120
+          && data.requesterRoles is list && data.requesterRoles.size() <= 7
+          && data.entityId is string && data.entityId.size() >= 2 && data.entityId.size() <= 64
+          && data.createdAt is string && data.createdAt.size() <= 40
+          && (!('submittedAt' in data) || (data.submittedAt is string && data.submittedAt.size() <= 40))
+          && data.content is string && data.content.size() >= 1 && data.content.size() <= 2500
+          && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 1000
+          && (!('amount' in data) || data.amount == null || (data.amount is number && data.amount >= 0))
+          && (!('currency' in data) || data.currency in ['VND', 'USD'])
+          && (!('supportingDataSummary' in data) || (data.supportingDataSummary is string && data.supportingDataSummary.size() <= 600))
+          && (!('attachments' in data) || (data.attachments is list && data.attachments.size() <= 10))
+          && (!('policyId' in data) || data.policyId == null || (data.policyId is string && data.policyId.size() <= 128))
+          && data.routingStatus in ['routed', 'awaiting_policy_config']
+          && data.assignedApproverRoles is list && data.assignedApproverRoles.size() <= 7
+          && (!('assignedApproverUids' in data) || (data.assignedApproverUids is list && data.assignedApproverUids.size() <= 20))
+          && data.currentStepLevel is int && data.currentStepLevel >= 1 && data.currentStepLevel <= 5
+          && data.totalStepLevels is int && data.totalStepLevels >= 1 && data.totalStepLevels <= 5
+          && (!('dueAt' in data) || (data.dueAt is string && data.dueAt.size() <= 40))
+          && data.status in ['DRAFT', 'SUBMITTED', 'PENDING_APPROVAL', 'NEED_MORE_INFORMATION', 'APPROVED', 'REJECTED', 'CANCELLED', 'EXPIRED', 'IMPLEMENTED', 'CLOSED']
+          && data.comments is list && data.comments.size() <= 100
+          && data.decisions is list && data.decisions.size() <= 30
+          && data.contentVersion is int && data.contentVersion >= 1
+          && data.decisionVersion is int && data.decisionVersion >= 1
+          && (!('linkedActionId' in data) || data.linkedActionId == null || (data.linkedActionId is string && data.linkedActionId.size() <= 128))
+          && data.executionMode in ['governance_decision_only', 'access_grant_after_approval']
+          && data.executesExternalMoneyMovement == false
+          && (!('linkedAccessRequestId' in data) || data.linkedAccessRequestId == null || (data.linkedAccessRequestId is string && data.linkedAccessRequestId.size() <= 128))
+          && data.updatedAt is string && data.updatedAt.size() <= 40;
+      }
+
+      allow get: if isValidId(requestId) && hasEffectiveAccess() && (
+        isEffectiveAdmin() ||
+        resource.data.requesterUid == request.auth.uid ||
+        isEffectiveTeamMember()
+      );
+      allow list: if hasEffectiveAccess() && (
+        isEffectiveAdmin() ||
+        resource.data.requesterUid == request.auth.uid ||
+        isEffectiveTeamMember()
+      );
+      allow create: if isValidId(requestId)
+        && isValidApprovalRequest(request.resource.data)
+        && request.resource.data.id == requestId
+        && hasEffectiveAccess()
+        && request.resource.data.requesterUid == request.auth.uid
+        && request.resource.data.status in ['DRAFT', 'SUBMITTED', 'PENDING_APPROVAL'];
+      allow update: if isValidId(requestId)
+        && isValidApprovalRequest(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.requesterUid == resource.data.requesterUid
+        && request.resource.data.decisionVersion == resource.data.decisionVersion + 1
+        && hasEffectiveAccess()
+        && (
+          // Action 1: Người duyệt độc lập ra quyết định (CHẶN TỰ DUYỆT tuyệt đối!)
+          (resource.data.requesterUid != request.auth.uid
+            && resource.data.status in ['SUBMITTED', 'PENDING_APPROVAL']
+            && (isEffectiveAdmin() || isEffectiveTeamMember())
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'currentStepLevel', 'assignedApproverRoles',
+              'decisions', 'comments', 'decisionVersion', 'linkedActionId', 'updatedAt'
+            ])) ||
+          // Action 2: Người gửi cập nhật / bổ sung khi CHƯA duyệt -> tăng contentVersion & đưa lại về PENDING_APPROVAL
+          (resource.data.requesterUid == request.auth.uid
+            && resource.data.status in ['DRAFT', 'SUBMITTED', 'PENDING_APPROVAL', 'NEED_MORE_INFORMATION']
+            && request.resource.data.status in ['DRAFT', 'PENDING_APPROVAL', 'CANCELLED']
+            && request.resource.data.contentVersion >= resource.data.contentVersion) ||
+          // Action 3: Ghi nhận đã thực hiện / đóng sau khi đã APPROVED
+          (isEffectiveAdmin()
+            && resource.data.status in ['APPROVED', 'IMPLEMENTED']
+            && request.resource.data.status in ['IMPLEMENTED', 'CLOSED']
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'decisions', 'decisionVersion', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    match /approval_policies/{policyId} {
+      function isValidApprovalPolicy(data) {
+        return data.keys().hasAll([
+            'id', 'workspaceId', 'name', 'requestType', 'requestGroup',
+            'entityScope', 'submitterRoles', 'steps', 'minAmount', 'maxAmount',
+            'currency', 'thresholdConfigured', 'requiresIndependentApprover',
+            'slaHours', 'effectiveFrom', 'status', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'workspaceId', 'name', 'requestType', 'requestGroup',
+            'entityScope', 'submitterRoles', 'steps', 'minAmount', 'maxAmount',
+            'currency', 'thresholdConfigured', 'requiresIndependentApprover',
+            'slaHours', 'effectiveFrom', 'effectiveTo', 'status', 'updatedByEmail', 'updatedAt'
+          ])
+          && isValidId(data.id)
+          && isValidId(data.workspaceId)
+          && data.name is string && data.name.size() >= 2 && data.name.size() <= 200
+          && data.requestType is string && data.requestType.size() >= 3 && data.requestType.size() <= 60
+          && data.requestGroup in ['ACCESS', 'FINANCIAL']
+          && data.entityScope is string && data.entityScope.size() >= 2 && data.entityScope.size() <= 64
+          && data.submitterRoles is list && data.submitterRoles.size() <= 7
+          && data.steps is list && data.steps.size() >= 1 && data.steps.size() <= 5
+          && (data.minAmount == null || (data.minAmount is number && data.minAmount >= 0))
+          && (data.maxAmount == null || (data.maxAmount is number && data.maxAmount >= 0))
+          && data.currency in ['VND', 'USD']
+          && data.thresholdConfigured is bool
+          && data.requiresIndependentApprover is bool
+          && data.slaHours is int && data.slaHours >= 1 && data.slaHours <= 720
+          && data.effectiveFrom is string && data.effectiveFrom.size() == 10
+          && (!('effectiveTo' in data) || data.effectiveTo == null || (data.effectiveTo is string && data.effectiveTo.size() <= 10))
+          && data.status in ['active', 'draft_unconfigured', 'inactive']
+          && (!('updatedByEmail' in data) || (data.updatedByEmail is string && data.updatedByEmail.size() <= 180))
+          && data.updatedAt is string && data.updatedAt.size() <= 40;
+      }
+
+      allow get: if isValidId(policyId) && hasEffectiveAccess();
+      allow list: if hasEffectiveAccess() && (resource.data.workspaceId == 'kna-main');
+      // Chỉ Root Admin (Owner) được thay đổi chính sách phê duyệt cốt lõi
+      allow create, update: if isValidId(policyId)
+        && isValidApprovalPolicy(request.resource.data)
+        && request.resource.data.id == policyId
+        && isBootstrapAdmin();
+      allow delete: if isValidId(policyId) && isBootstrapAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      function isValidNotification(data) {
+        return data.keys().hasAll([
+            'id', 'workspaceId', 'recipientUid', 'eventType', 'title',
+            'summary', 'priority', 'read', 'targetTab', 'channel', 'createdAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'workspaceId', 'recipientUid', 'eventType', 'title',
+            'summary', 'priority', 'read', 'targetTab', 'targetRecordId',
+            'requiredModule', 'channel', 'createdAt'
+          ])
+          && isValidId(data.id)
+          && isValidId(data.workspaceId)
+          && isValidId(data.recipientUid)
+          && data.eventType is string && data.eventType.size() >= 3 && data.eventType.size() <= 60
+          && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+          && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500
+          && data.priority in ['high', 'medium', 'low']
+          && data.read is bool
+          && data.targetTab in ['dashboard', 'archive', 'forecast', 'reports', 'approvals', 'workspace', 'admin']
+          && (!('targetRecordId' in data) || (data.targetRecordId is string && data.targetRecordId.size() <= 128))
+          && (!('requiredModule' in data) || (data.requiredModule is string && data.requiredModule.size() <= 60))
+          && data.channel == 'in_app'
+          && data.createdAt is string && data.createdAt.size() <= 40;
+      }
+
+      allow get: if isValidId(notificationId) && hasEffectiveAccess() && resource.data.recipientUid == request.auth.uid;
+      allow list: if hasEffectiveAccess() && resource.data.recipientUid == request.auth.uid;
+      allow create: if isValidId(notificationId)
+        && isValidNotification(request.resource.data)
+        && request.resource.data.id == notificationId
+        && hasEffectiveAccess();
+      allow update: if isValidId(notificationId)
+        && isValidNotification(request.resource.data)
+        && hasEffectiveAccess()
+        && resource.data.recipientUid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
+      allow delete: if false;
+    }
+
+    match /iam_audit_logs/{eventId} {
+      function isValidIamAuditLog(data) {
+        return data.keys().hasAll([
+            'eventId', 'serverTime', 'actorUid', 'actorEmail', 'actorName',
+            'action', 'targetType', 'targetId', 'workspaceId', 'entityId', 'outcome'
+          ])
+          && data.keys().hasOnly([
+            'eventId', 'serverTime', 'actorUid', 'actorEmail', 'actorName',
+            'action', 'targetType', 'targetId', 'workspaceId', 'entityId',
+            'beforeSanitized', 'afterSanitized', 'reason', 'outcome'
+          ])
+          && isValidId(data.eventId)
+          && data.serverTime is string && data.serverTime.size() <= 40
+          && isValidId(data.actorUid)
+          && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 180
+          && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+          && data.action is string && data.action.size() >= 3 && data.action.size() <= 60
+          && data.targetType is string && data.targetType.size() >= 2 && data.targetType.size() <= 60
+          && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
+          && isValidId(data.workspaceId)
+          && data.entityId is string && data.entityId.size() >= 2 && data.entityId.size() <= 64
+          && (!('beforeSanitized' in data) || data.beforeSanitized == null || data.beforeSanitized is map)
+          && (!('afterSanitized' in data) || data.afterSanitized == null || data.afterSanitized is map)
+          && (!('reason' in data) || (data.reason is string && data.reason.size() <= 600))
+          && data.outcome in ['success', 'denied', 'conflict'];
+      }
+
+      allow get: if isValidId(eventId) && isEffectiveAdmin();
+      allow list: if isEffectiveAdmin();
+      allow create: if isValidId(eventId)
+        && isValidIamAuditLog(request.resource.data)
+        && request.resource.data.eventId == eventId
+        && hasEffectiveAccess()
+        && request.resource.data.actorUid == request.auth.uid;
+      // Nhật ký kiểm toán bất biến — không cho phép chỉnh sửa hoặc xóa
+      allow update, delete: if false;
     }
   }
 }

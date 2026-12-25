@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Send } from 'lucide-react';
+import { AlertBanner, Button, Card, PageHeader, SegmentedTabs } from '../design-system/index.ts';
 import { useFinance } from '../context/FinanceContext.tsx';
 import type { FeedbackCategory, FeedbackStatus } from '../domain/types.ts';
 
@@ -69,30 +70,19 @@ export default function FeedbackView() {
   };
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[#232B78] text-balance">
-          Gửi <span className="italic text-[#1577AA]">phản hồi</span> & rà soát dữ liệu
-        </h1>
-        <p className="mt-1 text-sm text-[#4B5563]">
-          Báo cáo dòng sai lệch trên Google Sheet, đề xuất thêm biểu đồ cho Tổng quan tài chính hoặc ghi chú trao đổi giữa các thành viên.
-        </p>
-      </div>
+    <div className="space-y-5">
+      <PageHeader title="Phản hồi & Hỗ trợ" />
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Biểu mẫu gửi phản hồi */}
-        <section className="lg:col-span-5 bg-white rounded-xl border border-[#DCE2F2] p-6">
-          <h2 className="text-sm font-semibold text-[#232B78]">Tạo ghi nhận mới</h2>
-          <p className="text-xs text-[#6B7280] mt-0.5">
+        <Card as="section" padding="lg" className="lg:col-span-5">
+          <h2 className="font-sans text-sm font-semibold text-[#232B78]">Tạo ghi nhận mới</h2>
+          <p className="text-xs text-[#64748B] mt-0.5">
             Đang gửi với tài khoản {currentUser.email} tới Quản trị viên
           </p>
 
           <form onSubmit={handleSubmit} className="mt-4 space-y-4 text-xs">
-            {errorMsg && (
-              <div className="p-3 rounded-lg bg-[#FEF2F2] text-[#DC2626] border border-[#DC2626]/30">
-                {errorMsg}
-              </div>
-            )}
+            {errorMsg && <AlertBanner tone="danger">{errorMsg}</AlertBanner>}
 
             <div>
               <label className="block font-medium text-[#374151] mb-1.5">Phân loại</label>
@@ -183,44 +173,36 @@ export default function FeedbackView() {
               />
             </div>
 
-            <button
+            <Button
               type="submit"
-              disabled={submitting}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[7px] bg-[#1577AA] hover:bg-[#0F5E88] text-white font-medium disabled:opacity-60 transition-colors cursor-pointer"
+              variant="accent"
+              size="lg"
+              fullWidth
+              loading={submitting}
+              leftIcon={<Send className="w-3.5 h-3.5" />}
             >
-              <Send className="w-3.5 h-3.5" />
               {submitting ? 'Đang gửi...' : 'Gửi phản hồi'}
-            </button>
+            </Button>
           </form>
-        </section>
+        </Card>
 
         {/* Danh sách phản hồi */}
-        <section className="lg:col-span-7 bg-white rounded-xl border border-[#DCE2F2] overflow-hidden">
+        <section className="lg:col-span-7 bg-white rounded-[12px] border border-[#DCE2F2] overflow-hidden">
           <div className="px-5 py-4 border-b border-[#E6EBF7] flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-sm font-semibold text-[#232B78]">
               Danh sách phản hồi ({visibleItems.length})
             </h2>
-            <div className="flex items-center gap-1 p-1 bg-[#EEF1F9] rounded-lg">
-              {(
-                [
-                  { id: 'ALL', label: 'Tất cả' },
-                  { id: 'open', label: 'Mới gửi' },
-                  { id: 'in_progress', label: 'Đang xử lý' },
-                  { id: 'resolved', label: 'Đã xong' },
-                ] as Array<{ id: 'ALL' | FeedbackStatus; label: string }>
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setStatusFilter(tab.id)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer ${
-                    statusFilter === tab.id ? 'bg-white text-[#232B78] shadow-sm' : 'text-[#4B5563]'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
+            <SegmentedTabs
+              ariaLabel="Lọc trạng thái phản hồi"
+              value={statusFilter}
+              onChange={(next) => setStatusFilter(next)}
+              items={[
+                { id: 'ALL', label: 'Tất cả' },
+                { id: 'open', label: 'Mới gửi' },
+                { id: 'in_progress', label: 'Đang xử lý' },
+                { id: 'resolved', label: 'Đã xong' },
+              ]}
+            />
           </div>
 
           <div className="divide-y divide-[#E6EBF7]">

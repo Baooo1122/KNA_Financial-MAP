@@ -1,4 +1,4 @@
-import { BOOTSTRAP_ADMIN_EMAIL } from './demoData.ts';
+import { isDesignatedRootAdminEmail, ROOT_ADMIN_EMAIL } from './iamV22.ts';
 import { buildEmailDocId, normalizeEmail } from './engine.ts';
 import type { AllowedEmailRecord, UserProfile } from './types.ts';
 
@@ -44,8 +44,7 @@ export const PROTECTED_RBAC_PROFILE_KEYS = [
 ] as const;
 
 export function isBootstrapAdminEmail(rawEmail?: string | null): boolean {
-  if (!rawEmail) return false;
-  return normalizeEmail(rawEmail) === BOOTSTRAP_ADMIN_EMAIL;
+  return isDesignatedRootAdminEmail(rawEmail);
 }
 
 /**
@@ -123,7 +122,7 @@ export function resolveEffectiveSessionAccess(params: {
     return {
       allowed: false,
       revocationCode: 'not_in_allowlist',
-      reason: `Email ${cleanEmail} chưa có hoặc đã bị gỡ khỏi danh sách cho phép (Lớp 2: Ứng dụng & Firestore). Vui lòng liên hệ quản trị viên (${BOOTSTRAP_ADMIN_EMAIL}).`,
+      reason: `Email ${cleanEmail} chưa có hoặc đã bị gỡ khỏi danh sách cho phép (Lớp 2: Ứng dụng & Firestore). Vui lòng liên hệ quản trị viên (${ROOT_ADMIN_EMAIL}).`,
     };
   }
 
@@ -196,7 +195,7 @@ export function resolveEffectiveSessionAccess(params: {
 /**
  * Kiểm tra điều kiện hợp lệ trước khi thao tác quản trị trên danh sách `allowed_emails`:
  * - Thành viên (member) không được phép quản lý tài khoản hoặc cấu hình quản trị.
- * - Tuyệt đối bảo vệ tài khoản admin gốc của dự án (`anhanknguyen05@gmail.com`).
+ * - Tuyệt đối bảo vệ tài khoản Root Admin duy nhất của dự án (`baophamgia.work@gmail.com`).
  */
 export function validateAdminAllowlistMutation(params: {
   actorRole: UserProfile['role'];
@@ -222,19 +221,19 @@ export function validateAdminAllowlistMutation(params: {
     if (params.action === 'delete') {
       return {
         ok: false,
-        message: `Không thể xóa tài khoản quản trị viên gốc của dự án (${BOOTSTRAP_ADMIN_EMAIL}).`,
+        message: `Không thể xóa tài khoản quản trị viên gốc của dự án (${cleanTarget}).`,
       };
     }
     if (params.nextActive === false) {
       return {
         ok: false,
-        message: `Không thể tạm khóa tài khoản quản trị viên gốc của dự án (${BOOTSTRAP_ADMIN_EMAIL}).`,
+        message: `Không thể tạm khóa tài khoản quản trị viên gốc của dự án (${cleanTarget}).`,
       };
     }
     if (params.nextRole && params.nextRole !== 'admin') {
       return {
         ok: false,
-        message: `Không thể hạ vai trò tài khoản quản trị viên gốc của dự án (${BOOTSTRAP_ADMIN_EMAIL}).`,
+        message: `Không thể hạ vai trò tài khoản quản trị viên gốc của dự án (${cleanTarget}).`,
       };
     }
   }

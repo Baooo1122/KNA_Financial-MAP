@@ -119,6 +119,7 @@ import type {
 } from '../domain/types.ts';
 import {
   clearSheetsAccessToken,
+  getCurrentFirebaseIdToken,
   getSheetsAccessToken,
   signInWithGoogleWorkspace,
   signOutGoogleWorkspace,
@@ -128,6 +129,7 @@ import {
 import {
   acquireLiveSyncLease,
   appendLiveAuditLog,
+  appendLiveIamAuditLog,
   applyPreparedSyncPlanToFirestore,
   commitLiveSyncPublish,
   deleteLiveAllowedEmail,
@@ -136,10 +138,17 @@ import {
   deleteLiveInvestmentCashflow,
   deleteLiveOverdueAssessment,
   ensureLiveUserAndWorkspace,
+  ensureLiveWorkspaceMemberBootstrap,
   fetchAllLiveLedgersPaginated,
+  fetchLiveInvitationById,
+  fetchSelfAccessRequests,
   LEDGER_COLLECTION_LABELS,
+  markLiveNotificationRead,
   recordLiveSyncFailureOrPartial,
+  saveLiveAccessRequest,
   saveLiveAllowedEmail,
+  saveLiveApprovalPolicy,
+  saveLiveApprovalRequest,
   saveLiveBankStatementCheckpoint,
   saveLiveCfoExtensions,
   saveLiveDashboardLayout,
@@ -147,14 +156,57 @@ import {
   saveLiveFeedback,
   saveLiveInvestment,
   saveLiveInvestmentCashflow,
+  saveLiveInvitation,
+  saveLiveNotification,
   saveLiveOverdueAssessment,
   saveLiveReportAggregate,
   saveLiveTransaction,
   saveLiveWorkspaceConfig,
+  saveLiveWorkspaceMember,
   subscribeLiveSessionAccess,
+  subscribeLiveV22IamStreams,
   subscribeLiveWorkspaceStreams,
   updateLiveTransactionConfirmation,
 } from '../lib/firestoreStore.ts';
+import {
+  buildDefaultKnaApprovalPolicies,
+  buildDemoV22AccessRequests,
+  buildDemoV22ApprovalRequests,
+  buildDemoV22AuditLogs,
+  buildDemoV22Members,
+  buildDemoV22Notifications,
+  evaluateEffectivePermissions,
+  generateDisplayApprovalCode,
+  generateOneTimeInviteToken,
+  hashInvitationToken,
+  hasModuleActionPermission,
+  isDesignatedRootAdminEmail,
+  isLegacyRemovedAdminEmail,
+  processApprovalDecision,
+  PRODUCTION_DOMAIN_URL,
+  resolveMatchingApprovalPolicy,
+  reviseApprovalRequestContent,
+  sanitizeAuditPayload,
+  validateAccessRequestSubmission,
+  validateInvitationAcceptance,
+  validateMemberGovernanceAction,
+  type AccessRequestRecord,
+  type ApprovalPolicyRecord,
+  type ApprovalRequestGroup,
+  type ApprovalRequestRecord,
+  type ApprovalRequestType,
+  type EffectiveMemberPermissions,
+  type IamActionId,
+  type IamAuditActionType,
+  type IamAuditLogRecord,
+  type IamModuleId,
+  type IamNotificationRecord,
+  type IamRoleId,
+  type MemberInvitationRecord,
+  type MemberStatus,
+  type PermissionOverrideEntry,
+  type WorkspaceMemberRecord,
+} from '../domain/iamV22.ts';
 import {
   buildDocIdFromKnaRowId,
   generateImmutableKnaRowId,
@@ -188,6 +240,8 @@ export type MainTabId =
   | 'investments'
   | 'forecast'
   | 'reports'
+  | 'approvals'
+  | 'workspace'
   | 'feedback'
   | 'admin';
 
@@ -237,6 +291,13 @@ interface DemoPersistedSnapshot {
   users: UserProfile[];
   activeDemoUid: string;
   dashboardLayouts: Record<string, UserDashboardLayout>;
+  v22Members?: WorkspaceMemberRecord[];
+  v22Invitations?: MemberInvitationRecord[];
+  v22AccessRequests?: AccessRequestRecord[];
+  v22ApprovalRequests?: ApprovalRequestRecord[];
+  v22ApprovalPolicies?: ApprovalPolicyRecord[];
+  v22Notifications?: IamNotificationRecord[];
+  v22AuditLogs?: IamAuditLogRecord[];
 }
 
 const DEMO_STORAGE_KEY = 'kna_finance_hub_v3_demo_snapshot';
@@ -506,6 +567,35 @@ function loadInitialDemoSnapshot(): DemoPersistedSnapshot {
                   : b,
               )
             : structuredClone(DEMO_SYNC_BATCHES),
+          // Bảo đảm không bao giờ giữ đặc quyền của tài khoản cũ trong snapshot localStorage cũ
+          allowedEmails: Array.isArray(parsed.allowedEmails)
+            ? parsed.allowedEmails.filter((item) => !isLegacyRemovedAdminEmail(item.email))
+            : structuredClone(DEMO_ALLOWED_EMAILS),
+          users: Array.isArray(parsed.users)
+            ? parsed.users.some((u) => isLegacyRemovedAdminEmail(u.email)) || parsed.users.length < 7
+              ? structuredClone(DEMO_USERS)
+              : parsed.users
+            : structuredClone(DEMO_USERS),
+          v22Members: Array.isArray(parsed.v22Members) && parsed.v22Members.length > 0
+            ? parsed.v22Members.filter((m) => !isLegacyRemovedAdminEmail(m.email))
+            : buildDemoV22Members(),
+          v22Invitations: Array.isArray(parsed.v22Invitations) ? parsed.v22Invitations : [],
+          v22AccessRequests: Array.isArray(parsed.v22AccessRequests)
+            ? parsed.v22AccessRequests
+            : buildDemoV22AccessRequests(),
+          v22ApprovalRequests: Array.isArray(parsed.v22ApprovalRequests)
+            ? parsed.v22ApprovalRequests
+            : buildDemoV22ApprovalRequests(),
+          v22ApprovalPolicies:
+            Array.isArray(parsed.v22ApprovalPolicies) && parsed.v22ApprovalPolicies.length > 0
+              ? parsed.v22ApprovalPolicies
+              : buildDefaultKnaApprovalPolicies(),
+          v22Notifications: Array.isArray(parsed.v22Notifications)
+            ? parsed.v22Notifications
+            : buildDemoV22Notifications(),
+          v22AuditLogs: Array.isArray(parsed.v22AuditLogs)
+            ? parsed.v22AuditLogs
+            : buildDemoV22AuditLogs(),
         };
       }
     }
@@ -533,6 +623,13 @@ function loadInitialDemoSnapshot(): DemoPersistedSnapshot {
     dashboardLayouts: {
       [DEMO_USERS[0].uid]: buildDefaultLayout(DEMO_USERS[0].uid, 'executive'),
     },
+    v22Members: buildDemoV22Members(),
+    v22Invitations: [],
+    v22AccessRequests: buildDemoV22AccessRequests(),
+    v22ApprovalRequests: buildDemoV22ApprovalRequests(),
+    v22ApprovalPolicies: buildDefaultKnaApprovalPolicies(),
+    v22Notifications: buildDemoV22Notifications(),
+    v22AuditLogs: buildDemoV22AuditLogs(),
   };
 }
 
@@ -731,6 +828,100 @@ interface FinanceContextValue {
   ) => Promise<QuickEntrySaveResult<InvestmentRecord>>;
   pushSavedExpenseToSheet: (record: ExpenseRecord) => Promise<SheetAppendResult>;
   pushSavedInvestmentToSheet: (record: InvestmentRecord) => Promise<SheetAppendResult>;
+  // KNA Finance Hub V2.2 — IAM, Invitations, Access Requests, Approvals, Policies, Notifications, Audit
+  liveAuthUid: string | null;
+  liveAuthDisplayName: string | null;
+  v22Members: WorkspaceMemberRecord[];
+  v22Invitations: MemberInvitationRecord[];
+  v22AccessRequests: AccessRequestRecord[];
+  v22ApprovalRequests: ApprovalRequestRecord[];
+  v22ApprovalPolicies: ApprovalPolicyRecord[];
+  v22Notifications: IamNotificationRecord[];
+  v22AuditLogs: IamAuditLogRecord[];
+  activeV22Member: WorkspaceMemberRecord | null;
+  effectivePermissions: EffectiveMemberPermissions;
+  unreadNotificationsCount: number;
+  canPerformModuleAction: (moduleId: IamModuleId, action: IamActionId, entityId?: string) => boolean;
+  createMemberInvitation: (input: {
+    email: string;
+    fullName: string;
+    department?: string;
+    title?: string;
+    roles: IamRoleId[];
+    entityScopes: string[];
+    allEntitiesAllowed: boolean;
+    allowedModules?: IamModuleId[];
+    canExportData: boolean;
+    accessExpiresAt?: string | null;
+    ttlHours?: number;
+    notes?: string;
+  }) => Promise<{ invitation: MemberInvitationRecord; inviteLink: string; rawToken?: string }>;
+  revokeMemberInvitation: (invitationId: string, reason?: string) => Promise<void>;
+  acceptMemberInvitation: (input: {
+    invitationId: string;
+    rawToken: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  updateMemberGovernance: (input: {
+    targetUid: string;
+    status?: MemberStatus;
+    roles?: IamRoleId[];
+    entityScopes?: string[];
+    allEntitiesAllowed?: boolean;
+    explicitAllows?: PermissionOverrideEntry[];
+    explicitDenies?: PermissionOverrideEntry[];
+    canExportData?: boolean;
+    approvalLimitVnd?: number | null;
+    accessExpiresAt?: string | null;
+    department?: string;
+    title?: string;
+    reason?: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  submitAccessRequest: (input: {
+    fullName: string;
+    department: string;
+    title: string;
+    requestedRole: IamRoleId;
+    requestedEntities: string[];
+    reason: string;
+    managerNote?: string;
+  }) => Promise<{ ok: boolean; message: string; request?: AccessRequestRecord }>;
+  reviewAccessRequest: (input: {
+    requestId: string;
+    decision: 'approve' | 'approve_with_changes' | 'reject' | 'request_more_info';
+    assignedRoles?: IamRoleId[];
+    assignedEntityScopes?: string[];
+    allEntitiesAllowed?: boolean;
+    canExportData?: boolean;
+    approvalLimitVnd?: number | null;
+    reason?: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  createApprovalRequest: (input: {
+    requestGroup: ApprovalRequestGroup;
+    requestType: ApprovalRequestType;
+    title: string;
+    content: string;
+    reason?: string;
+    entityId?: string;
+    amount?: number | null;
+    linkedActionId?: string;
+    supportingDataSummary?: string;
+    submitImmediately?: boolean;
+  }) => Promise<ApprovalRequestRecord>;
+  decideApprovalRequest: (input: {
+    requestId: string;
+    action: 'APPROVE' | 'REJECT' | 'REQUEST_MORE_INFO' | 'CANCEL';
+    reason?: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  reviseApprovalRequest: (input: {
+    requestId: string;
+    nextTitle?: string;
+    nextContent?: string;
+    nextAmount?: number | null;
+    nextReason?: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  saveApprovalPolicy: (policy: ApprovalPolicyRecord) => Promise<void>;
+  markNotificationRead: (notificationId: string) => Promise<void>;
+  markAllNotificationsRead: () => Promise<void>;
 }
 
 const FinanceContext = createContext<FinanceContextValue | null>(null);
@@ -840,6 +1031,17 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   >(() => createInitialCompleteness(false));
   const [isLoadingLedgers, setIsLoadingLedgers] = useState(false);
 
+  // V2.2 Live IAM, Approval Center, Policy Engine, Notification & Audit state
+  const [liveV22Members, setLiveV22Members] = useState<WorkspaceMemberRecord[]>([]);
+  const [liveV22Invitations, setLiveV22Invitations] = useState<MemberInvitationRecord[]>([]);
+  const [liveV22AccessRequests, setLiveV22AccessRequests] = useState<AccessRequestRecord[]>([]);
+  const [liveV22ApprovalRequests, setLiveV22ApprovalRequests] = useState<ApprovalRequestRecord[]>([]);
+  const [liveV22ApprovalPolicies, setLiveV22ApprovalPolicies] = useState<ApprovalPolicyRecord[]>(() =>
+    buildDefaultKnaApprovalPolicies(),
+  );
+  const [liveV22Notifications, setLiveV22Notifications] = useState<IamNotificationRecord[]>([]);
+  const [liveV22AuditLogs, setLiveV22AuditLogs] = useState<IamAuditLogRecord[]>([]);
+
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
   const layoutSaveTimerRef = useRef<number | null>(null);
   const syncingRef = useRef(false);
@@ -913,6 +1115,13 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     setIsLoadingLedgers(false);
     setLastSyncError(null);
     setLastSyncWarnings([]);
+    setLiveV22Members([]);
+    setLiveV22Invitations([]);
+    setLiveV22AccessRequests([]);
+    setLiveV22ApprovalRequests([]);
+    setLiveV22ApprovalPolicies(buildDefaultKnaApprovalPolicies());
+    setLiveV22Notifications([]);
+    setLiveV22AuditLogs([]);
   }, []);
 
   const notify = useCallback((tone: ToastNotice['tone'], message: string) => {
@@ -1252,6 +1461,37 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     return unsub;
   }, [mode, liveUserUid, liveUserRole, liveUserActive, revokeLiveSession]);
 
+  // V2.2 Live IAM + Approvals + Notifications streams & Root Admin bootstrap
+  useEffect(() => {
+    if (mode !== 'live' || !liveAuthIdentity?.uid) return;
+    if (!liveUser || !liveUserActive) {
+      // Người dùng đã đăng nhập Google nhưng chưa được cấp quyền: chỉ tải yêu cầu truy cập của chính họ
+      void fetchSelfAccessRequests(liveAuthIdentity.uid).then((items) => {
+        setLiveV22AccessRequests(items);
+      });
+      return;
+    }
+    void ensureLiveWorkspaceMemberBootstrap({
+      uid: liveUser.uid,
+      email: liveUser.email,
+      displayName: liveUser.displayName,
+      legacyRole: liveUser.role,
+    });
+    const unsub = subscribeLiveV22IamStreams(
+      { uid: liveUser.uid, isAdmin: liveUser.role === 'admin' },
+      {
+        onMembers: (items) => setLiveV22Members(items),
+        onInvitations: (items) => setLiveV22Invitations(items),
+        onAccessRequests: (items) => setLiveV22AccessRequests(items),
+        onApprovalRequests: (items) => setLiveV22ApprovalRequests(items),
+        onApprovalPolicies: (items) => setLiveV22ApprovalPolicies(items),
+        onNotifications: (items) => setLiveV22Notifications(items),
+        onIamAuditLogs: (items) => setLiveV22AuditLogs(items),
+      },
+    );
+    return unsub;
+  }, [mode, liveAuthIdentity?.uid, liveUser, liveUserUid, liveUserRole, liveUserActive]);
+
   // Tự động tải đầy đủ 5 bảng sổ cái theo phân trang con trỏ khi vào Live Mode hoặc khi phiên bản đã công bố thay đổi
   useEffect(() => {
     if (mode !== 'live' || !liveUserUid || !liveUserActive) return;
@@ -1310,7 +1550,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     applyModeChange('demo');
     notify(
       'info',
-      'Đã chuyển sang chế độ Dữ liệu mẫu minh họa. Thanh cảnh báo DỮ LIỆU MẪU sẽ luôn hiển thị ở đầu trang.',
+      'Đã chuyển sang chế độ Dữ liệu mẫu.',
     );
   }, [applyModeChange, notify]);
 
@@ -1904,11 +2144,17 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       setNineTabSyncError(null);
 
       try {
+        const firebaseIdToken = await getCurrentFirebaseIdToken();
+        const currentLiveMember =
+          liveV22Members.find((m) => m.uid === liveUser.uid) ??
+          liveV22Members.find((m) => normalizeEmail(m.email) === normalizeEmail(liveUser.email)) ??
+          null;
         const res = await fetch('/api/financial-overview/read-sources', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            ...(firebaseIdToken ? { 'x-firebase-id-token': firebaseIdToken } : {}),
           },
           body: JSON.stringify({
             sources: {
@@ -1917,6 +2163,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
               sharedFundFileUrl: sharedFundUrl,
             },
             workspace,
+            ...(currentLiveMember ? { memberScope: currentLiveMember } : {}),
           }),
         });
         const json = (await res.json()) as {
@@ -4414,6 +4661,1340 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     [notify, updateClosedThroughDateWithAudit],
   );
 
+  // ============================================================================
+  // KNA FINANCE HUB V2.2 — DERIVED STATE, EFFECTIVE PERMISSIONS & ACTIONS
+  // ============================================================================
+
+  const v22Members = useMemo<WorkspaceMemberRecord[]>(() => {
+    if (mode === 'live') return liveV22Members;
+    return demoState.v22Members && demoState.v22Members.length > 0
+      ? demoState.v22Members
+      : buildDemoV22Members();
+  }, [mode, liveV22Members, demoState.v22Members]);
+
+  const v22Invitations = useMemo<MemberInvitationRecord[]>(() => {
+    if (mode === 'live') return liveV22Invitations;
+    return demoState.v22Invitations ?? [];
+  }, [mode, liveV22Invitations, demoState.v22Invitations]);
+
+  const v22AccessRequests = useMemo<AccessRequestRecord[]>(() => {
+    if (mode === 'live') return liveV22AccessRequests;
+    return demoState.v22AccessRequests ?? buildDemoV22AccessRequests();
+  }, [mode, liveV22AccessRequests, demoState.v22AccessRequests]);
+
+  const v22ApprovalRequests = useMemo<ApprovalRequestRecord[]>(() => {
+    if (mode === 'live') return liveV22ApprovalRequests;
+    return demoState.v22ApprovalRequests ?? buildDemoV22ApprovalRequests();
+  }, [mode, liveV22ApprovalRequests, demoState.v22ApprovalRequests]);
+
+  const v22ApprovalPolicies = useMemo<ApprovalPolicyRecord[]>(() => {
+    if (mode === 'live') {
+      return liveV22ApprovalPolicies.length > 0
+        ? liveV22ApprovalPolicies
+        : buildDefaultKnaApprovalPolicies();
+    }
+    return demoState.v22ApprovalPolicies && demoState.v22ApprovalPolicies.length > 0
+      ? demoState.v22ApprovalPolicies
+      : buildDefaultKnaApprovalPolicies();
+  }, [mode, liveV22ApprovalPolicies, demoState.v22ApprovalPolicies]);
+
+  const activeV22Member = useMemo<WorkspaceMemberRecord | null>(() => {
+    if (mode === 'demo') {
+      const found =
+        v22Members.find((m) => m.uid === currentUser.uid) ??
+        v22Members.find((m) => normalizeEmail(m.email) === normalizeEmail(currentUser.email));
+      if (found) return found;
+      return v22Members[0] ?? null;
+    }
+    if (!liveUser || !liveUser.active) return null;
+    const found =
+      liveV22Members.find((m) => m.uid === liveUser.uid) ??
+      liveV22Members.find((m) => normalizeEmail(m.email) === normalizeEmail(liveUser.email));
+    if (found) return found;
+    // Fallback an toàn cho người dùng Live đã được phép trong allowed_emails nhưng chưa có doc workspace_members
+    const now = new Date().toISOString();
+    const isRoot = isDesignatedRootAdminEmail(liveUser.email);
+    const derivedRoles: IamRoleId[] = isRoot
+      ? ['ROOT_ADMIN']
+      : liveUser.role === 'admin'
+        ? ['ADMINISTRATOR']
+        : liveUser.role === 'accounting'
+          ? ['ACCOUNTANT']
+          : liveUser.role === 'finance'
+            ? ['FINANCE_MANAGER']
+            : liveUser.role === 'shared_fund'
+              ? ['FUND_MANAGER']
+              : ['VIEWER'];
+    return {
+      uid: liveUser.uid,
+      workspaceId: 'kna-main',
+      email: normalizeEmail(liveUser.email),
+      displayName: liveUser.displayName,
+      department: isRoot ? 'Ban Quản trị Hệ thống KNA' : 'KNA Group',
+      title: isRoot ? 'Root Admin · KNA Finance Hub' : 'Thành viên KNA',
+      status: 'ACTIVE',
+      roles: derivedRoles,
+      entityScopes: liveUser.entityScopes ?? [],
+      allEntitiesAllowed: isRoot || !liveUser.entityScopes || liveUser.entityScopes.length === 0,
+      departmentScopes: liveUser.departmentScopes ?? [],
+      explicitAllows: [],
+      explicitDenies: [],
+      canExportData: isRoot || Boolean(liveUser.canExportMaster),
+      approvalLimitVnd: null,
+      joinedAt: now,
+      lastLoginAt: now,
+      accessExpiresAt: null,
+      updatedAt: now,
+    };
+  }, [mode, v22Members, currentUser.uid, currentUser.email, liveUser, liveV22Members]);
+
+  const effectivePermissions = useMemo<EffectiveMemberPermissions>(
+    () => evaluateEffectivePermissions(activeV22Member),
+    [activeV22Member],
+  );
+
+  // Bảo đảm bộ lọc pháp nhân tự động nằm trong phạm vi pháp nhân được cấp của thành viên
+  useEffect(() => {
+    if (!activeV22Member || effectivePermissions.allEntitiesAllowed) return;
+    const allowed = effectivePermissions.allowedEntityIds;
+    if (allowed.length > 0 && (entityFilter === 'ALL' || !allowed.includes(entityFilter))) {
+      setEntityFilter(allowed[0]);
+    }
+  }, [activeV22Member, effectivePermissions.allEntitiesAllowed, effectivePermissions.allowedEntityIds, entityFilter]);
+
+  const v22Notifications = useMemo<IamNotificationRecord[]>(() => {
+    const uid = activeV22Member?.uid || currentUser.uid;
+    const raw =
+      mode === 'live'
+        ? liveV22Notifications
+        : demoState.v22Notifications ?? buildDemoV22Notifications();
+    // Luôn cô lập thông báo theo đúng recipientUid
+    return raw.filter((n) => n.recipientUid === uid);
+  }, [mode, liveV22Notifications, demoState.v22Notifications, activeV22Member?.uid, currentUser.uid]);
+
+  const unreadNotificationsCount = useMemo(
+    () => v22Notifications.filter((n) => !n.read).length,
+    [v22Notifications],
+  );
+
+  const v22AuditLogs = useMemo<IamAuditLogRecord[]>(() => {
+    if (mode === 'live') return liveV22AuditLogs;
+    return demoState.v22AuditLogs ?? buildDemoV22AuditLogs();
+  }, [mode, liveV22AuditLogs, demoState.v22AuditLogs]);
+
+  const canPerformModuleAction = useCallback(
+    (moduleId: IamModuleId, action: IamActionId, entityId?: string): boolean => {
+      if (!activeV22Member) return false;
+      return hasModuleActionPermission(effectivePermissions, moduleId, action, entityId);
+    },
+    [activeV22Member, effectivePermissions],
+  );
+
+  const recordIamAudit = useCallback(
+    async (params: {
+      action: IamAuditActionType;
+      targetType: IamAuditLogRecord['targetType'];
+      targetId: string;
+      entityId?: string;
+      reason?: string;
+      before?: Record<string, unknown>;
+      after?: Record<string, unknown>;
+      outcome?: IamAuditLogRecord['outcome'];
+    }) => {
+      const now = new Date().toISOString();
+      const entry: IamAuditLogRecord = {
+        eventId: `iam-aud-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+        serverTime: now,
+        actorUid: activeV22Member?.uid || liveAuthIdentity?.uid || currentUser.uid || 'system',
+        actorEmail: activeV22Member?.email || liveAuthIdentity?.email || currentUser.email || 'system',
+        actorName:
+          activeV22Member?.displayName ||
+          liveAuthIdentity?.displayName ||
+          currentUser.displayName ||
+          'System',
+        action: params.action,
+        targetType: params.targetType,
+        targetId: params.targetId,
+        workspaceId: 'kna-main',
+        entityId: params.entityId || 'ALL',
+        beforeSanitized: params.before ? sanitizeAuditPayload(params.before) : null,
+        afterSanitized: params.after ? sanitizeAuditPayload(params.after) : null,
+        reason: params.reason ? params.reason.slice(0, 380) : undefined,
+        outcome: params.outcome ?? 'success',
+      };
+      if (mode === 'live') {
+        try {
+          await appendLiveIamAuditLog(entry);
+        } catch (err) {
+          console.warn('Không thể ghi iam_audit_logs live:', err);
+        }
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          v22AuditLogs: [entry, ...(prev.v22AuditLogs ?? buildDemoV22AuditLogs())].slice(0, 400),
+        }));
+      }
+    },
+    [activeV22Member, liveAuthIdentity, currentUser.uid, currentUser.email, currentUser.displayName, mode],
+  );
+
+  const pushIamNotification = useCallback(
+    async (item: Omit<IamNotificationRecord, 'id' | 'workspaceId' | 'read' | 'channel' | 'createdAt'>) => {
+      const notif: IamNotificationRecord = {
+        ...item,
+        id: `notif-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+        workspaceId: 'kna-main',
+        read: false,
+        channel: 'in_app',
+        createdAt: new Date().toISOString(),
+      };
+      if (mode === 'live') {
+        try {
+          await saveLiveNotification(notif);
+        } catch (err) {
+          console.warn('Không thể lưu thông báo live:', err);
+        }
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          v22Notifications: [notif, ...(prev.v22Notifications ?? buildDemoV22Notifications())].slice(
+            0,
+            200,
+          ),
+        }));
+      }
+    },
+    [mode],
+  );
+
+  const createMemberInvitation = useCallback(
+    async (input: {
+      email: string;
+      fullName: string;
+      department?: string;
+      title?: string;
+      roles: IamRoleId[];
+      entityScopes: string[];
+      allEntitiesAllowed: boolean;
+      allowedModules?: IamModuleId[];
+      canExportData: boolean;
+      accessExpiresAt?: string | null;
+      ttlHours?: number;
+      notes?: string;
+    }) => {
+      if (!activeV22Member) {
+        throw new Error('Không xác định được phiên quản trị viên hiện tại.');
+      }
+      const cleanEmail = normalizeEmail(input.email);
+      if (!cleanEmail || !cleanEmail.includes('@')) {
+        throw new Error('Vui lòng nhập email Google hợp lệ để tạo lời mời.');
+      }
+      if (
+        isLegacyRemovedAdminEmail(cleanEmail) &&
+        (input.roles.includes('ROOT_ADMIN') || input.roles.includes('ADMINISTRATOR'))
+      ) {
+        throw new Error('Tài khoản cũ không được phép gán vai trò quản trị theo quy định V2.2.');
+      }
+      const govCheck = validateMemberGovernanceAction({
+        actor: activeV22Member,
+        target: null,
+        action: 'invite',
+        nextRoles: input.roles,
+        allMembers: v22Members,
+      });
+      if (!govCheck.ok) {
+        throw new Error(govCheck.message);
+      }
+
+      const ttlHours = Math.max(1, Math.min(336, Number(input.ttlHours) || 72));
+      const now = new Date();
+      const baseOrigin =
+        typeof window !== 'undefined' && window.location.origin
+          ? window.location.origin
+          : PRODUCTION_DOMAIN_URL;
+
+      let invitation: MemberInvitationRecord | null = null;
+      let inviteLink = '';
+      let rawToken: string | undefined;
+
+      try {
+        const res = await fetch('/api/iam/invitations/create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            actor: activeV22Member,
+            allMembers: v22Members,
+            email: cleanEmail,
+            fullName: input.fullName,
+            title: input.title,
+            department: input.department,
+            roles: input.roles,
+            entityScopes: input.allEntitiesAllowed ? [] : input.entityScopes,
+            allEntitiesAllowed: input.allEntitiesAllowed,
+            allowedModules: input.allowedModules ?? [],
+            canExportData: input.canExportData,
+            accessExpiresAt: input.accessExpiresAt ?? null,
+            ttlHours,
+            notes: input.notes,
+            originUrl: baseOrigin,
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            ok?: boolean;
+            invitation?: MemberInvitationRecord;
+            inviteLink?: string;
+          };
+          if (data.ok && data.invitation && data.inviteLink) {
+            invitation = data.invitation;
+            inviteLink = data.inviteLink;
+          }
+        }
+      } catch {
+        // Fallback cục bộ vẫn dùng SHA-256 hash, không lưu raw token vào DB
+      }
+
+      if (!invitation) {
+        const invitationId = `inv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+        rawToken = generateOneTimeInviteToken();
+        const tokenHash = hashInvitationToken(rawToken);
+        const expiresAt = new Date(now.getTime() + ttlHours * 3600 * 1000).toISOString();
+        inviteLink = `${baseOrigin}/?invite=${encodeURIComponent(rawToken)}&inviteId=${encodeURIComponent(invitationId)}`;
+        invitation = {
+          id: invitationId,
+          workspaceId: 'kna-main',
+          email: cleanEmail,
+          fullName: input.fullName.trim() || cleanEmail.split('@')[0],
+          department: input.department?.trim() || 'KNA Group',
+          title: input.title?.trim() || 'Thành viên KNA',
+          roles: input.roles,
+          entityScopes: input.allEntitiesAllowed ? [] : input.entityScopes,
+          allEntitiesAllowed: input.allEntitiesAllowed,
+          allowedModules: input.allowedModules ?? [],
+          canExportData: input.canExportData,
+          accessExpiresAt: input.accessExpiresAt ?? null,
+          notes: input.notes?.trim() || undefined,
+          tokenHash,
+          ttlHours,
+          expiresAt,
+          status: 'pending',
+          emailDeliveryStatus: 'not_configured_copy_link',
+          invitedByUid: activeV22Member.uid,
+          invitedByEmail: activeV22Member.email,
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString(),
+        };
+      }
+
+      if (mode === 'live') {
+        await saveLiveInvitation(invitation);
+        const emailDocId = buildEmailDocId(cleanEmail);
+        const legacyRole =
+          input.roles.includes('ROOT_ADMIN') || input.roles.includes('ADMINISTRATOR')
+            ? 'admin'
+            : 'member';
+        await saveLiveAllowedEmail({
+          id: emailDocId,
+          email: cleanEmail,
+          displayName: invitation.fullName,
+          role: legacyRole,
+          active: true,
+          addedBy: activeV22Member.email,
+          updatedAt: now.toISOString(),
+        });
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          v22Invitations: [invitation!, ...(prev.v22Invitations ?? [])],
+        }));
+      }
+
+      await recordIamAudit({
+        action: 'member_invited',
+        targetType: 'invitation',
+        targetId: invitation.id,
+        reason: `Tạo lời mời ${cleanEmail} (${input.roles.join(', ')}) · Hết hạn ${invitation.expiresAt.slice(0, 16)} · Kênh: copy link nội bộ.`,
+        after: {
+          email: cleanEmail,
+          roles: input.roles,
+          allEntitiesAllowed: input.allEntitiesAllowed,
+          entityScopes: invitation.entityScopes,
+          expiresAt: invitation.expiresAt,
+          emailDeliveryStatus: invitation.emailDeliveryStatus,
+        },
+      });
+
+      notify(
+        'success',
+        `Đã tạo lời mời cho ${cleanEmail}. Chưa có dịch vụ gửi email tự động — hãy sao chép liên kết lời mời và gửi qua kênh nội bộ KNA.`,
+      );
+      return { invitation, inviteLink, rawToken };
+    },
+    [activeV22Member, v22Members, mode, recordIamAudit, notify],
+  );
+
+  const revokeMemberInvitation = useCallback(
+    async (invitationId: string, reason = '') => {
+      const target = v22Invitations.find((inv) => inv.id === invitationId);
+      if (!target) return;
+      const now = new Date().toISOString();
+      const updated: MemberInvitationRecord = {
+        ...target,
+        status: 'revoked',
+        revokedAt: now,
+        revokedByUid: activeV22Member?.uid,
+        notes: reason.trim() || target.notes,
+        updatedAt: now,
+      };
+      if (mode === 'live') {
+        await saveLiveInvitation(updated);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          v22Invitations: (prev.v22Invitations ?? []).map((i) =>
+            i.id === invitationId ? updated : i,
+          ),
+        }));
+      }
+      await recordIamAudit({
+        action: 'invitation_revoked',
+        targetType: 'invitation',
+        targetId: invitationId,
+        reason: `Thu hồi lời mời ${target.email}${reason ? ` · Lý do: ${reason}` : ''}`,
+      });
+      notify('info', `Đã thu hồi lời mời của ${target.email}.`);
+    },
+    [v22Invitations, activeV22Member?.uid, mode, recordIamAudit, notify],
+  );
+
+  const acceptMemberInvitation = useCallback(
+    async (input: { invitationId: string; rawToken: string }) => {
+      const authUid = mode === 'live' ? liveAuthIdentity?.uid || '' : currentUser.uid;
+      const authEmail = mode === 'live' ? liveAuthIdentity?.email || '' : currentUser.email;
+      const authVerified = mode === 'live' ? Boolean(liveAuthIdentity?.emailVerified) : true;
+      if (!authUid || !authEmail) {
+        return { ok: false, message: 'Vui lòng đăng nhập Google trước khi chấp nhận lời mời.' };
+      }
+
+      let invitation: MemberInvitationRecord | null =
+        v22Invitations.find((i) => i.id === input.invitationId) ?? null;
+      if (!invitation && mode === 'live') {
+        invitation = await fetchLiveInvitationById(input.invitationId);
+      }
+      if (!invitation) {
+        return { ok: false, message: 'Không tìm thấy lời mời hợp lệ hoặc liên kết đã bị hủy.' };
+      }
+
+      const check = validateInvitationAcceptance({
+        invitation,
+        rawToken: input.rawToken,
+        callerUid: authUid,
+        callerEmail: authEmail,
+        emailVerified: authVerified,
+      });
+      if (!check.ok) {
+        return { ok: false, message: check.message };
+      }
+
+      const now = new Date().toISOString();
+      const usedInvitation: MemberInvitationRecord = {
+        ...invitation,
+        status: 'accepted',
+        acceptedAt: now,
+        acceptedByUid: authUid,
+        updatedAt: now,
+      };
+      const newMember: WorkspaceMemberRecord = {
+        uid: authUid,
+        workspaceId: 'kna-main',
+        email: normalizeEmail(authEmail),
+        displayName: invitation.fullName || liveAuthIdentity?.displayName || authEmail.split('@')[0],
+        department: invitation.department,
+        title: invitation.title,
+        status: 'ACTIVE',
+        roles: invitation.roles,
+        entityScopes: invitation.entityScopes,
+        allEntitiesAllowed: invitation.allEntitiesAllowed,
+        departmentScopes: [],
+        allowedModules: invitation.allowedModules,
+        explicitAllows: [],
+        explicitDenies: [],
+        canExportData: invitation.canExportData,
+        approvalLimitVnd: null,
+        joinedAt: now,
+        lastLoginAt: now,
+        accessExpiresAt: invitation.accessExpiresAt ?? null,
+        invitedByUid: invitation.invitedByUid,
+        invitedByEmail: invitation.invitedByEmail,
+        updatedAt: now,
+      };
+
+      if (mode === 'live') {
+        await saveLiveInvitation(usedInvitation);
+        await saveLiveWorkspaceMember(newMember);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          v22Invitations: (prev.v22Invitations ?? []).map((i) =>
+            i.id === invitation!.id ? usedInvitation : i,
+          ),
+          v22Members: [
+            ...(prev.v22Members ?? buildDemoV22Members()).filter((m) => m.uid !== authUid),
+            newMember,
+          ],
+        }));
+      }
+
+      await recordIamAudit({
+        action: 'invitation_accepted',
+        targetType: 'invitation',
+        targetId: invitation.id,
+        reason: `${authEmail} đã chấp nhận lời mời và kích hoạt vai trò ${invitation.roles.join(', ')}.`,
+      });
+      notify('success', `Đã kích hoạt quyền truy cập KNA Finance Hub cho ${authEmail}.`);
+      return { ok: true, message: 'Chấp nhận lời mời thành công.' };
+    },
+    [mode, liveAuthIdentity, currentUser.uid, currentUser.email, v22Invitations, recordIamAudit, notify],
+  );
+
+  const updateMemberGovernance = useCallback(
+    async (input: {
+      targetUid: string;
+      status?: MemberStatus;
+      roles?: IamRoleId[];
+      entityScopes?: string[];
+      allEntitiesAllowed?: boolean;
+      explicitAllows?: PermissionOverrideEntry[];
+      explicitDenies?: PermissionOverrideEntry[];
+      canExportData?: boolean;
+      approvalLimitVnd?: number | null;
+      accessExpiresAt?: string | null;
+      department?: string;
+      title?: string;
+      reason?: string;
+    }) => {
+      if (!activeV22Member) {
+        return { ok: false, message: 'Không xác định được quản trị viên thực hiện thao tác.' };
+      }
+      const target = v22Members.find((m) => m.uid === input.targetUid);
+      if (!target) {
+        return { ok: false, message: 'Không tìm thấy hồ sơ thành viên cần cập nhật.' };
+      }
+      const actionType: 'suspend' | 'revoke' | 'restore' | 'update_roles' | 'update_scope' =
+        input.status === 'SUSPENDED'
+          ? 'suspend'
+          : input.status === 'REVOKED'
+            ? 'revoke'
+            : input.status === 'ACTIVE' && target.status !== 'ACTIVE'
+              ? 'restore'
+              : input.roles
+                ? 'update_roles'
+                : 'update_scope';
+
+      const guard = validateMemberGovernanceAction({
+        actor: activeV22Member,
+        target,
+        action: actionType,
+        nextRoles: input.roles,
+        allMembers: v22Members,
+      });
+      if (!guard.ok) {
+        notify('error', guard.message);
+        return { ok: false, message: guard.message };
+      }
+
+      const now = new Date().toISOString();
+      const updated: WorkspaceMemberRecord = {
+        ...target,
+        status: input.status ?? target.status,
+        roles: input.roles ?? target.roles,
+        entityScopes:
+          input.allEntitiesAllowed === true
+            ? []
+            : input.entityScopes ?? target.entityScopes,
+        allEntitiesAllowed: input.allEntitiesAllowed ?? target.allEntitiesAllowed,
+        explicitAllows: input.explicitAllows ?? target.explicitAllows,
+        explicitDenies: input.explicitDenies ?? target.explicitDenies,
+        canExportData: input.canExportData ?? target.canExportData,
+        approvalLimitVnd:
+          input.approvalLimitVnd !== undefined ? input.approvalLimitVnd : target.approvalLimitVnd,
+        accessExpiresAt:
+          input.accessExpiresAt !== undefined ? input.accessExpiresAt : target.accessExpiresAt,
+        department: input.department ?? target.department,
+        title: input.title ?? target.title,
+        sessionRevokedAfterMs:
+          input.status === 'REVOKED' || input.status === 'SUSPENDED'
+            ? Date.now()
+            : target.sessionRevokedAfterMs,
+        updatedAt: now,
+      };
+
+      if (mode === 'live') {
+        await saveLiveWorkspaceMember(updated);
+        const emailDocId = buildEmailDocId(updated.email);
+        const isActive = updated.status === 'ACTIVE';
+        const isLegacyAdmin =
+          updated.roles.includes('ROOT_ADMIN') || updated.roles.includes('ADMINISTRATOR');
+        await saveLiveAllowedEmail({
+          id: emailDocId,
+          email: updated.email,
+          displayName: updated.displayName,
+          role: isLegacyAdmin ? 'admin' : 'member',
+          active: isActive,
+          addedBy: activeV22Member.email,
+          updatedAt: now,
+        });
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          v22Members: (prev.v22Members ?? buildDemoV22Members()).map((m) =>
+            m.uid === updated.uid ? updated : m,
+          ),
+        }));
+      }
+
+      const auditAction: IamAuditActionType =
+        input.status === 'REVOKED'
+          ? 'member_revoked'
+          : input.status === 'SUSPENDED'
+            ? 'member_suspended'
+            : input.status === 'ACTIVE' && target.status !== 'ACTIVE'
+              ? 'member_restored'
+              : input.roles
+                ? 'role_changed'
+                : 'scope_changed';
+
+      await recordIamAudit({
+        action: auditAction,
+        targetType: 'member',
+        targetId: updated.uid,
+        reason: `Cập nhật thành viên ${updated.email}: trạng thái ${updated.status}, vai trò [${updated.roles.join(', ')}]${input.reason ? ` · ${input.reason}` : ''}`,
+        before: {
+          status: target.status,
+          roles: target.roles,
+          entityScopes: target.entityScopes,
+          canExportData: target.canExportData,
+          approvalLimitVnd: target.approvalLimitVnd,
+        },
+        after: {
+          status: updated.status,
+          roles: updated.roles,
+          entityScopes: updated.entityScopes,
+          canExportData: updated.canExportData,
+          approvalLimitVnd: updated.approvalLimitVnd,
+        },
+      });
+
+      await pushIamNotification({
+        recipientUid: updated.uid,
+        eventType: 'role_changed',
+        priority: updated.status === 'REVOKED' || updated.status === 'SUSPENDED' ? 'high' : 'medium',
+        title:
+          updated.status === 'REVOKED'
+            ? 'Quyền truy cập KNA Finance Hub đã bị thu hồi'
+            : updated.status === 'SUSPENDED'
+              ? 'Tài khoản KNA Finance Hub đang tạm khóa'
+              : 'Phân quyền KNA Finance Hub vừa được cập nhật',
+        summary: `Vai trò: ${updated.roles.join(', ')} · Trạng thái: ${updated.status}${input.reason ? ` · ${input.reason}` : ''}`,
+        targetTab: 'workspace',
+      });
+
+      notify('success', `Đã cập nhật thành viên ${updated.displayName} (${updated.status}).`);
+      return { ok: true, message: 'Cập nhật thành viên thành công.' };
+    },
+    [activeV22Member, v22Members, mode, recordIamAudit, pushIamNotification, notify],
+  );
+
+  const submitAccessRequest = useCallback(
+    async (input: {
+      fullName: string;
+      department: string;
+      title: string;
+      requestedRole: IamRoleId;
+      requestedEntities: string[];
+      reason: string;
+      managerNote?: string;
+    }) => {
+      const requesterUid = mode === 'live' ? liveAuthIdentity?.uid || '' : currentUser.uid;
+      const verifiedEmail = mode === 'live' ? liveAuthIdentity?.email || '' : currentUser.email;
+      const emailVerified = mode === 'live' ? Boolean(liveAuthIdentity?.emailVerified) : true;
+      if (!requesterUid || !verifiedEmail) {
+        return { ok: false, message: 'Cần đăng nhập Google trước khi gửi yêu cầu quyền truy cập.' };
+      }
+
+      const check = validateAccessRequestSubmission({
+        requesterUid,
+        verifiedEmail,
+        emailVerified,
+        fullName: input.fullName,
+        department: input.department,
+        title: input.title,
+        requestedRole: input.requestedRole,
+        reason: input.reason,
+        existingRequests: v22AccessRequests,
+      });
+      if (!check.ok) {
+        notify('error', check.message);
+        return { ok: false, message: check.message };
+      }
+
+      const now = new Date().toISOString();
+      const year = now.slice(0, 4);
+      const nextSeq = String(v22AccessRequests.length + 1).padStart(4, '0');
+      const fullReason = input.managerNote?.trim()
+        ? `${input.reason.trim()} (Ghi chú quản lý: ${input.managerNote.trim()})`
+        : input.reason.trim();
+      const requestRecord: AccessRequestRecord = {
+        id: `acc-req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        displayCode: `ACC-${year}-${nextSeq}`,
+        workspaceId: 'kna-main',
+        requesterUid,
+        verifiedEmail: normalizeEmail(verifiedEmail),
+        fullName: input.fullName.trim() || liveAuthIdentity?.displayName || verifiedEmail.split('@')[0],
+        department: input.department.trim() || 'KNA Group',
+        title: input.title.trim() || 'Nhân sự KNA',
+        requestedRole: input.requestedRole,
+        requestedEntityScopes: input.requestedEntities,
+        requestedModules: [],
+        reason: fullReason,
+        status: 'PENDING',
+        submittedAt: now,
+        updatedAt: now,
+      };
+
+      if (mode === 'live') {
+        await saveLiveAccessRequest(requestRecord);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          v22AccessRequests: [requestRecord, ...(prev.v22AccessRequests ?? buildDemoV22AccessRequests())],
+        }));
+      }
+
+      await recordIamAudit({
+        action: 'access_request_submitted',
+        targetType: 'access_request',
+        targetId: requestRecord.id,
+        reason: `${requestRecord.verifiedEmail} gửi yêu cầu cấp quyền vai trò ${requestRecord.requestedRole} (${requestRecord.displayCode}).`,
+      });
+
+      const admins = v22Members.filter(
+        (m) => m.status === 'ACTIVE' && (m.roles.includes('ROOT_ADMIN') || m.roles.includes('ADMINISTRATOR')),
+      );
+      for (const adm of admins) {
+        await pushIamNotification({
+          recipientUid: adm.uid,
+          eventType: 'member_join_request',
+          priority: 'high',
+          title: `Yêu cầu truy cập mới ${requestRecord.displayCode}`,
+          summary: `${requestRecord.fullName} (${requestRecord.verifiedEmail}) đề xuất vai trò ${requestRecord.requestedRole}.`,
+          targetTab: 'admin',
+          targetRecordId: requestRecord.id,
+          requiredModule: 'user_management',
+        });
+      }
+
+      notify('success', `Đã gửi yêu cầu truy cập ${requestRecord.displayCode}. Ban quản trị sẽ xem xét.`);
+      return { ok: true, message: 'Đã gửi yêu cầu thành công.', request: requestRecord };
+    },
+    [mode, liveAuthIdentity, currentUser.uid, currentUser.email, v22AccessRequests, v22Members, recordIamAudit, pushIamNotification, notify],
+  );
+
+  const reviewAccessRequest = useCallback(
+    async (input: {
+      requestId: string;
+      decision: 'approve' | 'approve_with_changes' | 'reject' | 'request_more_info';
+      assignedRoles?: IamRoleId[];
+      assignedEntityScopes?: string[];
+      allEntitiesAllowed?: boolean;
+      canExportData?: boolean;
+      approvalLimitVnd?: number | null;
+      reason?: string;
+    }) => {
+      if (!activeV22Member) {
+        return { ok: false, message: 'Không xác định được quản trị viên xét duyệt.' };
+      }
+      const reqItem = v22AccessRequests.find((r) => r.id === input.requestId);
+      if (!reqItem) {
+        return { ok: false, message: 'Không tìm thấy yêu cầu truy cập.' };
+      }
+      if (reqItem.requesterUid === activeV22Member.uid) {
+        const msg = 'Nguyên tắc tách biệt quyền: không được tự phê duyệt yêu cầu truy cập của chính mình.';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+      if (
+        (input.decision === 'reject' || input.decision === 'request_more_info') &&
+        (!input.reason || input.reason.trim().length < 5)
+      ) {
+        const msg = 'Bắt buộc nhập lý do rõ ràng (tối thiểu 5 ký tự) khi từ chối hoặc yêu cầu bổ sung.';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+
+      const now = new Date().toISOString();
+      const rolesToAssign =
+        input.assignedRoles && input.assignedRoles.length > 0
+          ? input.assignedRoles
+          : [reqItem.requestedRole];
+
+      if (input.decision === 'approve' || input.decision === 'approve_with_changes') {
+        const govCheck = validateMemberGovernanceAction({
+          actor: activeV22Member,
+          target: null,
+          action: 'invite',
+          nextRoles: rolesToAssign,
+          allMembers: v22Members,
+        });
+        if (!govCheck.ok) {
+          notify('error', govCheck.message);
+          return { ok: false, message: govCheck.message };
+        }
+      }
+
+      const nextStatus: AccessRequestRecord['status'] =
+        input.decision === 'reject'
+          ? 'REJECTED'
+          : input.decision === 'request_more_info'
+            ? 'NEED_MORE_INFORMATION'
+            : 'APPROVED';
+
+      const finalScopes = input.allEntitiesAllowed
+        ? []
+        : input.assignedEntityScopes ?? reqItem.requestedEntityScopes;
+
+      const updatedReq: AccessRequestRecord = {
+        ...reqItem,
+        status: nextStatus,
+        reviewedByUid: activeV22Member.uid,
+        reviewedByEmail: activeV22Member.email,
+        reviewedAt: now,
+        rejectionReason: nextStatus === 'REJECTED' ? input.reason?.trim() : reqItem.rejectionReason,
+        moreInfoNote:
+          nextStatus === 'NEED_MORE_INFORMATION' ? input.reason?.trim() : reqItem.moreInfoNote,
+        finalGrantedRoles: nextStatus === 'APPROVED' ? rolesToAssign : undefined,
+        finalEntityScopes: nextStatus === 'APPROVED' ? finalScopes : undefined,
+        updatedAt: now,
+      };
+
+      const createdMember: WorkspaceMemberRecord | null =
+        nextStatus === 'APPROVED'
+          ? {
+              uid: reqItem.requesterUid,
+              workspaceId: 'kna-main',
+              email: normalizeEmail(reqItem.verifiedEmail),
+              displayName: reqItem.fullName,
+              department: reqItem.department,
+              title: reqItem.title,
+              status: 'ACTIVE',
+              roles: rolesToAssign,
+              entityScopes: finalScopes,
+              allEntitiesAllowed: Boolean(input.allEntitiesAllowed ?? finalScopes.length === 0),
+              departmentScopes: [],
+              explicitAllows: [],
+              explicitDenies: [],
+              canExportData: Boolean(input.canExportData),
+              approvalLimitVnd: input.approvalLimitVnd ?? null,
+              joinedAt: now,
+              accessExpiresAt: null,
+              invitedByUid: activeV22Member.uid,
+              invitedByEmail: activeV22Member.email,
+              updatedAt: now,
+            }
+          : null;
+
+      if (mode === 'live') {
+        await saveLiveAccessRequest(updatedReq);
+        if (createdMember) {
+          await saveLiveWorkspaceMember(createdMember);
+          const emailDocId = buildEmailDocId(createdMember.email);
+          const isLegacyAdmin =
+            createdMember.roles.includes('ROOT_ADMIN') ||
+            createdMember.roles.includes('ADMINISTRATOR');
+          await saveLiveAllowedEmail({
+            id: emailDocId,
+            email: createdMember.email,
+            displayName: createdMember.displayName,
+            role: isLegacyAdmin ? 'admin' : 'member',
+            active: true,
+            addedBy: activeV22Member.email,
+            updatedAt: now,
+          });
+        }
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          v22AccessRequests: (prev.v22AccessRequests ?? buildDemoV22AccessRequests()).map((r) =>
+            r.id === updatedReq.id ? updatedReq : r,
+          ),
+          ...(createdMember
+            ? {
+                v22Members: [
+                  ...(prev.v22Members ?? buildDemoV22Members()).filter(
+                    (m) => m.uid !== createdMember.uid,
+                  ),
+                  createdMember,
+                ],
+              }
+            : {}),
+        }));
+      }
+
+      await recordIamAudit({
+        action: nextStatus === 'APPROVED' ? 'access_request_approved' : 'access_request_rejected',
+        targetType: 'access_request',
+        targetId: updatedReq.id,
+        reason: `Xét duyệt yêu cầu truy cập ${updatedReq.displayCode} (${updatedReq.verifiedEmail}): ${nextStatus}${input.reason ? ` · ${input.reason}` : ''}`,
+      });
+
+      await pushIamNotification({
+        recipientUid: updatedReq.requesterUid,
+        eventType: nextStatus === 'APPROVED' ? 'approval_approved' : nextStatus === 'REJECTED' ? 'approval_rejected' : 'approval_more_info',
+        priority: 'high',
+        title:
+          nextStatus === 'APPROVED'
+            ? `Yêu cầu truy cập ${updatedReq.displayCode} đã được duyệt`
+            : nextStatus === 'REJECTED'
+              ? `Yêu cầu truy cập ${updatedReq.displayCode} bị từ chối`
+              : `Yêu cầu truy cập ${updatedReq.displayCode} cần bổ sung thông tin`,
+        summary:
+          nextStatus === 'APPROVED'
+            ? `Vai trò được cấp: ${rolesToAssign.join(', ')}.`
+            : input.reason || 'Vui lòng kiểm tra ghi chú từ quản trị viên.',
+        targetTab: 'workspace',
+        targetRecordId: updatedReq.id,
+      });
+
+      notify('success', `Đã xử lý yêu cầu ${updatedReq.displayCode} (${nextStatus}).`);
+      return { ok: true, message: 'Xử lý yêu cầu truy cập thành công.' };
+    },
+    [activeV22Member, v22AccessRequests, v22Members, mode, recordIamAudit, pushIamNotification, notify],
+  );
+
+  const createApprovalRequest = useCallback(
+    async (input: {
+      requestGroup: ApprovalRequestGroup;
+      requestType: ApprovalRequestType;
+      title: string;
+      content: string;
+      reason?: string;
+      entityId?: string;
+      amount?: number | null;
+      linkedActionId?: string;
+      supportingDataSummary?: string;
+      submitImmediately?: boolean;
+    }): Promise<ApprovalRequestRecord> => {
+      if (!activeV22Member) {
+        throw new Error('Không xác định được người tạo đề xuất.');
+      }
+      const now = new Date().toISOString();
+      const entityId = input.entityId || 'ALL';
+      const resolved = resolveMatchingApprovalPolicy({
+        requestType: input.requestType,
+        entityId,
+        amount: input.amount ?? null,
+        currency: 'VND',
+        policies: v22ApprovalPolicies,
+        referenceDateISO: now.slice(0, 10),
+      });
+
+      const matchedPolicy = resolved.policy;
+      const isAwaitingConfig = !matchedPolicy;
+
+      const status: ApprovalRequestRecord['status'] =
+        input.submitImmediately === false ? 'DRAFT' : 'PENDING_APPROVAL';
+
+      const displayCode = generateDisplayApprovalCode(input.requestType, v22ApprovalRequests);
+      const firstStep = matchedPolicy?.steps[0];
+      const assignedApproverRoles: IamRoleId[] = firstStep?.approverRoles ?? (
+        input.requestGroup === 'FINANCIAL'
+          ? ['FINANCE_MANAGER', 'EXECUTIVE']
+          : ['ROOT_ADMIN', 'ADMINISTRATOR']
+      );
+      const totalStepLevels = matchedPolicy?.steps.length ?? 1;
+      const slaHours = matchedPolicy?.slaHours ?? 48;
+      const dueAt = new Date(Date.now() + slaHours * 3600 * 1000).toISOString();
+
+      const record: ApprovalRequestRecord = {
+        id: `apr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+        displayCode,
+        workspaceId: 'kna-main',
+        requestGroup: input.requestGroup,
+        requestType: input.requestType,
+        title: input.title.trim(),
+        requesterUid: activeV22Member.uid,
+        requesterEmail: activeV22Member.email,
+        requesterName: activeV22Member.displayName,
+        requesterRoles: activeV22Member.roles,
+        entityId,
+        createdAt: now,
+        submittedAt: status !== 'DRAFT' ? now : undefined,
+        content: input.content.trim(),
+        reason: (input.reason || input.content).trim(),
+        amount: input.amount ?? null,
+        currency: 'VND',
+        supportingDataSummary: input.supportingDataSummary?.trim() || undefined,
+        policyId: matchedPolicy?.id ?? null,
+        routingStatus: isAwaitingConfig ? 'awaiting_policy_config' : 'routed',
+        assignedApproverRoles,
+        currentStepLevel: 1,
+        totalStepLevels,
+        dueAt,
+        status,
+        comments: [],
+        decisions: [],
+        contentVersion: 1,
+        decisionVersion: 1,
+        linkedActionId: input.linkedActionId || null,
+        executionMode:
+          input.requestGroup === 'FINANCIAL'
+            ? 'governance_decision_only'
+            : 'access_grant_after_approval',
+        executesExternalMoneyMovement: false,
+        updatedAt: now,
+      };
+
+      if (mode === 'live') {
+        await saveLiveApprovalRequest(record);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          v22ApprovalRequests: [
+            record,
+            ...(prev.v22ApprovalRequests ?? buildDemoV22ApprovalRequests()),
+          ],
+        }));
+      }
+
+      await recordIamAudit({
+        action: 'approval_submitted',
+        targetType: 'approval_request',
+        targetId: record.id,
+        entityId: record.entityId,
+        reason: `Tạo đề xuất ${record.displayCode} (${record.title}) · Định tuyến: ${record.routingStatus}`,
+      });
+
+      if (isAwaitingConfig) {
+        const owners = v22Members.filter(
+          (m) => m.status === 'ACTIVE' && m.roles.includes('ROOT_ADMIN'),
+        );
+        for (const owner of owners) {
+          await pushIamNotification({
+            recipientUid: owner.uid,
+            eventType: 'policy_config_needed',
+            priority: 'high',
+            title: `Cần cấu hình hạn mức phê duyệt cho ${record.displayCode}`,
+            summary: `Đề xuất tài chính "${record.title}" đang chờ Owner thiết lập ngưỡng VND — hệ thống không tự động phê duyệt.`,
+            targetTab: 'admin',
+            targetRecordId: record.id,
+            requiredModule: 'system_settings',
+          });
+        }
+      } else if (status === 'PENDING_APPROVAL') {
+        const approvers = v22Members.filter(
+          (m) =>
+            m.status === 'ACTIVE' &&
+            m.uid !== record.requesterUid &&
+            m.roles.some((r) => assignedApproverRoles.includes(r)),
+        );
+        for (const ap of approvers) {
+          await pushIamNotification({
+            recipientUid: ap.uid,
+            eventType: 'approval_pending',
+            priority: 'high',
+            title: `Chờ bạn phê duyệt: ${record.displayCode}`,
+            summary: `${record.requesterName} đã gửi "${record.title}".`,
+            targetTab: 'approvals',
+            targetRecordId: record.id,
+            requiredModule: 'approval_center',
+          });
+        }
+      }
+
+      notify(
+        isAwaitingConfig ? 'info' : 'success',
+        isAwaitingConfig
+          ? `Đã tạo đề xuất ${record.displayCode} (Chờ Owner cấu hình hạn mức phê duyệt — hệ thống không tự động duyệt).`
+          : `Đã gửi đề xuất ${record.displayCode} vào Trung tâm Phê duyệt.`,
+      );
+      return record;
+    },
+    [activeV22Member, v22ApprovalPolicies, v22ApprovalRequests, v22Members, mode, recordIamAudit, pushIamNotification, notify],
+  );
+
+  const decideApprovalRequest = useCallback(
+    async (input: {
+      requestId: string;
+      action: 'APPROVE' | 'REJECT' | 'REQUEST_MORE_INFO' | 'CANCEL';
+      reason?: string;
+    }) => {
+      if (!activeV22Member) {
+        return { ok: false, message: 'Không xác định được phiên người phê duyệt.' };
+      }
+      const target = v22ApprovalRequests.find((r) => r.id === input.requestId);
+      if (!target) {
+        return { ok: false, message: 'Không tìm thấy đề xuất phê duyệt.' };
+      }
+
+      let result: ReturnType<typeof processApprovalDecision>;
+      try {
+        const res = await fetch('/api/iam/approvals/decide', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            request: target,
+            actor: activeV22Member,
+            action: input.action,
+            reason: input.reason,
+            expectedDecisionVersion: target.decisionVersion,
+            policies: v22ApprovalPolicies,
+          }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          updatedRequest?: ApprovalRequestRecord;
+          shouldCreateLinkedAction?: boolean;
+          shouldAlertOwnerForConfig?: boolean;
+          error?: string;
+          message?: string;
+          code?: string;
+        };
+        if (res.ok && data.ok && data.updatedRequest) {
+          result = {
+            ok: true,
+            updatedRequest: data.updatedRequest,
+            shouldCreateLinkedAction: Boolean(data.shouldCreateLinkedAction),
+            shouldAlertOwnerForConfig: Boolean(data.shouldAlertOwnerForConfig),
+          };
+        } else {
+          result = {
+            ok: false,
+            code: (data.code as 'SELF_APPROVAL_FORBIDDEN' | 'CONFLICT_ALREADY_DECIDED') || 'INVALID_STATE',
+            message: data.message || data.error || 'Không thể xử lý quyết định phê duyệt trên máy chủ.',
+          };
+        }
+      } catch {
+        result = processApprovalDecision({
+          request: target,
+          actor: activeV22Member,
+          action: input.action,
+          reason: input.reason,
+          expectedDecisionVersion: target.decisionVersion,
+          policies: v22ApprovalPolicies,
+        });
+      }
+
+      if (!result.ok) {
+        notify('error', result.message);
+        return { ok: false, message: result.message };
+      }
+
+      const updated = result.updatedRequest;
+      if (mode === 'live') {
+        await saveLiveApprovalRequest(updated);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          v22ApprovalRequests: (prev.v22ApprovalRequests ?? buildDemoV22ApprovalRequests()).map(
+            (r) => (r.id === updated.id ? updated : r),
+          ),
+        }));
+      }
+
+      const auditAction: IamAuditActionType =
+        input.action === 'APPROVE'
+          ? 'approval_approved'
+          : input.action === 'REJECT'
+            ? 'approval_rejected'
+            : input.action === 'REQUEST_MORE_INFO'
+              ? 'approval_more_info'
+              : 'approval_rejected';
+
+      await recordIamAudit({
+        action: auditAction,
+        targetType: 'approval_request',
+        targetId: updated.id,
+        entityId: updated.entityId,
+        reason: `${activeV22Member.email} thực hiện "${input.action}" trên ${updated.displayCode} → ${updated.status}${input.reason ? ` · ${input.reason}` : ''}`,
+      });
+
+      await pushIamNotification({
+        recipientUid: updated.requesterUid,
+        eventType:
+          updated.status === 'APPROVED'
+            ? 'approval_approved'
+            : updated.status === 'REJECTED'
+              ? 'approval_rejected'
+              : updated.status === 'NEED_MORE_INFORMATION'
+                ? 'approval_more_info'
+                : 'approval_pending',
+        priority: 'high',
+        title: `Cập nhật đề xuất ${updated.displayCode}: ${updated.status}`,
+        summary: `${activeV22Member.displayName} đã xử lý đề xuất "${updated.title}".${input.reason ? ` Ghi chú: ${input.reason}` : ''}`,
+        targetTab: 'approvals',
+        targetRecordId: updated.id,
+        requiredModule: 'approval_center',
+      });
+
+      if (
+        updated.status === 'PENDING_APPROVAL' &&
+        updated.currentStepLevel > target.currentStepLevel
+      ) {
+        const nextApprovers = v22Members.filter(
+          (m) =>
+            m.status === 'ACTIVE' &&
+            m.uid !== updated.requesterUid &&
+            m.roles.some((r) => updated.assignedApproverRoles.includes(r)),
+        );
+        for (const ap of nextApprovers) {
+          await pushIamNotification({
+            recipientUid: ap.uid,
+            eventType: 'approval_pending',
+            priority: 'high',
+            title: `Chuyển cấp ${updated.currentStepLevel}: ${updated.displayCode}`,
+            summary: `Đề xuất "${updated.title}" đã qua cấp trước và đang chờ bạn duyệt.`,
+            targetTab: 'approvals',
+            targetRecordId: updated.id,
+            requiredModule: 'approval_center',
+          });
+        }
+      }
+
+      notify(
+        'success',
+        `Đã cập nhật ${updated.displayCode} → ${updated.status}${updated.executionMode === 'governance_decision_only' && updated.status === 'APPROVED' ? ' (Phê duyệt quản trị nội bộ — không tự động chuyển tiền hay sửa Google Sheets).' : ''}`,
+      );
+      return { ok: true, message: 'Xử lý phê duyệt thành công.' };
+    },
+    [activeV22Member, v22ApprovalRequests, v22ApprovalPolicies, v22Members, mode, recordIamAudit, pushIamNotification, notify],
+  );
+
+  const reviseApprovalRequest = useCallback(
+    async (input: {
+      requestId: string;
+      nextTitle?: string;
+      nextContent?: string;
+      nextAmount?: number | null;
+      nextReason?: string;
+    }) => {
+      if (!activeV22Member) {
+        return { ok: false, message: 'Không xác định được người chỉnh sửa đề xuất.' };
+      }
+      const target = v22ApprovalRequests.find((r) => r.id === input.requestId);
+      if (!target) {
+        return { ok: false, message: 'Không tìm thấy đề xuất cần chỉnh sửa.' };
+      }
+      const revised = reviseApprovalRequestContent({
+        request: target,
+        actorUid: activeV22Member.uid,
+        nextTitle: input.nextTitle,
+        nextContent: input.nextContent,
+        nextAmount: input.nextAmount,
+        nextReason: input.nextReason,
+        policies: v22ApprovalPolicies,
+      });
+      if (!revised.ok) {
+        notify('error', revised.message);
+        return { ok: false, message: revised.message };
+      }
+
+      if (mode === 'live') {
+        await saveLiveApprovalRequest(revised.updatedRequest);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          v22ApprovalRequests: (prev.v22ApprovalRequests ?? buildDemoV22ApprovalRequests()).map(
+            (r) => (r.id === revised.updatedRequest.id ? revised.updatedRequest : r),
+          ),
+        }));
+      }
+
+      await recordIamAudit({
+        action: 'approval_submitted',
+        targetType: 'approval_request',
+        targetId: revised.updatedRequest.id,
+        entityId: revised.updatedRequest.entityId,
+        reason: `Cập nhật nội dung ${revised.updatedRequest.displayCode} lên phiên bản v${revised.updatedRequest.contentVersion} — toàn bộ bước phê duyệt được đặt lại để duyệt lại.`,
+      });
+      notify(
+        'info',
+        `Đã cập nhật ${revised.updatedRequest.displayCode} (v${revised.updatedRequest.contentVersion}) và khởi động lại quy trình phê duyệt.`,
+      );
+      return { ok: true, message: 'Đã cập nhật đề xuất và gửi duyệt lại.' };
+    },
+    [activeV22Member, v22ApprovalRequests, v22ApprovalPolicies, mode, recordIamAudit, notify],
+  );
+
+  const saveApprovalPolicy = useCallback(
+    async (policy: ApprovalPolicyRecord) => {
+      const nextPolicy: ApprovalPolicyRecord = {
+        ...policy,
+        updatedByEmail: activeV22Member?.email || currentUser.email,
+        updatedAt: new Date().toISOString(),
+      };
+      if (mode === 'live') {
+        await saveLiveApprovalPolicy(nextPolicy);
+      } else {
+        setDemoState((prev) => {
+          const list = prev.v22ApprovalPolicies ?? buildDefaultKnaApprovalPolicies();
+          const exists = list.some((p) => p.id === nextPolicy.id);
+          return {
+            ...prev,
+            v22ApprovalPolicies: exists
+              ? list.map((p) => (p.id === nextPolicy.id ? nextPolicy : p))
+              : [nextPolicy, ...list],
+          };
+        });
+      }
+      await recordIamAudit({
+        action: 'approval_policy_changed',
+        targetType: 'approval_policy',
+        targetId: nextPolicy.id,
+        reason: `Cập nhật chính sách phê duyệt "${nextPolicy.name}" · Trạng thái: ${nextPolicy.status}.`,
+        after: {
+          status: nextPolicy.status,
+          thresholdConfigured: nextPolicy.thresholdConfigured,
+          minAmount: nextPolicy.minAmount,
+          maxAmount: nextPolicy.maxAmount,
+        },
+      });
+      notify('success', `Đã lưu chính sách phê duyệt "${nextPolicy.name}".`);
+    },
+    [activeV22Member?.email, currentUser.email, mode, recordIamAudit, notify],
+  );
+
+  const markNotificationRead = useCallback(
+    async (notificationId: string) => {
+      if (mode === 'live') {
+        await markLiveNotificationRead(notificationId);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          v22Notifications: (prev.v22Notifications ?? buildDemoV22Notifications()).map((n) =>
+            n.id === notificationId ? { ...n, read: true } : n,
+          ),
+        }));
+      }
+    },
+    [mode],
+  );
+
+  const markAllNotificationsRead = useCallback(async () => {
+    const unread = v22Notifications.filter((n) => !n.read);
+    if (unread.length === 0) return;
+    if (mode === 'live') {
+      await Promise.all(unread.map((n) => markLiveNotificationRead(n.id)));
+    } else {
+      const uid = activeV22Member?.uid || currentUser.uid;
+      setDemoState((prev) => ({
+        ...prev,
+        v22Notifications: (prev.v22Notifications ?? buildDemoV22Notifications()).map((n) =>
+          n.recipientUid === uid ? { ...n, read: true } : n,
+        ),
+      }));
+    }
+  }, [v22Notifications, mode, activeV22Member?.uid, currentUser.uid]);
+
   const value: FinanceContextValue = {
     mode,
     setMode,
@@ -4436,6 +6017,8 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     isLiveAuthorized,
     isLiveUnconfigured,
     liveAuthEmail: liveAuthIdentity?.email ?? null,
+    liveAuthUid: liveAuthIdentity?.uid ?? null,
+    liveAuthDisplayName: liveAuthIdentity?.displayName ?? null,
     accessDeniedReason,
     sheetsTokenAvailable,
     isSyncingSheet,
@@ -4535,6 +6118,29 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     quickCreateInvestment,
     pushSavedExpenseToSheet,
     pushSavedInvestmentToSheet,
+    v22Members,
+    v22Invitations,
+    v22AccessRequests,
+    v22ApprovalRequests,
+    v22ApprovalPolicies,
+    v22Notifications,
+    v22AuditLogs,
+    activeV22Member,
+    effectivePermissions,
+    unreadNotificationsCount,
+    canPerformModuleAction,
+    createMemberInvitation,
+    revokeMemberInvitation,
+    acceptMemberInvitation,
+    updateMemberGovernance,
+    submitAccessRequest,
+    reviewAccessRequest,
+    createApprovalRequest,
+    decideApprovalRequest,
+    reviseApprovalRequest,
+    saveApprovalPolicy,
+    markNotificationRead,
+    markAllNotificationsRead,
   };
 
   return <FinanceContext.Provider value={value}>{children}</FinanceContext.Provider>;

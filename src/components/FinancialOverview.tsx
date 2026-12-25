@@ -9,9 +9,7 @@ import {
   FileWarning,
   Info,
   Layers,
-  RefreshCw,
   ShieldAlert,
-  Sparkles,
   TrendingUp,
   X,
 } from 'lucide-react';
@@ -34,6 +32,14 @@ import {
 } from 'recharts';
 import { InfoTooltip } from './InfoTooltip.tsx';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog.ts';
+import {
+  KNA_CHART_COLORS,
+  KNA_CHART_GRID_PROPS,
+  KNA_CHART_SERIES_PALETTE,
+  KNA_CHART_TOOLTIP_CONTENT_STYLE,
+  KNA_CHART_XAXIS_TICK,
+  KNA_CHART_YAXIS_TICK,
+} from '../design-system/chartTheme.ts';
 import type {
   CashSourceBucket,
   ExecutiveFinancialOverviewResult,
@@ -53,14 +59,9 @@ import type { ArchiveDrilldown, MainTabId } from '../context/FinanceContext.tsx'
 
 type DisplayUnit = 'million' | 'billion' | 'vnd';
 
-const DONUT_PALETTE = [
-  '#232B78', // KNA Indigo
-  '#1D95D2', // KNA Cyan
-  '#E08642', // KNA Orange
-  '#10B981', // Emerald
-  '#6366F1', // Soft Indigo
-  '#0EA5E9', // Sky
-  '#94A3B8', // Muted Slate (for Unallocated / Other)
+const DONUT_PALETTE: readonly string[] = [
+  ...KNA_CHART_SERIES_PALETTE,
+  '#94A3B8', // Unallocated / Other fallback
 ];
 
 const DIMENSION_OPTIONS: Array<{ id: CashSourceDimension; label: string }> = [
@@ -210,7 +211,7 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
     setShowDataQualityDrawer(false),
   );
 
-  const canExport = user.canExportMaster || user.role === 'admin' || user.role === 'finance';
+  const canExport = Boolean(user.canExportMaster);
   const isEntitySelectorRestricted = user.entityScopes.length > 0;
   const selectableEntities = useMemo(
     () =>
@@ -240,7 +241,7 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
         seg1Label: 'TS Ngắn hạn',
         seg1Value: totals.currentAssets,
         seg1Pct: (totals.currentAssets / totalA) * 100,
-        seg1Color: '#1D95D2',
+        seg1Color: '#1D95D1',
         seg2Label: 'TS Dài hạn',
         seg2Value: totals.nonCurrentAssets,
         seg2Pct: (totals.nonCurrentAssets / totalA) * 100,
@@ -260,7 +261,7 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
         seg2Label: 'Nợ dài hạn',
         seg2Value: totals.nonCurrentLiabilities,
         seg2Pct: (totals.nonCurrentLiabilities / totalLE) * 100,
-        seg2Color: '#E08642',
+        seg2Color: '#DF8B42',
         seg3Label: 'Vốn CSH',
         seg3Value: totals.equity,
         seg3Pct: (totals.equity / totalLE) * 100,
@@ -363,59 +364,22 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
     window.print();
   };
 
-  const connectedSourcesCount = nineTabSources.filter((s) => s.ok).length;
-
   return (
     <section
-      aria-label="Bảng điều hành Tài chính Tổng quan KNA Group"
-      className="space-y-4 sm:space-y-5"
+      aria-label="Tổng quan tài chính điều hành"
+      className="space-y-4"
     >
-      {/* ROW 1: Global Executive Filter Bar */}
-      <div className="bg-white rounded-xl border border-[#DCE2F2] px-4 py-3.5 shadow-[0_1px_2px_rgba(35,43,120,0.04)]">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* Left: Context & Selectors */}
-          <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
-            <div className="flex items-center gap-2 pr-2 border-r border-[#E2E8F0]">
-              <span className="w-2 h-6 rounded-sm bg-[#232B78] shrink-0" aria-hidden="true" />
-              <div>
-                <h2 className="text-sm font-semibold text-[#232B78] leading-tight">
-                  Executive Financial Overview
-                </h2>
-                <p className="text-[11px] text-[#64748B] leading-tight mt-0.5">
-                  {lens === 'ceo'
-                    ? 'Góc nhìn CEO · Tóm tắt điều hành 60 giây'
-                    : lens === 'cfo'
-                      ? 'Góc nhìn CFO · Thanh khoản, đối chiếu & rủi ro'
-                      : 'Hợp nhất điều hành · Chuẩn kiểm soát 3 nguồn KNA'}
-                </p>
-              </div>
-            </div>
-
-            {/* Entity Filter (RBAC respected) */}
-            <label className="inline-flex items-center gap-1.5 text-xs text-[#475569]">
-              <span className="sr-only">Chọn pháp nhân</span>
-              <select
-                value={entityFilter}
-                onChange={(e) => onChangeEntityFilter(e.target.value)}
-                disabled={isEntitySelectorRestricted && selectableEntities.length <= 1}
-                className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[#DCE2F2] bg-[#F8FAFC] text-xs font-medium text-[#232B78] focus:outline-none focus:border-[#1D95D2] cursor-pointer disabled:opacity-60"
-              >
-                {!isEntitySelectorRestricted && <option value="ALL">Tất cả pháp nhân</option>}
-                {selectableEntities.map((ent) => (
-                  <option key={ent.id} value={ent.id}>
-                    {ent.shortName}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            {/* Period Selector */}
-            <label className="inline-flex items-center gap-1.5 text-xs text-[#475569]">
+      {/* ROW 1: Compact Control Bar (Kỳ báo cáo · Kịch bản · Đơn vị · Chất lượng · In) */}
+      <div className="bg-white rounded-xl border border-[#DCE2F2] px-4 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          {/* Left: Period, Scenario & Unit Controls (Pháp nhân & Ngày chốt đã ở Global Header) */}
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex items-center text-xs text-[#475569]">
               <span className="sr-only">Chọn kỳ báo cáo</span>
               <select
                 value={selectedMonthKey}
                 onChange={(e) => onChangeMonthKey(e.target.value)}
-                className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[#DCE2F2] bg-[#F8FAFC] text-xs font-mono font-medium text-[#232B78] focus:outline-none focus:border-[#1D95D2] cursor-pointer"
+                className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[#DCE2F2] bg-[#F8FAFC] text-xs font-mono font-medium text-[#232B78] focus:outline-none focus:border-[#1D95D1] cursor-pointer"
               >
                 {availableMonthOptions.map((mk) => (
                   <option key={mk} value={mk}>
@@ -425,7 +389,6 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
               </select>
             </label>
 
-            {/* Scenario Selector */}
             <div
               role="group"
               aria-label="Kịch bản dự báo 13 tuần"
@@ -437,7 +400,7 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
                   type="button"
                   onClick={() => onChangeScenario(sc.id)}
                   aria-pressed={selectedScenario === sc.id}
-                  className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                  className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
                     selectedScenario === sc.id
                       ? 'bg-[#232B78] text-white'
                       : 'text-[#475569] hover:text-[#232B78]'
@@ -448,7 +411,6 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
               ))}
             </div>
 
-            {/* Unit Switcher */}
             <div
               role="group"
               aria-label="Đơn vị hiển thị tiền tệ"
@@ -466,9 +428,9 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
                   type="button"
                   onClick={() => setUnit(u.id)}
                   aria-pressed={unit === u.id}
-                  className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                  className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
                     unit === u.id
-                      ? 'bg-[#1D95D2] text-white'
+                      ? 'bg-[#1D95D1] text-white'
                       : 'text-[#475569] hover:text-[#232B78]'
                   }`}
                 >
@@ -478,67 +440,27 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
             </div>
           </div>
 
-          {/* Right: Data Status, Data Quality Drawer Trigger, Sync & Export */}
+          {/* Right: Data Quality alert (chỉ hiện khi có mục cần rà) & Export */}
           <div className="flex flex-wrap items-center gap-2">
-            <div className="text-[11px] text-[#475569] flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0]">
-              {overview.mode === 'demo' ? (
-                <span className="font-medium text-[#B45309]">Chế độ Demo minh họa</span>
-              ) : overview.dataSourceMode === 'nine_tab_live' ? (
-                <span className="font-medium text-[#15803D]">
-                  Live 3 nguồn ({connectedSourcesCount}/3 file)
-                </span>
-              ) : (
-                <span className="font-medium text-[#1D95D2]">Sổ cái Live</span>
-              )}
-              {lastSyncedAt && (
-                <>
-                  <span className="text-[#CBD5E1]" aria-hidden="true">
-                    ·
-                  </span>
-                  <span className="font-mono tabular-nums">
-                    {new Date(lastSyncedAt).toLocaleTimeString('vi-VN', {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
-                  </span>
-                </>
-              )}
-            </div>
-
             {overview.dataQuality.totalCount > 0 && (
               <button
                 type="button"
                 onClick={() => setShowDataQualityDrawer(true)}
-                className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#F59E0B]/50 bg-[#FFFBEB] text-[#92400E] hover:bg-[#FEF3C7] text-xs font-semibold transition-colors cursor-pointer"
+                className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#F59E0B]/50 bg-[#FFFBEB] text-[#92400E] hover:bg-[#FEF3C7] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
               >
                 <FileWarning className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>
-                  Chất lượng dữ liệu ({overview.dataQuality.totalCount})
-                </span>
+                <span>Cần rà soát ({overview.dataQuality.totalCount})</span>
               </button>
             )}
-
-            <button
-              type="button"
-              onClick={onSyncNow}
-              disabled={isSyncing}
-              className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#232B78] hover:bg-[#1B2261] text-white text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`}
-                aria-hidden="true"
-              />
-              <span>{isSyncing ? 'Đang đồng bộ...' : 'Đồng bộ 3 nguồn'}</span>
-            </button>
 
             {canExport && (
               <button
                 type="button"
                 onClick={handlePrintOnePager}
-                className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#DCE2F2] bg-white hover:bg-[#F8FAFC] text-[#232B78] text-xs font-semibold transition-colors cursor-pointer print:hidden"
+                className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#DCE2F2] bg-white hover:bg-[#F8FAFC] text-[#232B78] text-xs font-semibold transition-colors cursor-pointer print:hidden whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                <span className="hidden sm:inline">In 1 trang</span>
+                <span className="hidden sm:inline">In tổng quan</span>
               </button>
             )}
           </div>
@@ -546,7 +468,7 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
 
         {/* Non-blocking warning if live 3-source reader returned partial error */}
         {nineTabError && overview.mode === 'live' && (
-          <div className="mt-2.5 px-3 py-2 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B] flex items-center justify-between gap-2">
+          <div className="mt-2 px-3 py-2 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B] flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               {nineTabError}
@@ -556,7 +478,7 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
               onClick={() => onNavigateTab('admin')}
               className="font-semibold underline whitespace-nowrap cursor-pointer"
             >
-              Kiểm tra link 3 nguồn
+              Kiểm tra nguồn
             </button>
           </div>
         )}
@@ -571,8 +493,8 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
               : kpi.tone === 'negative'
                 ? '#EF4444'
                 : kpi.tone === 'warning'
-                  ? '#E08642'
-                  : '#1D95D2';
+                  ? '#DF8B42'
+                  : '#1D95D1';
           const deltaToneClass =
             kpi.tone === 'positive'
               ? 'text-[#059669]'
@@ -589,8 +511,8 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
               onClick={() => setSelectedKpi(kpi)}
               className={`group text-left rounded-xl p-4 border transition-all cursor-pointer flex flex-col justify-between min-h-[138px] ${
                 kpi.spotlight
-                  ? 'bg-[#FFFBF5] border-[#E08642] ring-1 ring-[#E08642]/30'
-                  : 'bg-white border-[#DCE2F2] hover:border-[#1D95D2] shadow-[0_1px_2px_rgba(35,43,120,0.03)]'
+                  ? 'bg-[#FFFBF5] border-[#DF8B42] ring-1 ring-[#DF8B42]/30'
+                  : 'bg-white border-[#DCE2F2] hover:border-[#1D95D1] shadow-[0_1px_2px_rgba(35,43,120,0.03)]'
               }`}
             >
               <div className="flex items-start justify-between gap-1.5">
@@ -605,7 +527,7 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
                   />
                 </div>
                 <ArrowUpRight
-                  className="w-3.5 h-3.5 text-[#94A3B8] group-hover:text-[#1D95D2] shrink-0 transition-colors"
+                  className="w-3.5 h-3.5 text-[#94A3B8] group-hover:text-[#1D95D1] shrink-0 transition-colors"
                   aria-hidden="true"
                 />
               </div>
@@ -660,24 +582,19 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
         {/* LEFT (50%): Cash Flow Bridge Waterfall */}
         <article className="xl:col-span-6 bg-white rounded-xl border border-[#DCE2F2] p-4 sm:p-5 flex flex-col justify-between shadow-[0_1px_2px_rgba(35,43,120,0.03)]">
           <div>
-            <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-[#EEF2F9]">
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <h3 className="text-sm font-semibold text-[#232B78]">
-                    Cash Flow Bridge · Cầu dòng tiền ({overview.cashFlowBridge.periodLabel})
-                  </h3>
-                  <InfoTooltip
-                    label="Giải thích Cầu dòng tiền"
-                    title="Cầu dòng tiền hợp nhất Ngân hàng + Quỹ chi chung"
-                    content="Bắt đầu từ Tiền đầu kỳ (Ngân hàng + Quỹ), cộng/trừ dòng tiền Hoạt động, Đầu tư, Tài trợ đã xác minh (đã loại trừ chuyển khoản nội bộ Ngân hàng ↔ Quỹ) và đối chiếu trực tiếp với Số dư thực tế cuối kỳ."
-                  />
-                </div>
-                <p className="text-xs text-[#64748B] mt-0.5">
-                  Đầu kỳ → Hoạt động → Đầu tư → Tài trợ → Cuối kỳ (chống cộng trùng quỹ)
-                </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#EEF2F9]">
+              <div className="flex items-center gap-1.5">
+                <h3 className="text-sm font-semibold text-[#232B78]">
+                  Cầu dòng tiền · {overview.cashFlowBridge.periodLabel}
+                </h3>
+                <InfoTooltip
+                  label="Phương pháp tính Cầu dòng tiền"
+                  title="Cầu dòng tiền hợp nhất"
+                  content="Tính từ Tiền đầu kỳ (Ngân hàng + Quỹ chung), cộng/trừ dòng tiền Hoạt động, Đầu tư và Tài trợ đã xác minh (tự động loại trừ chuyển khoản nội bộ Ngân hàng ↔ Quỹ) và đối chiếu với Số dư cuối kỳ."
+                />
               </div>
 
-              <div className="flex items-center gap-2 text-[11px]">
+              <div className="flex items-center gap-2.5 text-[11px]">
                 <span className="inline-flex items-center gap-1 text-[#475569]">
                   <span className="w-2.5 h-2.5 rounded-xs bg-[#232B78]" /> Số dư
                 </span>
@@ -705,7 +622,7 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
                   />
                   <YAxis
                     tickFormatter={(v) => formatAxisTick(Number(v), unit)}
-                    tick={{ fill: '#64748B', fontSize: 11 }}
+                    tick={KNA_CHART_YAXIS_TICK}
                     axisLine={false}
                     tickLine={false}
                     width={54}
@@ -726,11 +643,7 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
                     labelFormatter={(_label, payload) =>
                       payload?.[0]?.payload?.detail || String(_label)
                     }
-                    contentStyle={{
-                      borderRadius: '10px',
-                      border: '1px solid #DCE2F2',
-                      fontSize: '12px',
-                    }}
+                    contentStyle={KNA_CHART_TOOLTIP_CONTENT_STYLE}
                   />
                   <Bar dataKey="base" stackId="wf" fill="transparent" isAnimationActive={false} />
                   <Bar dataKey="delta" stackId="wf" radius={[4, 4, 4, 4]} maxBarSize={54}>
@@ -739,17 +652,17 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
                         key={entry.id}
                         fill={
                           entry.tone === 'balance'
-                            ? '#232B78'
+                            ? KNA_CHART_COLORS.balance
                             : entry.tone === 'positive'
-                              ? '#10B981'
-                              : '#EF4444'
+                              ? KNA_CHART_COLORS.positive
+                              : KNA_CHART_COLORS.negative
                         }
                       />
                     ))}
                     <LabelList
                       dataKey="displayLabel"
                       position="top"
-                      style={{ fill: '#232B78', fontSize: 11, fontWeight: 600 }}
+                      style={{ fill: KNA_CHART_COLORS.balance, fontSize: 11, fontWeight: 600 }}
                     />
                   </Bar>
                 </BarChart>
@@ -797,7 +710,7 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowBridgeDrivers((v) => !v)}
-                  className="text-xs font-semibold text-[#1D95D2] hover:underline cursor-pointer"
+                  className="text-xs font-semibold text-[#1D95D1] hover:underline cursor-pointer"
                 >
                   {showBridgeDrivers ? 'Ẩn chi tiết chênh lệch' : 'Xem nguyên nhân đối chiếu'}
                 </button>
@@ -808,7 +721,7 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
               <ul className="rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] px-3 py-2 text-xs text-[#475569] space-y-1">
                 {overview.cashFlowBridge.discrepancyDrivers.map((d, idx) => (
                   <li key={idx} className="flex items-start gap-1.5">
-                    <Info className="w-3.5 h-3.5 text-[#E08642] shrink-0 mt-0.5" aria-hidden="true" />
+                    <Info className="w-3.5 h-3.5 text-[#DF8B42] shrink-0 mt-0.5" aria-hidden="true" />
                     <span>{d}</span>
                   </li>
                 ))}
@@ -820,14 +733,16 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
         {/* RIGHT (50%): Cash Inflow vs Cash Outflow Combo Chart */}
         <article className="xl:col-span-6 bg-white rounded-xl border border-[#DCE2F2] p-4 sm:p-5 flex flex-col justify-between shadow-[0_1px_2px_rgba(35,43,120,0.03)]">
           <div>
-            <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-[#EEF2F9]">
-              <div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#EEF2F9]">
+              <div className="flex items-center gap-1.5">
                 <h3 className="text-sm font-semibold text-[#232B78]">
-                  Thực thu vs Thực chi & Dòng tiền ròng theo tháng
+                  Thực thu &amp; Thực chi theo tháng
                 </h3>
-                <p className="text-xs text-[#64748B] mt-0.5">
-                  Biến động dòng tiền thực tế bên ngoài (đánh dấu tháng dòng tiền ròng âm)
-                </p>
+                <InfoTooltip
+                  label="Phương pháp tính Thực thu và Thực chi"
+                  title="Diễn biến dòng tiền bên ngoài"
+                  content="Phản ánh tổng thực thu, thực chi bên ngoài và dòng tiền ròng từng tháng (đã loại trừ giao dịch luân chuyển nội bộ; đánh dấu nổi bật các tháng có dòng tiền ròng âm)."
+                />
               </div>
               <div
                 role="group"
@@ -858,21 +773,21 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
                   data={overview.historicalPerformance}
                   margin={{ top: 14, right: 12, left: 4, bottom: 4 }}
                 >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                  <CartesianGrid {...KNA_CHART_GRID_PROPS} />
                   <XAxis
                     dataKey="label"
-                    tick={{ fill: '#475569', fontSize: 11, fontWeight: 500 }}
+                    tick={{ ...KNA_CHART_XAXIS_TICK, fontWeight: 500 }}
                     axisLine={{ stroke: '#CBD5E1' }}
                     tickLine={false}
                   />
                   <YAxis
                     tickFormatter={(v) => formatAxisTick(Number(v), unit)}
-                    tick={{ fill: '#64748B', fontSize: 11 }}
+                    tick={KNA_CHART_YAXIS_TICK}
                     axisLine={false}
                     tickLine={false}
                     width={54}
                   />
-                  <ReferenceLine y={0} stroke="#94A3B8" strokeDasharray="2 2" />
+                  <ReferenceLine y={0} stroke={KNA_CHART_COLORS.baseline} strokeDasharray="2 2" />
                   <Tooltip
                     formatter={(value: unknown, name: unknown) => [
                       formatAmountByUnit(Number(value), unit),
@@ -882,11 +797,7 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
                           ? 'Thực chi'
                           : 'Dòng tiền ròng',
                     ]}
-                    contentStyle={{
-                      borderRadius: '10px',
-                      border: '1px solid #DCE2F2',
-                      fontSize: '12px',
-                    }}
+                    contentStyle={KNA_CHART_TOOLTIP_CONTENT_STYLE}
                   />
                   <Bar dataKey="netCashflow" name="netCashflow" maxBarSize={28} radius={[3, 3, 0, 0]}>
                     {overview.historicalPerformance.map((p) => (
@@ -900,18 +811,18 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
                     type="monotone"
                     dataKey="inflow"
                     name="inflow"
-                    stroke="#1D95D2"
+                    stroke={KNA_CHART_COLORS.inflow}
                     strokeWidth={2.5}
-                    dot={{ r: 3.5, fill: '#1D95D2' }}
+                    dot={{ r: 3.5, fill: KNA_CHART_COLORS.inflow }}
                     activeDot={{ r: 5 }}
                   />
                   <Line
                     type="monotone"
                     dataKey="outflow"
                     name="outflow"
-                    stroke="#E08642"
+                    stroke={KNA_CHART_COLORS.accent}
                     strokeWidth={2.5}
-                    dot={{ r: 3.5, fill: '#E08642' }}
+                    dot={{ r: 3.5, fill: KNA_CHART_COLORS.accent }}
                     activeDot={{ r: 5 }}
                   />
                 </ComposedChart>
@@ -919,13 +830,13 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
             </div>
           </div>
 
-          <div className="mt-3 pt-3 border-t border-[#EEF2F9] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#475569]">
+          <div className="mt-3 pt-3 border-t border-[#E6EBF7] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#475569]">
             <div className="flex items-center gap-3">
               <span className="inline-flex items-center gap-1">
-                <span className="w-3 h-0.5 bg-[#1D95D2]" /> Thực thu
+                <span className="w-3 h-0.5 bg-[#1D95D1]" /> Thực thu
               </span>
               <span className="inline-flex items-center gap-1">
-                <span className="w-3 h-0.5 bg-[#E08642]" /> Thực chi
+                <span className="w-3 h-0.5 bg-[#DF8B42]" /> Thực chi
               </span>
               <span className="inline-flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-xs bg-[#C7D2FE]" /> Ròng dương
@@ -960,7 +871,7 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
                   </strong>
                 </p>
               </div>
-              <TrendingUp className="w-4 h-4 text-[#1D95D2] shrink-0" aria-hidden="true" />
+              <TrendingUp className="w-4 h-4 text-[#1D95D1] shrink-0" aria-hidden="true" />
             </div>
 
             <div className="grid grid-cols-2 gap-2.5 mt-3">
@@ -1011,12 +922,12 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
           <div className="mt-4 pt-3 border-t border-[#EEF2F9]">
             <div className="flex items-center justify-between text-xs mb-2">
               <span className="font-semibold text-[#232B78]">
-                Rủi ro gia hạn HĐ định kỳ (không chồng lấn)
+                Rủi ro gia hạn hợp đồng
               </span>
               <InfoTooltip
                 label="Rủi ro gia hạn"
-                title="Phân nhóm Renewal Risk 30/60/90 ngày"
-                content="Tách rạch ròi 0–30, 31–60 và 61–90 ngày theo Ngày kết thúc hợp đồng. Hợp đồng chưa xác nhận gia hạn KHÔNG được tự cộng vào dự báo dòng tiền cam kết."
+                title="Phân nhóm gia hạn 30/60/90 ngày"
+                content="Tách riêng các khoảng 0–30, 31–60 và 61–90 ngày theo ngày kết thúc hợp đồng. Hợp đồng chưa xác nhận gia hạn không được cộng vào dòng tiền cam kết."
               />
             </div>
             <div className="grid grid-cols-3 gap-2">
@@ -1082,7 +993,7 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigateTab('forecast')}
-                className="text-[11px] font-semibold text-[#1D95D2] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                className="text-[11px] font-semibold text-[#1D95D1] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
               >
                 Chi tiết
                 <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1172,7 +1083,7 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
                       <Line
                         type="monotone"
                         dataKey="conservativeClosing"
-                        stroke="#E08642"
+                        stroke="#DF8B42"
                         strokeWidth={2}
                         dot={false}
                       />
@@ -1185,7 +1096,7 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
                     <span className="w-3 h-0.5 bg-[#232B78]" /> Cơ sở
                   </span>
                   <span className="inline-flex items-center gap-1">
-                    <span className="w-3 h-0.5 bg-[#E08642]" /> Thận trọng
+                    <span className="w-3 h-0.5 bg-[#DF8B42]" /> Thận trọng
                   </span>
                   <span className="inline-flex items-center gap-1">
                     <span className="w-3 h-0.5 bg-[#10B981]" /> Tích cực
@@ -1416,7 +1327,7 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
                         />
                         <Bar dataKey="netAmount" radius={[3, 3, 0, 0]}>
                           {overview.cashSourceAnalysis.buckets.slice(0, 6).map((b) => (
-                            <Cell key={b.key} fill={b.netAmount >= 0 ? '#1D95D2' : '#EF4444'} />
+                            <Cell key={b.key} fill={b.netAmount >= 0 ? '#1D95D1' : '#EF4444'} />
                           ))}
                         </Bar>
                       </BarChart>
@@ -1506,21 +1417,18 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
         </article>
       </div>
 
-      {/* ROW 5: Key Insights & Recommended Actions */}
-      <article className="bg-white rounded-xl border border-[#DCE2F2] p-4 sm:p-5 shadow-[0_1px_2px_rgba(35,43,120,0.03)]">
+      {/* ROW 5: Executive Insights & Recommended Actions */}
+      <article className="bg-white rounded-xl border border-[#DCE2F2] p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#EEF2F9]">
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-[#232B78] text-white flex items-center justify-center shrink-0">
-              <Sparkles className="w-4 h-4" aria-hidden="true" />
-            </div>
-            <div>
-              <h3 className="text-sm font-semibold text-[#232B78]">
-                Key Insights & Hành động Ưu tiên
-              </h3>
-              <p className="text-xs text-[#64748B]">
-                Xếp hạng theo tác động tài chính & hạn xử lý — bấm nút hành động để mở thẳng chứng từ nguồn
-              </p>
-            </div>
+          <div className="flex items-center gap-1.5">
+            <h3 className="text-sm font-semibold text-[#232B78]">
+              Nhận định tài chính &amp; Hành động ưu tiên
+            </h3>
+            <InfoTooltip
+              label="Giải thích Nhận định tài chính"
+              title="Xếp hạng ưu tiên điều hành"
+              content="Các điểm nhấn và rủi ro được tổng hợp từ số liệu thực tế, xếp theo mức độ tác động tài chính và hạn xử lý. Bấm liên kết từng thẻ để mở chứng từ liên quan."
+            />
           </div>
 
           <button
@@ -1529,22 +1437,19 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
             disabled={isGeneratingAi}
             className="min-h-[32px] inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border border-[#DCE2F2] bg-[#F8FAFC] hover:bg-[#EDF7FD] text-[#232B78] text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer print:hidden"
           >
-            <Sparkles className="w-3.5 h-3.5 text-[#1D95D2]" aria-hidden="true" />
-            <span>{isGeneratingAi ? 'Đang diễn giải...' : 'Tóm lược điều hành AI'}</span>
+            <span>{isGeneratingAi ? 'Đang tổng hợp...' : 'Tóm lược điều hành'}</span>
           </button>
         </div>
 
         {aiNarrative && (
           <div className="mt-3 p-3.5 rounded-lg bg-[#F0F7FF] border border-[#BFDBFE] text-xs text-[#1E3A8A] space-y-1.5">
             <div className="flex items-center justify-between">
-              <strong className="font-semibold">
-                Tóm lược điều hành ({aiNarrative.source === 'gemini' ? 'Gemini AI trên số liệu tổng hợp' : 'Tổng hợp tự động'})
-              </strong>
+              <strong className="font-semibold">Tóm lược điều hành kỳ này</strong>
               <button
                 type="button"
                 onClick={() => setAiNarrative(null)}
                 className="text-[#475569] hover:text-[#1E3A8A] cursor-pointer"
-                aria-label="Đóng tóm lược AI"
+                aria-label="Đóng tóm lược điều hành"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -1620,7 +1525,7 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
                   <button
                     type="button"
                     onClick={() => handleInsightAction(ins)}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#1D95D2] hover:text-[#232B78] cursor-pointer"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#1D95D1] hover:text-[#232B78] cursor-pointer"
                   >
                     <span>{ins.actionLabel}</span>
                     <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />

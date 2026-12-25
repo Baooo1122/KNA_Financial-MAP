@@ -249,7 +249,7 @@ export function DashboardKpiDrilldownDrawer({
             </h2>
             <p className="text-xs text-[#6B7280] mt-0.5">{headerInfo.subtitle}</p>
             <p className="text-[11px] text-[#4B5563] mt-1.5 font-mono tabular-nums">
-              Phạm vi: {entityLabel} · Ngày chốt: {formatDateVN(cutoffDateISO)}
+              {entityLabel} · {formatDateVN(cutoffDateISO)}
             </p>
           </div>
           <button

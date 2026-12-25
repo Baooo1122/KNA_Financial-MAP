@@ -605,6 +605,155 @@
         "syncMeta",
         "updatedAt"
       ]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Hồ sơ thành viên gắn với Firebase UID, 7 vai trò KNA V2.2, phạm vi pháp nhân, quyền riêng/từ chối và trạng thái truy cập.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "workspaceId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 180 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "title": { "type": "string", "maxLength": 120 },
+        "department": { "type": "string", "maxLength": 120 },
+        "roles": { "type": "array" },
+        "entityScopes": { "type": "array" },
+        "allEntitiesAllowed": { "type": "boolean" },
+        "departmentScopes": { "type": "array" },
+        "explicitAllows": { "type": "array" },
+        "explicitDenies": { "type": "array" },
+        "canExportData": { "type": "boolean" },
+        "approvalLimitVnd": { "type": "number" },
+        "status": { "type": "string", "enum": ["INVITED", "PENDING", "ACTIVE", "SUSPENDED", "REVOKED", "EXPIRED", "REJECTED"] },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["uid", "workspaceId", "email", "displayName", "roles", "entityScopes", "allEntitiesAllowed", "departmentScopes", "explicitAllows", "explicitDenies", "canExportData", "approvalLimitVnd", "status", "updatedAt"]
+    },
+    "MemberInvitation": {
+      "title": "MemberInvitation",
+      "description": "Lời mời tham gia KNA Finance Hub sử dụng mã băm SHA-256 một lần, gắn email và thời hạn hiệu lực.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "workspaceId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 180 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "roles": { "type": "array" },
+        "entityScopes": { "type": "array" },
+        "allEntitiesAllowed": { "type": "boolean" },
+        "allowedModules": { "type": "array" },
+        "canExportData": { "type": "boolean" },
+        "tokenHash": { "type": "string", "maxLength": 64 },
+        "ttlHours": { "type": "integer" },
+        "expiresAt": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "expired", "revoked"] },
+        "emailDeliveryStatus": { "type": "string", "enum": ["not_configured_copy_link", "sent"] },
+        "invitedByUid": { "type": "string", "maxLength": 128 },
+        "invitedByEmail": { "type": "string", "maxLength": 180 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "workspaceId", "email", "fullName", "roles", "entityScopes", "allEntitiesAllowed", "allowedModules", "canExportData", "tokenHash", "ttlHours", "expiresAt", "status", "emailDeliveryStatus", "invitedByUid", "invitedByEmail", "createdAt", "updatedAt"]
+    },
+    "AccessRequest": {
+      "title": "AccessRequest",
+      "description": "Yêu cầu xin cấp quyền truy cập từ tài khoản Google đã xác minh email chưa thuộc workspace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "displayCode": { "type": "string", "maxLength": 40 },
+        "workspaceId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "requesterUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "verifiedEmail": { "type": "string", "maxLength": 180 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "department": { "type": "string", "maxLength": 120 },
+        "title": { "type": "string", "maxLength": 120 },
+        "requestedRole": { "type": "string", "enum": ["EXECUTIVE", "FINANCE_MANAGER", "ACCOUNTANT", "FUND_MANAGER", "VIEWER"] },
+        "reason": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["PENDING", "NEED_MORE_INFORMATION", "APPROVED", "REJECTED", "CANCELLED"] },
+        "submittedAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "displayCode", "workspaceId", "requesterUid", "verifiedEmail", "fullName", "department", "title", "requestedRole", "reason", "status", "submittedAt", "updatedAt"]
+    },
+    "ApprovalRequest": {
+      "title": "ApprovalRequest",
+      "description": "Hồ sơ yêu cầu & phê duyệt tập trung (Nhóm A Truy cập & Nhóm B Tài chính) kèm khóa lạc quan chống duyệt trùng.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "displayCode": { "type": "string", "maxLength": 40 },
+        "workspaceId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "requestGroup": { "type": "string", "enum": ["ACCESS", "FINANCIAL"] },
+        "requestType": { "type": "string", "maxLength": 60 },
+        "title": { "type": "string", "maxLength": 240 },
+        "requesterUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "requesterEmail": { "type": "string", "maxLength": 180 },
+        "entityId": { "type": "string", "maxLength": 64 },
+        "content": { "type": "string", "maxLength": 2500 },
+        "reason": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["DRAFT", "SUBMITTED", "PENDING_APPROVAL", "NEED_MORE_INFORMATION", "APPROVED", "REJECTED", "CANCELLED", "EXPIRED", "IMPLEMENTED", "CLOSED"] },
+        "contentVersion": { "type": "integer" },
+        "decisionVersion": { "type": "integer" },
+        "executesExternalMoneyMovement": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "displayCode", "workspaceId", "requestGroup", "requestType", "title", "requesterUid", "requesterEmail", "entityId", "content", "reason", "status", "contentVersion", "decisionVersion", "executesExternalMoneyMovement", "updatedAt"]
+    },
+    "ApprovalPolicy": {
+      "title": "ApprovalPolicy",
+      "description": "Chính sách phê duyệt theo loại đề xuất, pháp nhân, hạn mức và nhiều cấp tuần tự do Owner cấu hình.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "workspaceId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 200 },
+        "requestType": { "type": "string", "maxLength": 60 },
+        "requestGroup": { "type": "string", "enum": ["ACCESS", "FINANCIAL"] },
+        "entityScope": { "type": "string", "maxLength": 64 },
+        "currency": { "type": "string", "enum": ["VND", "USD"] },
+        "thresholdConfigured": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "draft_unconfigured", "inactive"] },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "workspaceId", "name", "requestType", "requestGroup", "entityScope", "currency", "thresholdConfigured", "status", "updatedAt"]
+    },
+    "IamNotification": {
+      "title": "IamNotification",
+      "description": "Thông báo nội bộ trong ứng dụng gắn đích danh người nhận (recipientUid).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "workspaceId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "recipientUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "eventType": { "type": "string", "maxLength": 60 },
+        "title": { "type": "string", "maxLength": 200 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "priority": { "type": "string", "enum": ["high", "medium", "low"] },
+        "read": { "type": "boolean" },
+        "channel": { "type": "string", "enum": ["in_app"] },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "workspaceId", "recipientUid", "eventType", "title", "summary", "priority", "read", "channel", "createdAt"]
+    },
+    "IamAuditLog": {
+      "title": "IamAuditLog",
+      "description": "Nhật ký quản trị & phân quyền V2.2 bất biến (đã lọc dữ liệu nhạy cảm).",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "serverTime": { "type": "string", "maxLength": 40 },
+        "actorUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 180 },
+        "action": { "type": "string", "maxLength": 60 },
+        "targetType": { "type": "string", "maxLength": 60 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "workspaceId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "entityId": { "type": "string", "maxLength": 64 },
+        "outcome": { "type": "string", "enum": ["success", "denied", "conflict"] }
+      },
+      "required": ["eventId", "serverTime", "actorUid", "actorEmail", "action", "targetType", "targetId", "workspaceId", "entityId", "outcome"]
     }
   },
   "firestore": {
@@ -691,6 +840,34 @@
     "/cfo_sheet_extensions/{docId}": {
       "schema": { "$ref": "#/entities/CfoSheetExtension" },
       "description": "Gói dữ liệu đồng bộ từ 11 sheet chức năng mới trên 3 file Quỹ chi chung, Kế toán và Hợp đồng (cfo_sheet_extensions/kna-main)."
+    },
+    "/workspace_members/{memberUid}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "Danh sách thành viên workspace gắn Firebase UID, 7 vai trò KNA V2.2 và phạm vi dữ liệu."
+    },
+    "/invitations/{inviteId}": {
+      "schema": { "$ref": "#/entities/MemberInvitation" },
+      "description": "Lời mời tham gia một lần lưu mã băm tokenHash."
+    },
+    "/access_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/AccessRequest" },
+      "description": "Yêu cầu xin quyền truy cập từ người dùng đã đăng nhập Google nhưng chưa được cấp quyền."
+    },
+    "/approval_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/ApprovalRequest" },
+      "description": "Trung tâm Yêu cầu & Phê duyệt (Truy cập + Tài chính) có kiểm soát chống tự duyệt và chống duyệt trùng."
+    },
+    "/approval_policies/{policyId}": {
+      "schema": { "$ref": "#/entities/ApprovalPolicy" },
+      "description": "Chính sách phê duyệt theo loại đề xuất, pháp nhân, hạn mức và số cấp."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/IamNotification" },
+      "description": "Thông báo nội bộ trong ứng dụng cô lập theo recipientUid."
+    },
+    "/iam_audit_logs/{eventId}": {
+      "schema": { "$ref": "#/entities/IamAuditLog" },
+      "description": "Nhật ký kiểm toán quản trị & phân quyền V2.2 bất biến."
     }
   }
 }

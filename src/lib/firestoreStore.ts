@@ -33,8 +33,8 @@ import {
   normalizeEmail,
 } from '../domain/engine.ts';
 import {
-  BOOTSTRAP_ADMIN_EMAIL,
   DEMO_WORKSPACE,
+  PRODUCTION_ADMIN_EMAIL,
 } from '../domain/demoData.ts';
 import { computeSheetSyncPlan, type SheetSyncPlan } from '../domain/syncPlan.ts';
 import {
@@ -73,6 +73,20 @@ import type {
   WorkspaceConfig,
 } from '../domain/types.ts';
 import type { CfoSheetExtensionBundle } from '../domain/cfoExtensions.ts';
+import type {
+  AccessRequestRecord,
+  ApprovalPolicyRecord,
+  ApprovalRequestRecord,
+  IamAuditLogRecord,
+  IamNotificationRecord,
+  MemberInvitationRecord,
+  WorkspaceMemberRecord,
+} from '../domain/iamV22.ts';
+import {
+  buildDefaultKnaApprovalPolicies,
+  isDesignatedRootAdminEmail,
+  sanitizeAuditPayload,
+} from '../domain/iamV22.ts';
 import type { SheetTabSnapshots } from './googleSheetsSync.ts';
 import { db, handleFirestoreError, OperationType } from './firebase.ts';
 
@@ -146,7 +160,7 @@ export async function ensureLiveUserAndWorkspace(params: {
     } catch {
       return {
         allowed: false,
-        reason: `Email ${email} chưa có quyền truy cập (Lớp 2: Ứng dụng & Firestore). Vui lòng liên hệ quản trị viên (${BOOTSTRAP_ADMIN_EMAIL}) để thêm email vào danh sách cho phép.`,
+        reason: `Email ${email} chưa có quyền truy cập (Lớp 2: Ứng dụng & Firestore). Vui lòng liên hệ quản trị viên (${PRODUCTION_ADMIN_EMAIL}) để thêm email vào danh sách cho phép.`,
       };
     }
   }
@@ -1747,4 +1761,301 @@ export async function syncDiffPayloadToFirestore(params: {
   const plan = computeSheetSyncPlan(params);
   return applyPreparedSyncPlanToFirestore(plan);
 }
+
+// ============================================================================
+// KNA FINANCE HUB V2.2 — FIRESTORE PERSISTENCE FOR IAM, APPROVALS & ALERTS
+// ============================================================================
+
+export async function ensureLiveWorkspaceMemberBootstrap(params: {
+  uid: string;
+  email: string;
+  displayName: string;
+  legacyRole: UserProfile['role'];
+}): Promise<WorkspaceMemberRecord | null> {
+  const cleanEmail = normalizeEmail(params.email);
+  const memberRef = doc(db, 'workspace_members', params.uid);
+  try {
+    const snap = await getDoc(memberRef);
+    if (snap.exists()) {
+      return snap.data() as WorkspaceMemberRecord;
+    }
+    const isRoot = isDesignatedRootAdminEmail(cleanEmail);
+    if (!isRoot) return null;
+    const now = new Date().toISOString();
+    const rootMember: WorkspaceMemberRecord = {
+      uid: params.uid,
+      workspaceId: 'kna-main',
+      email: cleanEmail,
+      displayName: params.displayName || 'Phạm Gia Bảo (Root Admin)',
+      department: 'Ban Quản trị Hệ thống KNA',
+      title: 'Root Admin · KNA Finance Hub',
+      status: 'ACTIVE',
+      roles: ['ROOT_ADMIN'],
+      entityScopes: [],
+      allEntitiesAllowed: true,
+      departmentScopes: [],
+      explicitAllows: [],
+      explicitDenies: [],
+      canExportData: true,
+      approvalLimitVnd: null,
+      joinedAt: now,
+      lastLoginAt: now,
+      accessExpiresAt: null,
+      invitedByUid: params.uid,
+      invitedByEmail: cleanEmail,
+      updatedAt: now,
+    };
+    await setDoc(memberRef, stripUndefined(rootMember));
+    return rootMember;
+  } catch (err) {
+    console.warn('Không thể khởi tạo workspace_members/{uid}:', err);
+    return null;
+  }
+}
+
+export interface LiveV22IamCallbacks {
+  onMembers: (items: WorkspaceMemberRecord[]) => void;
+  onInvitations: (items: MemberInvitationRecord[]) => void;
+  onAccessRequests: (items: AccessRequestRecord[]) => void;
+  onApprovalRequests: (items: ApprovalRequestRecord[]) => void;
+  onApprovalPolicies: (items: ApprovalPolicyRecord[]) => void;
+  onNotifications: (items: IamNotificationRecord[]) => void;
+  onIamAuditLogs: (items: IamAuditLogRecord[]) => void;
+  onError?: (msg: string) => void;
+}
+
+export function subscribeLiveV22IamStreams(
+  params: { uid: string; isAdmin: boolean },
+  callbacks: LiveV22IamCallbacks,
+): () => void {
+  const unsubs: Unsubscribe[] = [];
+  const handleErr = (label: string) => (err: Error) => {
+    console.warn(`V2.2 IAM stream warning (${label}):`, err.message);
+    callbacks.onError?.(`Cảnh báo luồng V2.2 (${label}): ${err.message}`);
+  };
+
+  if (params.isAdmin) {
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'workspace_members'), limit(200)),
+        (snap) => {
+          callbacks.onMembers(
+            snap.docs
+              .map((d) => d.data() as WorkspaceMemberRecord)
+              .sort((a, b) => a.email.localeCompare(b.email)),
+          );
+        },
+        handleErr('workspace_members'),
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'invitations'), limit(200)),
+        (snap) => {
+          callbacks.onInvitations(
+            snap.docs
+              .map((d) => d.data() as MemberInvitationRecord)
+              .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+          );
+        },
+        handleErr('invitations'),
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'access_requests'), limit(200)),
+        (snap) => {
+          callbacks.onAccessRequests(
+            snap.docs
+              .map((d) => d.data() as AccessRequestRecord)
+              .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)),
+          );
+        },
+        handleErr('access_requests'),
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'iam_audit_logs'), limit(400)),
+        (snap) => {
+          callbacks.onIamAuditLogs(
+            snap.docs
+              .map((d) => d.data() as IamAuditLogRecord)
+              .sort((a, b) => b.serverTime.localeCompare(a.serverTime)),
+          );
+        },
+        handleErr('iam_audit_logs'),
+      ),
+    );
+  } else {
+    // Non-admin: chỉ đọc hồ sơ thành viên của chính mình + yêu cầu truy cập của chính mình
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'workspace_members', params.uid),
+        (snap) => {
+          callbacks.onMembers(snap.exists() ? [snap.data() as WorkspaceMemberRecord] : []);
+        },
+        handleErr(`workspace_members/${params.uid}`),
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'access_requests'), where('requesterUid', '==', params.uid), limit(20)),
+        (snap) => {
+          callbacks.onAccessRequests(
+            snap.docs
+              .map((d) => d.data() as AccessRequestRecord)
+              .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)),
+          );
+        },
+        handleErr('access_requests(self)'),
+      ),
+    );
+  }
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'approval_requests'), limit(300)),
+      (snap) => {
+        callbacks.onApprovalRequests(
+          snap.docs
+            .map((d) => d.data() as ApprovalRequestRecord)
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+        );
+      },
+      handleErr('approval_requests'),
+    ),
+  );
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'approval_policies'), where('workspaceId', '==', 'kna-main'), limit(100)),
+      (snap) => {
+        const items = snap.docs.map((d) => d.data() as ApprovalPolicyRecord);
+        callbacks.onApprovalPolicies(
+          items.length > 0 ? items : buildDefaultKnaApprovalPolicies(),
+        );
+      },
+      handleErr('approval_policies'),
+    ),
+  );
+
+  // Thông báo luôn lọc theo recipientUid == params.uid để bảo đảm cô lập giữa người dùng
+  unsubs.push(
+    onSnapshot(
+      query(
+        collection(db, 'notifications'),
+        where('recipientUid', '==', params.uid),
+        limit(100),
+      ),
+      (snap) => {
+        callbacks.onNotifications(
+          snap.docs
+            .map((d) => d.data() as IamNotificationRecord)
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+        );
+      },
+      handleErr('notifications'),
+    ),
+  );
+
+  return () => {
+    for (const u of unsubs) u();
+  };
+}
+
+export async function fetchSelfAccessRequests(uid: string): Promise<AccessRequestRecord[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'access_requests'), where('requesterUid', '==', uid), limit(20)),
+    );
+    return snap.docs
+      .map((d) => d.data() as AccessRequestRecord)
+      .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
+  } catch {
+    return [];
+  }
+}
+
+export async function saveLiveWorkspaceMember(member: WorkspaceMemberRecord): Promise<void> {
+  try {
+    await setDoc(doc(db, 'workspace_members', member.uid), stripUndefined(member));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `workspace_members/${member.uid}`);
+  }
+}
+
+export async function saveLiveInvitation(inv: MemberInvitationRecord): Promise<void> {
+  try {
+    await setDoc(doc(db, 'invitations', inv.id), stripUndefined(inv));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `invitations/${inv.id}`);
+  }
+}
+
+export async function fetchLiveInvitationById(inviteId: string): Promise<MemberInvitationRecord | null> {
+  try {
+    const snap = await getDoc(doc(db, 'invitations', inviteId));
+    return snap.exists() ? (snap.data() as MemberInvitationRecord) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveLiveAccessRequest(reqRecord: AccessRequestRecord): Promise<void> {
+  try {
+    await setDoc(doc(db, 'access_requests', reqRecord.id), stripUndefined(reqRecord));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `access_requests/${reqRecord.id}`);
+  }
+}
+
+export async function saveLiveApprovalRequest(reqRecord: ApprovalRequestRecord): Promise<void> {
+  try {
+    await setDoc(doc(db, 'approval_requests', reqRecord.id), stripUndefined(reqRecord));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `approval_requests/${reqRecord.id}`);
+  }
+}
+
+export async function saveLiveApprovalPolicy(policy: ApprovalPolicyRecord): Promise<void> {
+  try {
+    await setDoc(doc(db, 'approval_policies', policy.id), stripUndefined(policy));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `approval_policies/${policy.id}`);
+  }
+}
+
+export async function saveLiveNotification(item: IamNotificationRecord): Promise<void> {
+  try {
+    await setDoc(doc(db, 'notifications', item.id), stripUndefined(item));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `notifications/${item.id}`);
+  }
+}
+
+export async function markLiveNotificationRead(notificationId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'notifications', notificationId), {
+      read: true,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `notifications/${notificationId}`);
+  }
+}
+
+export async function appendLiveIamAuditLog(entry: IamAuditLogRecord): Promise<void> {
+  try {
+    const cleanEntry: IamAuditLogRecord = {
+      ...entry,
+      beforeSanitized: entry.beforeSanitized ? sanitizeAuditPayload(entry.beforeSanitized) : null,
+      afterSanitized: entry.afterSanitized ? sanitizeAuditPayload(entry.afterSanitized) : null,
+    };
+    await setDoc(doc(db, 'iam_audit_logs', cleanEntry.eventId), stripUndefined(cleanEntry));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `iam_audit_logs/${entry.eventId}`);
+  }
+}
+
+
 

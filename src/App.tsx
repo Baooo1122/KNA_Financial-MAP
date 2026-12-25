@@ -1,11 +1,11 @@
-import React, { Suspense, lazy, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
   BookOpen,
   Calendar,
-  CheckCircle2,
-  Clock,
+  ChevronDown,
+  ClipboardCheck,
   FileBarChart2,
   FlaskConical,
   LayoutDashboard,
@@ -18,10 +18,13 @@ import {
   Settings,
   ShieldAlert,
   TrendingUp,
+  UserCircle2,
   X,
 } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { QuickEntryChatDrawer } from './components/QuickEntryChatDrawer.tsx';
+import { NotificationBell } from './components/NotificationBell.tsx';
+import { AccessRequestGate } from './components/AccessRequestGate.tsx';
 import {
   BRAND_LOGO_PATHS,
   KCapitalSignature,
@@ -35,13 +38,20 @@ import {
 } from './components/SystemStateBlocks.tsx';
 import { FinanceProvider, useFinance, type MainTabId } from './context/FinanceContext.tsx';
 import { formatDateVN } from './domain/engine.ts';
+import {
+  filterEntitiesForMember,
+  type IamModuleId,
+} from './domain/iamV22.ts';
 import { useAccessibleDialog } from './hooks/useAccessibleDialog.ts';
+import { Button, Card, ModalDialog } from './design-system/index.ts';
 
 const DashboardView = lazy(() => import('./views/DashboardView.tsx'));
 const ArchiveView = lazy(() => import('./views/ArchiveView.tsx'));
 const InvestmentsView = lazy(() => import('./views/InvestmentsView.tsx'));
 const ForecastView = lazy(() => import('./views/ForecastView.tsx'));
 const ManagementReportView = lazy(() => import('./views/ManagementReportView.tsx'));
+const ApprovalCenterView = lazy(() => import('./views/ApprovalCenterView.tsx'));
+const PersonalWorkspaceView = lazy(() => import('./views/PersonalWorkspaceView.tsx'));
 const FeedbackView = lazy(() => import('./views/FeedbackView.tsx'));
 const AdminView = lazy(() => import('./views/AdminView.tsx'));
 
@@ -49,15 +59,18 @@ interface NavItem {
   id: Exclude<MainTabId, 'admin'>;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
+  requiredModule: IamModuleId | null;
 }
 
 const PRIMARY_NAV: NavItem[] = [
-  { id: 'dashboard', label: 'Tổng quan tài chính', icon: LayoutDashboard },
-  { id: 'archive', label: 'Sổ sách & Đối chiếu', icon: BookOpen },
-  { id: 'investments', label: 'Đầu tư tài chính', icon: TrendingUp },
-  { id: 'forecast', label: 'Dự báo dòng tiền', icon: Activity },
-  { id: 'reports', label: 'Báo cáo quản trị', icon: FileBarChart2 },
-  { id: 'feedback', label: 'Gửi phản hồi', icon: MessageSquarePlus },
+  { id: 'dashboard', label: 'Tổng quan tài chính', icon: LayoutDashboard, requiredModule: 'executive_dashboard' },
+  { id: 'archive', label: 'Sổ sách & Đối chiếu', icon: BookOpen, requiredModule: 'bank_transactions' },
+  { id: 'investments', label: 'Đầu tư tài chính', icon: TrendingUp, requiredModule: 'investment_portfolio' },
+  { id: 'forecast', label: 'Dự báo dòng tiền', icon: Activity, requiredModule: 'forecast' },
+  { id: 'reports', label: 'Báo cáo quản trị', icon: FileBarChart2, requiredModule: 'management_reports' },
+  { id: 'approvals', label: 'Phê duyệt', icon: ClipboardCheck, requiredModule: 'approval_center' },
+  { id: 'workspace', label: 'Cá nhân', icon: UserCircle2, requiredModule: null },
+  { id: 'feedback', label: 'Phản hồi', icon: MessageSquarePlus, requiredModule: null },
 ];
 
 const TAB_TITLES: Record<MainTabId, string> = {
@@ -66,20 +79,21 @@ const TAB_TITLES: Record<MainTabId, string> = {
   investments: 'Đầu tư tài chính',
   forecast: 'Dự báo dòng tiền',
   reports: 'Báo cáo quản trị',
-  feedback: 'Gửi phản hồi',
-  admin: 'Quản trị & Kết nối nguồn',
+  approvals: 'Phê duyệt',
+  workspace: 'Không gian cá nhân',
+  feedback: 'Phản hồi & Hỗ trợ',
+  admin: 'Quản trị hệ thống',
 };
 
-function formatCompactTimestamp(iso: string | null | undefined): string {
-  if (!iso) return 'Chưa có';
+function formatCompactSyncTime(iso: string | null | undefined): string {
+  if (!iso) return 'Chưa cập nhật';
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return 'Chưa có';
-  return d.toLocaleString('vi-VN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    day: '2-digit',
-    month: '2-digit',
-  });
+  if (Number.isNaN(d.getTime())) return 'Chưa cập nhật';
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  return `${hh}:${mm}, ${dd}/${mo}`;
 }
 
 function GoogleIcon() {
@@ -133,8 +147,6 @@ function AppShell() {
     users,
     feedbackItems,
     syncIndicators,
-    serverSyncCapabilities,
-    nextScheduledPollAt,
     toasts,
     dismissToast,
     switchDemoUser,
@@ -143,9 +155,58 @@ function AppShell() {
     signOutGoogle,
     syncLiveGoogleSheetNow,
     openQuickEntry,
+    activeV22Member,
+    effectivePermissions,
+    v22ApprovalRequests,
+    canPerformModuleAction,
   } = useFinance();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
+  const sourceMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const [pendingInvite, setPendingInvite] = useState<{
+    invitationId: string;
+    rawToken: string;
+  } | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const sp = new URLSearchParams(window.location.search);
+    const inviteToken = sp.get('invite');
+    const inviteId = sp.get('inviteId');
+    if (inviteToken && inviteId) {
+      return { invitationId: inviteId, rawToken: inviteToken };
+    }
+    return null;
+  });
+
+  useEffect(() => {
+    if (!sourceMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (sourceMenuRef.current && !sourceMenuRef.current.contains(e.target as Node)) {
+        setSourceMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSourceMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [sourceMenuOpen]);
+
+  const clearPendingInvite = () => {
+    setPendingInvite(null);
+    if (typeof window !== 'undefined' && window.history?.replaceState) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('invite');
+      url.searchParams.delete('inviteId');
+      window.history.replaceState({}, '', url.pathname + url.search);
+    }
+  };
+
   const mobileDrawerRef = useAccessibleDialog<HTMLDivElement>(mobileMenuOpen, () =>
     setMobileMenuOpen(false),
   );
@@ -154,11 +215,128 @@ function AppShell() {
     cancelSwitchToDemo,
   );
   const openFeedbackCount = feedbackItems.filter((f) => f.status === 'open').length;
+  const pendingApprovalForMeCount = useMemo(() => {
+    if (!activeV22Member) return 0;
+    return v22ApprovalRequests.filter((r) => {
+      if (r.requesterUid === activeV22Member.uid) return false;
+      if (r.status !== 'PENDING_APPROVAL' && r.status !== 'SUBMITTED') return false;
+      if (r.routingStatus === 'awaiting_policy_config') return false;
+      return activeV22Member.roles.some((role) => r.assignedApproverRoles.includes(role));
+    }).length;
+  }, [activeV22Member, v22ApprovalRequests]);
+
+  const visibleNavItems = useMemo(() => {
+    return PRIMARY_NAV.filter((item) => {
+      if (!activeV22Member) return item.id === 'workspace';
+      if (item.id === 'archive') {
+        return (
+          canPerformModuleAction('bank_transactions', 'view') ||
+          canPerformModuleAction('common_fund', 'view') ||
+          canPerformModuleAction('contracts', 'view') ||
+          canPerformModuleAction('accounts_receivable', 'view')
+        );
+      }
+      if (!item.requiredModule) return true;
+      return canPerformModuleAction(item.requiredModule, 'view');
+    });
+  }, [activeV22Member, canPerformModuleAction]);
+
+  const canAccessAdminArea = Boolean(
+    currentUser.role === 'admin' ||
+      canPerformModuleAction('user_management', 'view') ||
+      canPerformModuleAction('system_settings', 'view'),
+  );
+
+  const canRefreshSync = Boolean(
+    mode === 'demo' ||
+      (isLiveAuthorized &&
+        (canPerformModuleAction('system_settings', 'sync') ||
+          canPerformModuleAction('bank_transactions', 'view') ||
+          currentUser.role === 'admin')),
+  );
+
+  const allowedEntitiesForHeader = useMemo(
+    () => filterEntitiesForMember(effectivePermissions, workspace.entities),
+    [effectivePermissions, workspace.entities],
+  );
+
+  useEffect(() => {
+    if (mode === 'live' && !isLiveAuthorized) return;
+    if (activeTab === 'admin' && !canAccessAdminArea) {
+      setActiveTab(visibleNavItems[0]?.id ?? 'workspace');
+      return;
+    }
+    if (activeTab !== 'admin' && visibleNavItems.length > 0 && !visibleNavItems.some((i) => i.id === activeTab)) {
+      setActiveTab(canAccessAdminArea ? 'admin' : visibleNavItems[0].id);
+    }
+  }, [mode, isLiveAuthorized, activeTab, canAccessAdminArea, visibleNavItems, setActiveTab]);
 
   const handleSelectTab = (tab: MainTabId) => {
     setActiveTab(tab);
     setMobileMenuOpen(false);
   };
+
+  // Cảnh báo đồng bộ thực tế (chỉ hiện khi dữ liệu thật gặp lỗi, thiếu hoặc đã cũ)
+  const liveOperationalAlert = useMemo<{
+    tone: 'danger' | 'warning';
+    message: string;
+    actionLabel?: string;
+    onAction?: () => void;
+  } | null>(() => {
+    if (mode !== 'live' || !isLiveAuthorized) return null;
+    if (syncIndicators.pausedDueToAuthError) {
+      return {
+        tone: 'danger',
+        message: 'Tạm dừng đồng bộ do hết quyền đọc Google Sheets. Dữ liệu đang hiển thị có thể chưa cập nhật.',
+        actionLabel: 'Kết nối lại',
+        onAction: signInGoogle,
+      };
+    }
+    if (syncIndicators.completenessStatus === 'error') {
+      return {
+        tone: 'danger',
+        message: 'Đồng bộ gần nhất thất bại. Số liệu đang hiển thị được giữ theo bản hợp lệ trước đó.',
+        actionLabel: canAccessAdminArea ? 'Xem nhật ký' : 'Thử lại',
+        onAction: canAccessAdminArea
+          ? () => handleSelectTab('admin')
+          : () => syncLiveGoogleSheetNow(false, 'manual'),
+      };
+    }
+    if (syncIndicators.completenessStatus === 'incomplete') {
+      return {
+        tone: 'warning',
+        message: 'Dữ liệu nguồn chưa đầy đủ. Một số chỉ số tổng hợp có thể chưa phản ánh toàn bộ phát sinh.',
+        actionLabel: canAccessAdminArea ? 'Kiểm tra nguồn' : 'Làm mới',
+        onAction: canAccessAdminArea
+          ? () => handleSelectTab('admin')
+          : () => syncLiveGoogleSheetNow(false, 'manual'),
+      };
+    }
+    if (dataFreshness.status === 'stale') {
+      return {
+        tone: 'warning',
+        message: `${dataFreshness.label}. Nên cập nhật trước khi ra quyết định tài chính.`,
+        actionLabel: 'Làm mới',
+        onAction: () => syncLiveGoogleSheetNow(false, 'manual'),
+      };
+    }
+    return null;
+  }, [
+    mode,
+    isLiveAuthorized,
+    syncIndicators.pausedDueToAuthError,
+    syncIndicators.completenessStatus,
+    dataFreshness.status,
+    dataFreshness.label,
+    canAccessAdminArea,
+    signInGoogle,
+    syncLiveGoogleSheetNow,
+  ]);
+
+  const lastUpdatedText = useMemo(
+    () => formatCompactSyncTime(syncIndicators.lastSuccessAt || workspace.lastSheetsSyncAt),
+    [syncIndicators.lastSuccessAt, workspace.lastSheetsSyncAt],
+  );
 
   const renderSidebarContent = (isMobile = false) => (
     <div className="flex flex-col h-full bg-[#232B78] text-white">
@@ -176,7 +354,7 @@ function AppShell() {
         )}
       </div>
 
-      {/* Bộ lọc ngày chốt dùng chung trên menu mobile */}
+      {/* Bộ lọc ngày chốt trên menu mobile */}
       {isMobile && (mode === 'demo' || isLiveAuthorized) && (
         <div className="px-4 py-3 border-b border-white/12 bg-[#1A2060]/70 space-y-2 text-xs">
           <div className="flex items-center justify-between">
@@ -190,7 +368,7 @@ function AppShell() {
                 onClick={resetCutoffDate}
                 className="text-[#7DD3FC] hover:underline font-medium cursor-pointer"
               >
-                Về hiện tại
+                Hiện tại
               </button>
             )}
           </div>
@@ -206,9 +384,9 @@ function AppShell() {
         </div>
       )}
 
-      {/* 5 mục điều hướng chính */}
-      <nav aria-label="Điều hướng chính" className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-        {PRIMARY_NAV.map((item) => {
+      {/* Điều hướng thích ứng theo vai trò */}
+      <nav aria-label="Điều hướng chính" className="flex-1 px-3 py-4 space-y-0.5 overflow-y-auto">
+        {visibleNavItems.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
           return (
@@ -217,7 +395,7 @@ function AppShell() {
               type="button"
               aria-current={active ? 'page' : undefined}
               onClick={() => handleSelectTab(item.id)}
-              className={`w-full min-h-[44px] flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-[7px] text-sm font-medium transition-colors text-left cursor-pointer ${
+              className={`w-full min-h-[42px] flex items-center justify-between gap-2.5 px-3 py-2 rounded-[7px] text-sm font-medium transition-colors text-left cursor-pointer ${
                 active
                   ? 'bg-[#1577AA] text-white'
                   : 'text-[#D6DDF5] hover:bg-white/10 hover:text-white'
@@ -227,6 +405,15 @@ function AppShell() {
                 <Icon className="w-4 h-4 shrink-0" />
                 <span className="truncate">{item.label}</span>
               </span>
+              {item.id === 'approvals' && pendingApprovalForMeCount > 0 && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[11px] font-semibold font-mono tabular-nums shrink-0 ${
+                    active ? 'bg-white/20 text-white' : 'bg-[#DF8B42] text-white'
+                  }`}
+                >
+                  {pendingApprovalForMeCount}
+                </span>
+              )}
               {item.id === 'feedback' && openFeedbackCount > 0 && (
                 <span
                   className={`text-xs font-mono tabular-nums shrink-0 ${
@@ -241,9 +428,9 @@ function AppShell() {
         })}
       </nav>
 
-      {/* Chân thanh điều hướng: Quản trị (Admin), Chế độ dữ liệu & Chữ ký K Capital */}
-      <div className="p-3.5 border-t border-white/12 bg-[#1A2060]/90 space-y-3">
-        {currentUser.role === 'admin' && (
+      {/* Chân thanh điều hướng: Quản trị, Nguồn dữ liệu & K Capital */}
+      <div className="p-3.5 border-t border-white/12 bg-[#1A2060]/90 space-y-2.5">
+        {canAccessAdminArea && (
           <button
             type="button"
             aria-current={activeTab === 'admin' ? 'page' : undefined}
@@ -255,11 +442,11 @@ function AppShell() {
             }`}
           >
             <Settings className="w-4 h-4 shrink-0" />
-            <span className="truncate">Quản trị &amp; Kết nối nguồn</span>
+            <span className="truncate">Quản trị hệ thống</span>
           </button>
         )}
 
-        <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#14194E]" role="group" aria-label="Chế độ nguồn dữ liệu">
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#14194E]" role="group" aria-label="Nguồn dữ liệu">
           <button
             type="button"
             aria-pressed={mode === 'demo'}
@@ -283,7 +470,7 @@ function AppShell() {
         </div>
 
         {mode === 'demo' ? (
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <select
               aria-label="Chọn tài khoản mô phỏng"
               value={currentUser.uid}
@@ -299,7 +486,7 @@ function AppShell() {
             <button
               type="button"
               onClick={resetDemoData}
-              className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 text-[11px] text-[#C8D3F5] hover:text-white cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-1.5 py-1 text-[11px] text-[#C8D3F5] hover:text-white cursor-pointer"
             >
               <RotateCcw className="w-3 h-3" />
               Làm mới dữ liệu mẫu
@@ -309,14 +496,14 @@ function AppShell() {
           <div className="text-[11px] text-[#C8D3F5] truncate px-1">
             {isLiveSignedIn
               ? isLiveAuthorized
-                ? `${currentUser.email} (${currentUser.role === 'admin' ? 'Admin' : 'Thành viên'})`
+                ? `${currentUser.email}`
                 : `${liveAuthEmail || 'Tài khoản Google'} · Chưa cấp quyền`
               : 'Chưa đăng nhập Google'}
           </div>
         )}
 
-        <div className="pt-2.5 border-t border-white/10">
-          <KCapitalSignature inverted caption="Phát triển bởi đơn vị tài chính" />
+        <div className="pt-2 border-t border-white/10">
+          <KCapitalSignature inverted caption="K Capital · KNA Group" />
         </div>
       </div>
     </div>
@@ -337,40 +524,32 @@ function AppShell() {
             </div>
             <div className="space-y-2">
               <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[#232B78]">
-                Đăng nhập <span className="italic text-[#1577AA]">Google</span> để xem dữ liệu thực
+                Đăng nhập Google
               </h1>
-              <p className="text-sm text-[#4B5563] leading-relaxed max-w-lg mx-auto">
-                Bạn đang ở chế độ <strong>Dữ liệu thực</strong> của <strong>KNA Group</strong>. Đăng nhập tài khoản Google đã được Admin cấp quyền để xem sổ sách thực tế và đồng bộ trực tiếp từ Google Sheet.
+              <p className="text-sm text-[#4B5563] leading-relaxed max-w-md mx-auto">
+                Đăng nhập bằng tài khoản Google đã được cấp quyền để truy cập dữ liệu tài chính KNA Group.
               </p>
             </div>
             <div className="pt-1 flex flex-wrap items-center justify-center gap-3">
-              <button
-                type="button"
-                onClick={signInGoogle}
-                className="inline-flex items-center gap-2.5 px-5 py-2.5 rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-sm font-medium text-white shadow-xs cursor-pointer"
-              >
+              <Button variant="primary" size="lg" onClick={signInGoogle}>
                 <span className="w-5 h-5 rounded-full bg-white flex items-center justify-center">
                   <GoogleIcon />
                 </span>
                 Đăng nhập bằng Google
-              </button>
-              <button
-                type="button"
-                onClick={() => setMode('demo')}
-                className="px-4 py-2.5 rounded-[7px] border border-[#DCE2F2] text-sm font-medium text-[#232B78] hover:bg-[#F7F9FC] cursor-pointer"
-              >
-                Chuyển sang Dữ liệu mẫu
-              </button>
+              </Button>
+              <Button variant="secondary" size="lg" onClick={() => setMode('demo')}>
+                Xem dữ liệu mẫu
+              </Button>
             </div>
           </div>
 
           <div className="pt-5 border-t border-[#E6EBF7]">
-            <KnaEcosystemStrip title="Hệ sinh thái thành viên KNA Group" />
+            <KnaEcosystemStrip title="Hệ sinh thái KNA Group" />
           </div>
 
           <div className="pt-4 border-t border-[#E6EBF7] flex justify-center">
             <div className="w-48 text-center">
-              <KCapitalSignature caption="Nền tảng tài chính phát triển bởi" />
+              <KCapitalSignature caption="K Capital · KNA Group" />
             </div>
           </div>
         </div>
@@ -379,82 +558,50 @@ function AppShell() {
 
     if (mode === 'live' && accessDeniedReason) {
       return (
-        <div className="max-w-xl mx-auto mt-8 bg-white rounded-xl border border-[#DC2626]/30 p-6 sm:p-8 space-y-5">
-          <div className="text-center space-y-3">
-            <div className="w-11 h-11 rounded-full bg-[#FEF2F2] text-[#DC2626] flex items-center justify-center mx-auto">
-              <ShieldAlert className="w-5 h-5" />
-            </div>
-            <h1 className="font-editorial text-xl font-semibold text-[#232B78]">
-              Quyền truy cập chưa được cấp hoặc đã bị thu hồi
-            </h1>
-            {liveAuthEmail && (
-              <p className="text-xs font-mono text-[#6B7280]">Tài khoản hiện tại: {liveAuthEmail}</p>
-            )}
-            <p className="text-sm text-[#4B5563] leading-relaxed">{accessDeniedReason}</p>
-          </div>
-
-          <div className="rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] p-4 text-xs text-[#374151] space-y-1.5">
-            <p className="font-semibold text-[#232B78]">
-              Cần kiểm tra đủ 3 lớp quyền độc lập để truy cập và đồng bộ dữ liệu thực:
-            </p>
-            <p>1. <strong>Lớp 1 — Nền tảng AI Studio:</strong> Tài khoản phải được chia sẻ quyền mở ứng dụng trên AI Studio.</p>
-            <p>2. <strong>Lớp 2 — Ứng dụng &amp; Firestore:</strong> Email phải nằm trong danh sách cho phép (trạng thái hoạt động) do Admin quản lý.</p>
-            <p>3. <strong>Lớp 3 — Google Drive / Sheets:</strong> Email phải được chia sẻ trực tiếp file Google Sheet nguồn (Viewer hoặc Editor).</p>
-          </div>
-
-          <div className="pt-1 flex flex-wrap items-center justify-center gap-3">
-            <button
-              type="button"
-              onClick={signOutGoogle}
-              className="px-4 py-2 rounded-[7px] bg-[#232B78] text-white text-xs font-medium hover:bg-[#2D3791] cursor-pointer"
-            >
-              Đổi tài khoản Google
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode('demo')}
-              className="px-4 py-2 rounded-[7px] border border-[#DCE2F2] text-xs font-medium text-[#4B5563] hover:bg-[#F7F9FC] cursor-pointer"
-            >
-              Chuyển sang Dữ liệu mẫu
-            </button>
-          </div>
-        </div>
+        <AccessRequestGate
+          pendingInvite={pendingInvite}
+          onClearPendingInvite={clearPendingInvite}
+        />
       );
     }
 
     if (mode === 'live' && !isLiveAuthorized) {
       return (
-        <div className="max-w-lg mx-auto mt-10 bg-white rounded-xl border border-[#DCE2F2] p-8 text-center space-y-3">
+        <Card padding="lg" className="max-w-lg mx-auto mt-10 text-center space-y-3">
           <RefreshCw className="w-6 h-6 text-[#1D95D1] animate-spin mx-auto" />
           <h1 className="font-editorial text-lg font-semibold text-[#232B78]">
-            Đang xác thực quyền truy cập phiên làm việc...
+            Đang xác thực quyền truy cập...
           </h1>
-          <p className="text-xs text-[#6B7280]">
-            Hệ thống đang đối chiếu tài khoản với danh sách phân quyền hiệu lực trên Firestore trước khi hiển thị số liệu.
+          <p className="text-xs text-[#64748B]">
+            Đang kiểm tra trạng thái thành viên trước khi tải dữ liệu.
           </p>
-        </div>
+        </Card>
       );
     }
 
-    // Chế độ thực đã đăng nhập nhưng chưa gắn Google Sheet nguồn -> Hiện hướng dẫn thiết lập rõ ràng
-    if (isLiveUnconfigured && activeTab !== 'admin' && activeTab !== 'feedback') {
+    if (
+      isLiveUnconfigured &&
+      activeTab !== 'admin' &&
+      activeTab !== 'feedback' &&
+      activeTab !== 'approvals' &&
+      activeTab !== 'workspace'
+    ) {
       return (
         <LiveUnconfiguredGuide
-          isAdmin={currentUser.role === 'admin'}
+          isAdmin={canAccessAdminArea}
           onOpenAdmin={() => setActiveTab('admin')}
           onRequestDemo={() => setMode('demo')}
         />
       );
     }
 
-    // Chặn truy cập trực tiếp vào tab Quản trị nếu không có quyền Admin
-    if (activeTab === 'admin' && currentUser.role !== 'admin') {
+    if (activeTab === 'admin' && !canAccessAdminArea) {
       return (
         <RestrictedAccessCard
-          title="Khu vực dành riêng cho Quản trị viên"
-          description="Tài khoản hiện tại không có quyền quản trị cấu hình Google Sheet, phân quyền người dùng hay khóa sổ kỳ kế toán."
-          actionLabel="Quay về Tổng quan tài chính"
-          onAction={() => setActiveTab('dashboard')}
+          title="Không có quyền truy cập khu vực quản trị"
+          description="Tài khoản hiện tại không được cấp quyền quản trị hệ thống hoặc nguồn dữ liệu."
+          actionLabel="Về không gian cá nhân"
+          onAction={() => setActiveTab('workspace')}
         />
       );
     }
@@ -466,19 +613,13 @@ function AppShell() {
         {activeTab === 'investments' && <InvestmentsView />}
         {activeTab === 'forecast' && <ForecastView />}
         {activeTab === 'reports' && <ManagementReportView />}
+        {activeTab === 'approvals' && <ApprovalCenterView />}
+        {activeTab === 'workspace' && <PersonalWorkspaceView />}
         {activeTab === 'feedback' && <FeedbackView />}
         {activeTab === 'admin' && <AdminView />}
       </Suspense>
     );
   };
-
-  const showLiveWarningOnMobile =
-    mode === 'live' &&
-    isLiveAuthorized &&
-    (dataFreshness.status === 'stale' ||
-      syncIndicators.completenessStatus === 'error' ||
-      syncIndicators.completenessStatus === 'incomplete' ||
-      syncIndicators.pausedDueToAuthError);
 
   return (
     <div className="min-h-screen bg-[#F7F9FC] text-[#111827] flex">
@@ -513,45 +654,11 @@ function AppShell() {
 
       {/* Vùng làm việc chính */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Sticky Top Bar (giữ gọn ≤ 15% màn hình mobile) */}
+        {/* Single-row Executive Header (không banner demo chiếm hàng riêng, không thanh kỹ thuật lặp lại) */}
         <header className="sticky top-0 z-30 print:hidden bg-white border-b border-[#DCE2F2]">
-          {/* Nhãn DỮ LIỆU MẪU thường trực, dễ thấy mọi lúc khi đang ở chế độ mẫu */}
-          {mode === 'demo' && (
-            <div
-              role="status"
-              aria-label="Đang sử dụng dữ liệu mẫu"
-              className="bg-[#FEF6EE] border-b border-[#DF8B42] text-[#7C3F12] px-3 sm:px-6 py-1 text-[11px] flex items-center justify-between gap-2"
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <FlaskConical className="w-3.5 h-3.5 text-[#9A4A10] shrink-0" />
-                <span className="font-bold tracking-wide whitespace-nowrap">DỮ LIỆU MẪU</span>
-                <span className="hidden sm:inline truncate text-[#7C3F12]">
-                  · Số liệu minh họa cho mục đích kiểm thử, không phải dữ liệu sổ thực của KNA Group
-                </span>
-              </div>
-              <div className="flex items-center gap-2.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={resetDemoData}
-                  className="hidden sm:inline-flex items-center gap-1 font-medium text-[#7C3F12] hover:text-[#5C2D0A] underline decoration-dotted cursor-pointer whitespace-nowrap"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  Làm mới dữ liệu mẫu
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMode('live')}
-                  className="font-semibold text-[#232B78] hover:underline cursor-pointer whitespace-nowrap"
-                >
-                  Sang Dữ liệu thực
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Hàng điều khiển chính (52px trên mobile, 56px trên desktop) */}
           <div className="h-[52px] sm:h-14 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
-            <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            {/* Left: Menu trigger + Breadcrumb + compact Demo badge (chỉ hiện ở chế độ Dữ liệu mẫu) */}
+            <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
@@ -564,23 +671,74 @@ function AppShell() {
                 <span className="font-semibold text-[#232B78] hidden sm:inline whitespace-nowrap">
                   KNA Group
                 </span>
-                <span className="text-[#9CA3AF] hidden sm:inline" aria-hidden="true">
+                <span className="text-[#CBD5E1] hidden sm:inline" aria-hidden="true">
                   /
                 </span>
                 <span className="font-medium text-[#1577AA] truncate">{TAB_TITLES[activeTab]}</span>
               </div>
+
+              {mode === 'demo' && (
+                <div ref={sourceMenuRef} className="relative shrink-0">
+                  <button
+                    type="button"
+                    aria-expanded={sourceMenuOpen}
+                    aria-haspopup="menu"
+                    aria-label="Đang dùng dữ liệu mẫu — mở tùy chọn nguồn dữ liệu"
+                    onClick={() => setSourceMenuOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#DF8B42]/60 bg-[#FEF6EE] text-[#9A4A10] hover:bg-[#FDE9D5] text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors"
+                  >
+                    <span>Dữ liệu mẫu</span>
+                    <ChevronDown className="w-3 h-3" aria-hidden="true" />
+                  </button>
+
+                  {sourceMenuOpen && (
+                    <div
+                      role="menu"
+                      aria-label="Tùy chọn nguồn dữ liệu"
+                      className="absolute left-0 mt-1.5 w-52 rounded-lg border border-[#DCE2F2] bg-white shadow-md py-1 z-50 text-xs"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setSourceMenuOpen(false);
+                          resetDemoData();
+                        }}
+                        className="w-full px-3 py-2 text-left text-[#334155] hover:bg-[#F7F9FC] flex items-center gap-2 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5 text-[#64748B]" aria-hidden="true" />
+                        Làm mới dữ liệu mẫu
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setSourceMenuOpen(false);
+                          setMode('live');
+                        }}
+                        className="w-full px-3 py-2 text-left font-medium text-[#232B78] hover:bg-[#F7F9FC] flex items-center gap-2 cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5 text-[#1577AA]" aria-hidden="true" />
+                        Sang dữ liệu thực
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
-            {/* Bộ lọc chung (Pháp nhân + Ngày chốt) giữ xuyên suốt mọi màn hình */}
+            {/* Right: Global Filters (Pháp nhân + Ngày chốt) + Compact Updated Time + Actions */}
             <div className="flex items-center gap-2 shrink-0">
               <select
-                aria-label="Lọc theo pháp nhân KNA"
+                aria-label="Pháp nhân"
                 value={entityFilter}
                 onChange={(e) => setEntityFilter(e.target.value)}
-                className="h-9 px-2 sm:px-2.5 text-xs font-medium bg-[#F7F9FC] border border-[#DCE2F2] rounded-[7px] text-[#232B78] focus:outline-none focus:border-[#1D95D1] max-w-[128px] sm:max-w-[170px] truncate"
+                className="h-9 px-2 sm:px-2.5 text-xs font-medium bg-[#F7F9FC] border border-[#DCE2F2] rounded-[7px] text-[#232B78] focus:outline-none focus:border-[#1D95D1] max-w-[128px] sm:max-w-[168px] truncate"
               >
-                <option value="ALL">Tất cả pháp nhân</option>
-                {workspace.entities.map((ent) => (
+                {effectivePermissions.allEntitiesAllowed && (
+                  <option value="ALL">Tất cả pháp nhân</option>
+                )}
+                {allowedEntitiesForHeader.map((ent) => (
                   <option key={ent.id} value={ent.id}>
                     {ent.shortName}
                   </option>
@@ -589,22 +747,22 @@ function AppShell() {
 
               {(mode === 'demo' || isLiveAuthorized) && (
                 <div className="hidden md:flex items-center gap-1.5 bg-[#F7F9FC] border border-[#DCE2F2] rounded-[7px] px-2 h-9">
-                  <Calendar className="w-3.5 h-3.5 text-[#1D95D1] shrink-0" />
+                  <Calendar className="w-3.5 h-3.5 text-[#64748B] shrink-0" aria-hidden="true" />
                   <input
-                    aria-label="Ngày chốt số liệu toàn hệ thống"
+                    aria-label="Ngày chốt số liệu"
                     type="date"
                     value={cutoffDateISO}
                     onChange={(e) => {
                       if (e.target.value) setCutoffDateISO(e.target.value);
                     }}
-                    className="bg-transparent text-xs font-mono text-[#232B78] focus:outline-none"
+                    className="bg-transparent text-xs font-mono tabular-nums text-[#232B78] focus:outline-none"
                   />
                   {isCustomCutoff && (
                     <button
                       type="button"
                       onClick={resetCutoffDate}
-                      title={`Đưa về ngày hiện tại (${formatDateVN(referenceDateISO)})`}
-                      className="text-[11px] font-medium text-[#1577AA] hover:text-[#0F5E88] pl-1 border-l border-[#DCE2F2] whitespace-nowrap cursor-pointer"
+                      title={`Về ngày hiện tại (${formatDateVN(referenceDateISO)})`}
+                      className="text-[11px] font-medium text-[#1577AA] hover:text-[#232B78] pl-1 border-l border-[#DCE2F2] whitespace-nowrap cursor-pointer"
                     >
                       Hiện tại
                     </button>
@@ -612,45 +770,76 @@ function AppShell() {
                 </div>
               )}
 
+              {/* Trạng thái cập nhật ngắn gọn + nút làm mới nhỏ */}
               {(mode === 'demo' || isLiveAuthorized) && (
+                <div className="hidden xl:flex items-center gap-1.5 pl-1 text-[11px] text-[#64748B] whitespace-nowrap">
+                  <span className="font-mono tabular-nums">
+                    Cập nhật: {lastUpdatedText}
+                  </span>
+                  {canRefreshSync && (
+                    <button
+                      type="button"
+                      disabled={isSyncingSheet || (mode === 'live' && !isLiveAuthorized)}
+                      onClick={() => syncLiveGoogleSheetNow(false, 'manual')}
+                      title="Làm mới dữ liệu"
+                      aria-label="Làm mới dữ liệu"
+                      className="w-7 h-7 inline-flex items-center justify-center rounded-md text-[#475569] hover:text-[#232B78] hover:bg-[#F1F5F9] disabled:opacity-50 cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${isSyncingSheet ? 'animate-spin text-[#1577AA]' : ''}`}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Nút làm mới gọn trên màn hình nhỏ hơn xl */}
+              {(mode === 'demo' || isLiveAuthorized) && canRefreshSync && (
+                <button
+                  type="button"
+                  disabled={isSyncingSheet || (mode === 'live' && !isLiveAuthorized)}
+                  onClick={() => syncLiveGoogleSheetNow(false, 'manual')}
+                  title={`Làm mới · Cập nhật: ${lastUpdatedText}`}
+                  aria-label="Làm mới dữ liệu"
+                  className="xl:hidden h-9 w-9 inline-flex items-center justify-center rounded-[7px] border border-[#DCE2F2] bg-white text-[#232B78] hover:bg-[#F7F9FC] disabled:opacity-50 shrink-0 cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 text-[#1577AA] ${isSyncingSheet ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                </button>
+              )}
+
+              {(mode === 'demo' || isLiveAuthorized) && activeV22Member && (
+                <NotificationBell />
+              )}
+
+              {(mode === 'demo' || isLiveAuthorized) &&
+                (canPerformModuleAction('bank_transactions', 'create') ||
+                  canPerformModuleAction('investment_portfolio', 'create') ||
+                  canPerformModuleAction('common_fund', 'create')) && (
                 <button
                   type="button"
                   onClick={() =>
                     openQuickEntry(activeTab === 'investments' ? 'investment' : 'expense')
                   }
-                  title="Nhập nhanh Chi phí thường xuyên (Chị A) hoặc Đầu tư tiền nhàn rỗi bằng khung chat"
-                  aria-label="Mở khung chat nhập liệu nhanh"
+                  aria-label="Nhập nhanh"
                   className="h-9 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 text-xs font-semibold rounded-[7px] bg-[#1577AA] hover:bg-[#0F5E88] text-white whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <MessageSquareText className="w-3.5 h-3.5 shrink-0" />
+                  <MessageSquareText className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span className="hidden sm:inline">Nhập nhanh</span>
                 </button>
               )}
-
-              <button
-                type="button"
-                disabled={isSyncingSheet || (mode === 'live' && !isLiveAuthorized)}
-                onClick={() => syncLiveGoogleSheetNow(false, 'manual')}
-                title="Đồng bộ dữ liệu mới nhất từ Google Sheet qua đầu mối máy chủ"
-                aria-label="Đồng bộ dữ liệu mới nhất từ Google Sheet"
-                className="h-9 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 text-xs font-medium rounded-[7px] border border-[#DCE2F2] bg-white text-[#232B78] hover:bg-[#F7F9FC] disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 text-[#1D95D1] ${isSyncingSheet ? 'animate-spin' : ''}`}
-                />
-                <span className="hidden sm:inline">
-                  {isSyncingSheet ? 'Đang đồng bộ' : 'Đồng bộ Sheet'}
-                </span>
-              </button>
 
               {isLiveSignedIn ? (
                 <button
                   type="button"
                   onClick={signOutGoogle}
-                  aria-label="Đăng xuất Google"
+                  aria-label="Đăng xuất"
                   className="h-9 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 text-xs font-medium rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <LogOut className="w-3.5 h-3.5" />
+                  <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
                   <span className="hidden lg:inline">Đăng xuất</span>
                 </button>
               ) : (
@@ -661,135 +850,39 @@ function AppShell() {
                   className="h-9 inline-flex items-center justify-center gap-2 px-2.5 sm:px-3 text-xs font-medium rounded-[7px] bg-white border border-[#DCE2F2] hover:bg-[#F7F9FC] text-[#111827] whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <GoogleIcon />
-                  <span className="hidden sm:inline">Đăng nhập Google</span>
+                  <span className="hidden sm:inline">Đăng nhập</span>
                 </button>
               )}
             </div>
           </div>
 
-          {/* Thanh trạng thái đồng bộ & Dữ liệu cũ (ẩn trên mobile nếu dữ liệu tươi để không chiếm diện tích) */}
-          {(mode === 'demo' || (isLiveSignedIn && isLiveAuthorized)) && (
+          {/* Chỉ hiện khi dữ liệu thực gặp lỗi đồng bộ, thiếu bảng hoặc quá cũ */}
+          {liveOperationalAlert && (
             <div
-              aria-label="Trạng thái đồng bộ dữ liệu"
-              className={`${
-                showLiveWarningOnMobile ? 'flex' : 'hidden md:flex'
-              } border-t border-[#E6EBF7] ${
-                mode === 'live' && dataFreshness.status === 'stale'
-                  ? 'bg-[#FEF6EE] text-[#7C3F12]'
-                  : 'bg-[#F7F9FC] text-[#4B5563]'
-              } px-3 sm:px-6 py-1.5 text-[11px] flex-wrap items-center justify-between gap-x-5 gap-y-1`}
+              role="alert"
+              className={`border-t px-3 sm:px-6 py-1.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+                liveOperationalAlert.tone === 'danger'
+                  ? 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+                  : 'bg-[#FEF6EE] border-[#DF8B42]/40 text-[#7C3F12]'
+              }`}
             >
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-                {mode === 'live' && dataFreshness.status === 'stale' && (
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-[#9A4A10] whitespace-nowrap">
-                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                    {dataFreshness.label}
-                  </span>
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                {liveOperationalAlert.tone === 'danger' ? (
+                  <ShieldAlert className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 )}
-
-                <span className="hidden md:inline-flex items-center gap-1.5 whitespace-nowrap">
-                  <Clock className="w-3 h-3 text-[#6B7280] shrink-0" />
-                  <span className="text-[#6B7280]">Thử gần nhất:</span>
-                  <strong className="font-mono tabular-nums text-[#232B78]">
-                    {formatCompactTimestamp(syncIndicators.lastAttemptAt)}
-                  </strong>
-                  <span className="text-[#4B5563]">({syncIndicators.lastAttemptLabel})</span>
-                </span>
-
-                <span className="hidden lg:inline text-[#CBD5E1]" aria-hidden="true">
-                  |
-                </span>
-
-                <span className="hidden lg:inline-flex items-center gap-1.5 whitespace-nowrap">
-                  <span className="text-[#6B7280]">Thành công:</span>
-                  <strong className="font-mono tabular-nums text-[#232B78]">
-                    {formatCompactTimestamp(syncIndicators.lastSuccessAt)}
-                  </strong>
-                </span>
-
-                <span className="hidden lg:inline text-[#CBD5E1]" aria-hidden="true">
-                  |
-                </span>
-
-                <span className="hidden md:inline-flex items-center gap-1.5 whitespace-nowrap">
-                  <span className="text-[#6B7280]">Phiên bản:</span>
-                  <strong className="font-mono tabular-nums text-[#232B78]">
-                    {mode === 'demo'
-                      ? `Mẫu (v${syncIndicators.publishedVersion})`
-                      : `v${syncIndicators.publishedVersion}`}
-                  </strong>
-                </span>
-
-                <span className="hidden md:inline text-[#CBD5E1]" aria-hidden="true">
-                  |
-                </span>
-
-                <span
-                  className={`inline-flex items-center gap-1 font-semibold whitespace-nowrap ${
-                    syncIndicators.completenessStatus === 'complete'
-                      ? 'text-[#15803D]'
-                      : syncIndicators.completenessStatus === 'incomplete'
-                        ? 'text-[#9A4A10]'
-                        : syncIndicators.completenessStatus === 'error'
-                          ? 'text-[#B91C1C]'
-                          : 'text-[#4B5563]'
-                  }`}
+                <span>{liveOperationalAlert.message}</span>
+              </span>
+              {liveOperationalAlert.actionLabel && liveOperationalAlert.onAction && (
+                <button
+                  type="button"
+                  onClick={liveOperationalAlert.onAction}
+                  className="font-semibold underline underline-offset-2 whitespace-nowrap cursor-pointer"
                 >
-                  {syncIndicators.completenessStatus === 'complete' ? (
-                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                  ) : syncIndicators.completenessStatus === 'incomplete' ? (
-                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                  ) : syncIndicators.completenessStatus === 'error' ? (
-                    <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-                  ) : (
-                    <Clock className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span>{syncIndicators.completenessLabel}</span>
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                {mode === 'live' && dataFreshness.status === 'stale' && !isSyncingSheet && (
-                  <button
-                    type="button"
-                    onClick={() => syncLiveGoogleSheetNow(false, 'manual')}
-                    className="font-semibold text-[#9A4A10] hover:text-[#7C3F12] underline cursor-pointer whitespace-nowrap"
-                  >
-                    Đồng bộ ngay
-                  </button>
-                )}
-
-                {mode === 'live' && syncIndicators.pausedDueToAuthError ? (
-                  <button
-                    type="button"
-                    onClick={signInGoogle}
-                    className="font-semibold text-[#B91C1C] hover:underline cursor-pointer whitespace-nowrap"
-                  >
-                    Tạm dừng tự đồng bộ (lỗi quyền Sheets) · Kết nối lại
-                  </button>
-                ) : mode === 'live' && syncIndicators.consecutiveFailures > 0 && nextScheduledPollAt ? (
-                  <span className="font-medium text-[#9A4A10] font-mono tabular-nums whitespace-nowrap">
-                    Giãn thử lại (lỗi #{syncIndicators.consecutiveFailures}) · kế tiếp{' '}
-                    {new Date(nextScheduledPollAt).toLocaleTimeString('vi-VN')}
-                  </span>
-                ) : mode === 'live' &&
-                  serverSyncCapabilities &&
-                  !serverSyncCapabilities.serverSchedulerConfigured ? (
-                  <button
-                    type="button"
-                    onClick={() => currentUser.role === 'admin' && handleSelectTab('admin')}
-                    className={`hidden xl:inline text-[#4B5563] whitespace-nowrap ${
-                      currentUser.role === 'admin'
-                        ? 'hover:text-[#232B78] underline decoration-dotted cursor-pointer'
-                        : ''
-                    }`}
-                  >
-                    {workspace.autoSyncEnabled
-                      ? 'Cập nhật định kỳ khi tab mở · Chưa có Scheduler máy chủ'
-                      : 'Đồng bộ thủ công qua máy chủ · Chưa có Scheduler máy chủ'}
-                  </button>
-                ) : null}
-              </div>
+                  {liveOperationalAlert.actionLabel}
+                </button>
+              )}
             </div>
           )}
         </header>
@@ -797,62 +890,43 @@ function AppShell() {
         <main
           id="main-content"
           tabIndex={-1}
-          className="flex-1 p-3.5 sm:p-6 lg:p-8 print:p-0 max-w-[1440px] w-full mx-auto focus:outline-none"
+          className="flex-1 p-3.5 sm:p-5 lg:p-6 print:p-0 max-w-[1440px] w-full mx-auto focus:outline-none"
         >
           {renderMainContent()}
         </main>
       </div>
 
-      {/* Hộp thoại xác nhận khi chuyển từ Sheet thực sang Dữ liệu mẫu */}
-      {pendingDemoSwitchConfirm && (
-        <div
-          className="fixed inset-0 z-50 bg-[#1A2060]/55 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Xác nhận chuyển sang Dữ liệu mẫu"
-          onClick={cancelSwitchToDemo}
-        >
-          <div
-            ref={demoConfirmRef}
-            tabIndex={-1}
-            className="w-full max-w-md bg-white rounded-xl border border-[#DCE2F2] p-6 space-y-4 shadow-lg focus:outline-none"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-full bg-[#FEF6EE] text-[#C6722B] flex items-center justify-center shrink-0">
-                <FlaskConical className="w-5 h-5" />
-              </div>
-              <div>
-                <h2 className="font-editorial text-lg font-semibold text-[#232B78]">
-                  Chuyển từ Dữ liệu thực sang Dữ liệu mẫu?
-                </h2>
-                <p className="text-xs text-[#4B5563] mt-1 leading-relaxed">
-                  Bạn đang làm việc ở chế độ <strong>Dữ liệu thực</strong>. Khi chuyển sang{' '}
-                  <strong>Dữ liệu mẫu</strong>, toàn bộ con số trên màn hình sẽ là dữ liệu minh họa
-                  và không ảnh hưởng tới sổ sách thực của KNA Group.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-[#E6EBF7]">
-              <button
-                type="button"
-                onClick={cancelSwitchToDemo}
-                className="px-4 py-2 rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white text-xs font-medium cursor-pointer"
-              >
-                Giữ Dữ liệu thực
-              </button>
-              <button
-                type="button"
-                onClick={confirmSwitchToDemo}
-                className="px-4 py-2 rounded-[7px] border border-[#DF8B42] bg-[#FEF6EE] hover:bg-[#FDE9D5] text-[#7C3F12] text-xs font-semibold cursor-pointer"
-              >
-                Xác nhận sang Dữ liệu mẫu
-              </button>
-            </div>
+      {/* Hộp thoại xác nhận khi chuyển từ Dữ liệu thực sang Dữ liệu mẫu */}
+      <ModalDialog
+        open={pendingDemoSwitchConfirm}
+        onClose={cancelSwitchToDemo}
+        title="Chuyển sang Dữ liệu mẫu?"
+        maxWidthClass="max-w-md"
+        footer={
+          <>
+            <Button variant="primary" size="md" onClick={cancelSwitchToDemo}>
+              Giữ Dữ liệu thực
+            </Button>
+            <Button
+              variant="secondary"
+              size="md"
+              onClick={confirmSwitchToDemo}
+              className="!border-[#DF8B42] !bg-[#FEF6EE] hover:!bg-[#FDE9D5] !text-[#9A4A10]"
+            >
+              Chuyển sang Dữ liệu mẫu
+            </Button>
+          </>
+        }
+      >
+        <div ref={demoConfirmRef} tabIndex={-1} className="flex items-start gap-3 focus:outline-none">
+          <div className="w-9 h-9 rounded-[8px] bg-[#FEF6EE] text-[#9A4A10] flex items-center justify-center shrink-0">
+            <FlaskConical className="w-4 h-4" aria-hidden="true" />
           </div>
+          <p className="text-xs text-[#475569] leading-relaxed">
+            Toàn bộ số liệu hiển thị sẽ chuyển sang bộ dữ liệu minh họa và không ảnh hưởng tới sổ sách thực của KNA Group.
+          </p>
         </div>
-      )}
+      </ModalDialog>
 
       {/* Thông báo Toast góc dưới phải */}
       {toasts.length > 0 && (
@@ -884,7 +958,7 @@ function AppShell() {
           ))}
         </div>
       )}
-      {/* Khung chat nhập liệu nhanh (Chi phí thường xuyên & Đầu tư tiền nhàn rỗi) */}
+
       <QuickEntryChatDrawer />
     </div>
   );

@@ -28,6 +28,12 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import {
+  Button,
+  KNA_CHART_SERIES_PALETTE,
+  PageHeader,
+  SegmentedTabs,
+} from '../design-system/index.ts';
 import { CashflowSplitCharts } from '../components/CashflowSplitCharts.tsx';
 import {
   ArAgingTop5Widget,
@@ -43,7 +49,6 @@ import {
   type DashboardActionItem,
   type DashboardDrilldownKind,
 } from '../components/DashboardKpiDrilldownDrawer.tsx';
-import { FirstTimeIntroCard } from '../components/FirstTimeIntroCard.tsx';
 import { FinancialOverview } from '../components/FinancialOverview.tsx';
 import { InfoTooltip } from '../components/InfoTooltip.tsx';
 import { KnaEntityGlyph } from '../components/KnaBrandAssets.tsx';
@@ -103,93 +108,92 @@ interface WidgetMeta {
 
 const WIDGET_CATALOG: Record<DashboardWidgetId, WidgetMeta> = {
   financial_overview: {
-    title: 'Executive Financial Overview (Power BI · 3 nguồn KNA)',
-    subtitle: '6 KPI điều hành, Cầu dòng tiền chống cộng trùng, Nguồn thu, Sức khỏe tài chính, Thanh khoản 13T, BCTC tháng & Hành động ưu tiên',
-    category: 'Điều hành tổng quan',
+    title: 'Tổng quan tài chính điều hành',
+    subtitle: '6 chỉ số điều hành, cầu dòng tiền, thực thu–thực chi, sức khỏe tài chính, thanh khoản 13 tuần và nhận định ưu tiên',
+    category: 'Tổng quan',
     allowHalfWidth: false,
   },
   kpi_strip: {
-    title: 'Chỉ số điều hành ưu tiên (bản rút gọn cũ)',
-    subtitle: 'Số dư tiền theo sổ, đáy 13 tuần, còn phải thu / còn phải trả và cảnh báo ưu tiên',
-    category: 'Ưu tiên 1–4',
+    title: 'Chỉ số điều hành rút gọn',
+    subtitle: 'Số dư tiền theo sổ, đáy 13 tuần, còn phải thu, còn phải trả và cảnh báo ưu tiên',
+    category: 'Chỉ số chính',
     allowHalfWidth: false,
   },
   cashflow_13w: {
-    title: 'Biểu đồ dòng tiền & Số dư 13 tuần tới',
-    subtitle: 'Tách hai biểu đồ chung trục thời gian: dòng Thu–Chi và đường Số dư tiền theo sổ',
-    category: 'Dòng tiền 13 tuần',
+    title: 'Dòng tiền & Số dư 13 tuần',
+    subtitle: 'Thu–chi dự kiến và đường số dư tiền theo sổ trong 13 tuần tới',
+    category: 'Dòng tiền',
     allowHalfWidth: true,
   },
   action_required: {
-    title: 'Việc cần xử lý & Cảnh báo đối soát',
-    subtitle: 'Quá hạn thu/chi, thiếu ngày dự kiến, lệch phân bổ hoặc thay đổi sau đối chiếu',
-    category: 'Ưu tiên hành động',
+    title: 'Việc cần xử lý',
+    subtitle: 'Các khoản quá hạn thu/chi, thiếu ngày dự kiến hoặc cần đối chiếu',
+    category: 'Hành động',
     allowHalfWidth: true,
   },
   investment_snapshot: {
-    title: 'Danh mục Đầu tư tài chính (NAV tách riêng tiền sổ)',
-    subtitle: 'Cơ cấu tài sản, vốn gốc, giá trị thị trường (NAV) và lợi suất kỳ vọng',
-    category: 'Ưu tiên 5',
+    title: 'Danh mục đầu tư tài chính',
+    subtitle: 'Cơ cấu tài sản, vốn gốc, giá trị thị trường (NAV) và lợi suất kỳ vọng tách riêng tiền sổ',
+    category: 'Đầu tư',
     allowHalfWidth: true,
   },
   revenue_mix: {
-    title: 'Cơ cấu hợp đồng: Định kỳ vs Dự án',
-    subtitle: 'So sánh nhóm Tư vấn thường xuyên và Hợp đồng theo dự án',
-    category: 'Phân tích bổ sung',
+    title: 'Cơ cấu hợp đồng',
+    subtitle: 'So sánh hợp đồng tư vấn thường xuyên và hợp đồng dự án',
+    category: 'Phân tích',
     allowHalfWidth: true,
   },
   expense_discipline: {
-    title: 'Kỷ luật chi phí & Chênh lệch so với dự kiến',
-    subtitle: 'Phân loại Trong kế hoạch / Ngoài kế hoạch và Chi phí cố định / biến đổi',
-    category: 'Phân tích bổ sung',
+    title: 'Kỷ luật chi phí',
+    subtitle: 'Phân bổ chi phí trong/ngoài kế hoạch và cố định/biến đổi so với dự kiến',
+    category: 'Phân tích',
     allowHalfWidth: true,
   },
   monthly_reconciliation: {
-    title: 'Đối chiếu Thu – Chi & Sao kê theo tháng',
-    subtitle: 'Tách bạch Hoạt động kinh doanh, Dòng tiền đầu tư khác và Ngoại lệ chuyển nội bộ',
-    category: 'Phân tích bổ sung',
+    title: 'Đối chiếu thu chi theo tháng',
+    subtitle: 'Tách bạch dòng tiền hoạt động, đầu tư và giao dịch luân chuyển nội bộ',
+    category: 'Phân tích',
     allowHalfWidth: true,
   },
   receipt_timeliness: {
-    title: 'Phân tích Lệch ngày thu thực tế',
-    subtitle: 'Chênh lệch giữa ngày tiền về ngân hàng và ngày dự kiến thu theo lịch hợp đồng',
-    category: 'Phân tích bổ sung',
+    title: 'Tiến độ thu tiền thực tế',
+    subtitle: 'Chênh lệch giữa ngày tiền về tài khoản và ngày dự kiến thu trên hợp đồng',
+    category: 'Phân tích',
     allowHalfWidth: true,
   },
   entity_treasury: {
-    title: 'Phân bổ Tiền theo sổ & Công nợ theo Pháp nhân',
-    subtitle: 'So sánh số dư tiền theo sổ, phải thu, chi còn phải trả và đầu tư giữa các pháp nhân',
-    category: 'Phân tích bổ sung',
+    title: 'Tiền & Công nợ theo pháp nhân',
+    subtitle: 'So sánh số dư tiền, phải thu, phải trả và danh mục đầu tư giữa các pháp nhân',
+    category: 'Phân tích',
     allowHalfWidth: true,
   },
   liquidity_shared_fund: {
-    title: 'Hệ thống 8 chỉ số Thanh khoản, Waterfall & Quỹ chi chung',
-    subtitle:
-      'Phân tách số dư sổ sách vs đã đối chiếu sao kê, tiền hạn chế, quỹ chi chung (không cộng trùng), nghĩa vụ hoàn ứng, đệm an toàn CFO & biểu đồ Waterfall',
-    category: 'CFO · Kế toán & Quỹ',
+    title: 'Thanh khoản & Quỹ chi chung',
+    subtitle: 'Đối chiếu số dư sổ sách, tiền hạn chế, quỹ chi chung, nghĩa vụ ngắn hạn và đệm an toàn',
+    category: 'CFO · Thanh khoản',
     allowHalfWidth: false,
   },
   budget_ap_obligations: {
-    title: 'Ngân sách chi, Nghĩa vụ 3 tầng & Tuổi nợ phải trả',
-    subtitle: 'So sánh ngân sách với thực chi & cam kết, tách bạch nghĩa vụ đã phát sinh / đã duyệt / tiềm năng và tuổi nợ AP',
-    category: 'CFO · Kế toán',
+    title: 'Ngân sách chi & Tuổi nợ phải trả',
+    subtitle: 'So sánh dự toán với thực chi, cam kết và phân nhóm tuổi nợ phải trả',
+    category: 'CFO · Chi phí',
     allowHalfWidth: false,
   },
   ar_aging_top5: {
-    title: 'Hợp đồng, Tuổi công nợ (hạn gốc) & Top 5 Khách hàng',
-    subtitle: 'Tách hợp đồng chưa ký/chưa đủ điều kiện, giữ tuổi nợ quá hạn theo hạn gốc, cơ cấu nhóm dịch vụ & tập trung khách hàng',
-    category: 'CEO · Hợp đồng & Công nợ',
+    title: 'Tuổi công nợ & Khách hàng trọng điểm',
+    subtitle: 'Theo dõi công nợ quá hạn theo hạn gốc, cơ cấu dịch vụ và tỷ trọng 5 khách hàng lớn nhất',
+    category: 'CEO · Doanh thu',
     allowHalfWidth: false,
   },
   three_way_recon_fva: {
-    title: 'Đối chiếu 3 chiều, Cảnh báo nhập liệu & Forecast vs Actual',
-    subtitle: 'Kiểm soát gross thu/chi, trùng chứng từ, phân bổ vượt sao kê, chi chưa duyệt, bàn giao 3 bộ phận & độ khớp dự báo',
-    category: 'CFO · Kiểm soát nội bộ',
+    title: 'Đối chiếu 3 chiều & Sai lệch dự báo',
+    subtitle: 'Kiểm tra chênh lệch giữa hợp đồng, sao kê và quỹ chung kèm đối sánh dự báo với thực tế',
+    category: 'CFO · Kiểm soát',
     allowHalfWidth: false,
   },
   three_scenario_idle_cash: {
-    title: 'So sánh 3 kịch bản 13 tuần & Cửa sổ tiền nhàn rỗi (A2)',
-    subtitle: 'Xác định tiền đủ điều kiện xem xét đầu tư theo 9 yếu tố, đệm an toàn biến thiên từng tuần và tách độc lập từng pháp nhân (không bù trừ chéo)',
+    title: 'Kịch bản 13 tuần & Tiền nhàn rỗi',
+    subtitle: 'So sánh 3 kịch bản dòng tiền và xác định hạn mức tiền nhàn rỗi đủ điều kiện đầu tư theo từng pháp nhân',
     category: 'CFO / CEO · Dự báo',
     allowHalfWidth: false,
   },
@@ -220,10 +224,10 @@ const ASSET_CLASS_LABELS: Record<InvestmentAssetClass, string> = {
 };
 
 const ASSET_CLASS_COLORS: Record<InvestmentAssetClass, string> = {
-  term_deposit: '#232B78',
-  bond: '#1D95D1',
-  equity_fund: '#DF8B42',
-  capital_project: '#5661B3',
+  term_deposit: KNA_CHART_SERIES_PALETTE[0],
+  bond: KNA_CHART_SERIES_PALETTE[1],
+  equity_fund: KNA_CHART_SERIES_PALETTE[2],
+  capital_project: KNA_CHART_SERIES_PALETTE[4],
 };
 
 export default function DashboardView() {
@@ -1856,144 +1860,84 @@ export default function DashboardView() {
   };
 
   return (
-    <div className="space-y-4 sm:space-y-5">
-      {/* Banner điều hành gọn nhẹ (giảm chiều cao trên mobile để KPI hiển thị ngay) */}
-      <section className="rounded-xl bg-gradient-to-br from-[#1A2060] via-[#232B78] to-[#2D3791] text-white px-4 py-3.5 sm:px-5 sm:py-4">
-        <div className="flex items-center justify-between gap-3">
-          <div className="space-y-0.5 min-w-0">
-            <h1 className="font-editorial text-lg sm:text-2xl font-semibold tracking-tight text-balance">
-              Tổng quan tài chính
-            </h1>
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#D5DDF7]">
-              <span>{entityLabel}</span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono tabular-nums">
-                Ngày chốt: {formatDateVN(cutoffDateISO)}
-              </span>
-              <span className="hidden md:inline" aria-hidden="true">
-                ·
-              </span>
-              <span className="hidden md:inline">
-                Cập nhật:{' '}
-                {isSyncingSheet
-                  ? 'Đang cập nhật...'
-                  : workspace.lastSheetsSyncAt
-                    ? new Date(workspace.lastSheetsSyncAt).toLocaleString('vi-VN', {
-                        day: '2-digit',
-                        month: '2-digit',
-                        year: 'numeric',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })
-                    : 'Chưa đồng bộ'}
-              </span>
-            </div>
-          </div>
-
-          {/* P2.1: Bộ chọn góc nhìn điều hành (Hợp nhất · CFO · CEO) & điểm tùy chỉnh bố cục */}
-          <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
-            <div
-              role="group"
-              aria-label="Chọn góc nhìn điều hành"
-              className="inline-flex items-center rounded-[7px] bg-white/10 border border-white/20 p-0.5 text-xs"
-            >
-              {(
-                [
-                  { id: 'consolidated', label: 'Hợp nhất' },
-                  { id: 'cfo', label: 'Góc nhìn CFO' },
-                  { id: 'ceo', label: 'Góc nhìn CEO' },
-                ] as Array<{ id: ExecutiveDashboardLens; label: string }>
-              ).map((item) => {
-                const active = executiveLens === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => {
-                      setExecutiveLens(item.id);
-                      if (item.id !== 'consolidated' && isCustomizing) {
-                        setIsCustomizing(false);
-                      }
-                    }}
-                    className={`min-h-[34px] px-2.5 sm:px-3 rounded-[5px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                      active
-                        ? 'bg-white text-[#232B78] font-semibold'
-                        : 'text-[#DCE4FA] hover:text-white'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                );
-              })}
-            </div>
+    <div className="space-y-4">
+      {/* Tiêu đề trang & Bộ chọn góc nhìn điều hành chuẩn KNA Design System */}
+      <PageHeader
+        title="Tổng quan tài chính"
+        actions={
+          <>
+            <SegmentedTabs
+              ariaLabel="Chọn góc nhìn điều hành"
+              value={executiveLens}
+              onChange={(next) => {
+                setExecutiveLens(next);
+                if (next !== 'consolidated' && isCustomizing) {
+                  setIsCustomizing(false);
+                }
+              }}
+              items={[
+                { id: 'consolidated', label: 'Hợp nhất' },
+                { id: 'cfo', label: 'CFO' },
+                { id: 'ceo', label: 'CEO' },
+              ]}
+            />
             {isCustomizing && (
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="sm"
+                leftIcon={<Check className="w-3.5 h-3.5" />}
                 onClick={() => setIsCustomizing(false)}
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-[7px] bg-[#FEF6EE] text-[#7C3F12] border border-[#DF8B42] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="!bg-[#FEF6EE] !text-[#9A4A10] !border-[#DF8B42]"
               >
-                <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                Xong sắp xếp
-              </button>
+                Xong
+              </Button>
             )}
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
+              leftIcon={<SlidersHorizontal className="w-3.5 h-3.5 text-[#1577AA]" />}
               onClick={() => setShowWidgetDrawer(true)}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-[7px] bg-[#1577AA] hover:bg-[#11648F] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Tùy chỉnh giao diện</span>
-            </button>
-          </div>
-        </div>
-      </section>
+              Tùy chỉnh
+            </Button>
+          </>
+        }
+      />
 
-      {/* Thanh phạm vi báo cáo nhất quán trên cả Desktop & Mobile */}
+      {/* Chỉ hiển thị khi đang bật bộ lọc cục bộ khác mặc định */}
       <ReportScopeBar
         extraScopeLabel={
-          crossContractType || crossExpensePlan || executiveLens !== 'consolidated'
+          crossContractType || crossExpensePlan
             ? [
-                executiveLens === 'cfo'
-                  ? 'Góc nhìn: CFO (6 câu hỏi thanh khoản & kiểm soát)'
-                  : executiveLens === 'ceo'
-                    ? 'Góc nhìn: CEO (5 câu hỏi tăng trưởng & vốn nhàn rỗi)'
-                    : null,
                 crossContractType === 'recurring'
-                  ? 'Lọc chéo: Tư vấn thường xuyên'
+                  ? 'Hợp đồng thường xuyên'
                   : crossContractType === 'project'
-                    ? 'Lọc chéo: Hợp đồng dự án'
+                    ? 'Hợp đồng dự án'
                     : null,
                 crossExpensePlan === 'planned'
-                  ? 'Lọc chéo: Chi phí trong kế hoạch'
+                  ? 'Chi phí trong kế hoạch'
                   : crossExpensePlan === 'unplanned'
-                    ? 'Lọc chéo: Chi phí ngoài kế hoạch'
+                    ? 'Chi phí ngoài kế hoạch'
                     : null,
               ]
                 .filter(Boolean)
                 .join(' · ')
             : undefined
         }
-        hasLocalFilters={Boolean(
-          crossContractType || crossExpensePlan || executiveLens !== 'consolidated',
-        )}
+        hasLocalFilters={Boolean(crossContractType || crossExpensePlan)}
         onResetLocalFilters={() => {
           setCrossContractType(null);
           setCrossExpensePlan(null);
-          setExecutiveLens('consolidated');
         }}
       />
 
-      {/* Khối tóm tắt điều hành theo góc nhìn Hợp nhất / CFO / CEO từ 3 nguồn nâng cấp */}
+      {/* Tóm tắt điều hành riêng khi chọn góc nhìn CFO hoặc CEO */}
       <ExecutiveLensBrief
         lens={executiveLens}
         analytics={cfoAnalytics}
         onOpenForecast={() => setActiveTab('forecast')}
         onOpenAdminSources={() => setActiveTab('admin')}
       />
-
-      {/* P2.5: Hướng dẫn nhanh lần đầu (đóng được, không chặn thao tác) */}
-      <FirstTimeIntroCard />
 
       {/* Báo lỗi tại chỗ kèm nút Thử lại khi đồng bộ / tải sổ gặp sự cố */}
       {lastSyncError && (
@@ -2108,9 +2052,13 @@ export default function DashboardView() {
                         <GripVertical className="w-4 h-4" />
                       </span>
                     )}
-                    <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
                       <h2 className="text-sm font-semibold text-[#232B78] truncate">{meta.title}</h2>
-                      <p className="text-xs text-[#6B7280] mt-0.5 truncate">{meta.subtitle}</p>
+                      <InfoTooltip
+                        label={`Giải thích ${meta.title}`}
+                        title={meta.title}
+                        content={meta.subtitle}
+                      />
                     </div>
                   </div>
 

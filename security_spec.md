@@ -1,24 +1,26 @@
-# KNA Finance Hub V1 — Firestore Security Specification
+# KNA Finance Hub V2.2 — Firestore Security Specification
 
 ## 1. Data Invariants
 1. **Default Deny**: Any unmatched path in Firestore is denied for read and write.
-2. **Verified Identity**: All authenticated writes require `request.auth != null && request.auth.token.email_verified == true`.
-3. **Scoped Approver Isolation**: Approvers with restricted `entityScopes` or `departmentScopes` cannot directly list or mutate arbitrary `submissions` in Firestore; they must go through validated backend scope filters. Owners (`submittedByUid == request.auth.uid`) and unrestricted Admins retain direct scoped access.
-4. **PII Isolation**: `users/{userId}` documents (containing email and role metadata) are readable ONLY by the document owner (`userId == request.auth.uid`) or an active Admin. Users cannot self-assign or escalate their `role`, `active`, `entityScopes`, `departmentScopes`, or `canExportMaster` fields.
-5. **Immutable Audit & Terminal State Locking**: Approved or rejected submissions (`status in ['approved', 'rejected']`) cannot be edited by non-admins. Actual transactions dated `<= closedThroughDate` cannot be edited or deleted directly.
-6. **Business Key Integrity**: `business_keys/{keyId}` records require valid `ledgerType`, `entityId`, `normalizedCode`, and `recordId`, preventing shadow fields or oversized keys.
-7. **Path Variable Hardening**: Every single-document `get`, `create`, `update`, and `delete` enforces `isValidId(docId)` (`^[a-zA-Z0-9_-]+$`, max 128 chars).
+2. **Verified Identity**: All authenticated reads/writes require `request.auth != null && request.auth.token.email_verified == true`.
+3. **Single Designated Root Admin (Owner)**: Only `baophamgia.work@gmail.com` holds permanent Root Admin privileges. No legacy developer/bootstrap email retains any default, backup, or fallback admin privileges.
+4. **UID-Primary Membership & Immediate Revocation**: Active workspace membership is keyed by Firebase UID (`workspace_members/{uid}`) and cross-checked with `allowed_emails`. Setting status to `SUSPENDED`, `REVOKED`, or `EXPIRED` immediately blocks all Firestore operations.
+5. **PII & Notification Isolation**: `users/{userId}`, `workspace_members/{memberUid}`, and `notifications/{notificationId}` are readable ONLY by the owning UID or authorized Admin/Owner. `allow list` on `notifications` strictly enforces `resource.data.recipientUid == request.auth.uid`.
+6. **No Self-Privilege Escalation & No Self-Approval**: Users may NEVER modify their own `roles`, `status`, `entityScopes`, `explicitAllows`, or `canExportData`. On `approval_requests/{requestId}`, the requester (`resource.data.requesterUid == request.auth.uid`) is strictly blocked from approving or rejecting their own proposal.
+7. **Invitation Token Protection**: `invitations/{inviteId}` stores ONLY `tokenHash` (SHA-256), never plaintext tokens. Only verified Google accounts whose email matches `resource.data.email` can accept a pending non-expired invitation once.
+8. **Immutable Audit & Terminal State Locking**: `audit_logs` and `iam_audit_logs` are strictly append-only (`allow update, delete: if false`). Approved/rejected/closed approval requests cannot be silently edited.
+9. **Path Variable Hardening & Payload Bounds**: Every single-document `get`, `create`, `update`, and `delete` enforces `isValidId(docId)` (`^[a-zA-Z0-9_-]+$`, max 128 chars) and strict `.size()` bounds on every string and list.
 
 ## 2. The "Dirty Dozen" Attack Payloads (All Must Fail with PERMISSION_DENIED)
 1. **Unauthenticated Read**: `GET /contracts/c1` with `auth == null`.
-2. **Unverified Email Admin Spoof**: `GET /users/otherUid` with `email == 'anhanknguyen05@gmail.com'` and `email_verified == false`.
-3. **PII Blanket Read**: Non-admin user reading `/users/anotherUserUid`.
-4. **Privilege Escalation (Self-Admin)**: Department user creating or updating `/users/{ownUid}` with `role: 'admin'`.
-5. **Shadow Field Injection**: Creating `/contracts/c99` with an extra unlisted key `isVerified: true`.
-6. **ID Poisoning**: Creating `/expenses/<200-char-invalid-id>` containing spaces or special characters.
-7. **Oversized String Payload (DoW)**: Creating `/submissions/s1` with a 50KB `title` string.
-8. **Identity Spoofing on Submission**: User A creating `/submissions/s2` with `submittedByUid: 'userB'`.
-9. **Cross-Owner Draft Tampering**: Department user A reading or editing Department user B's `/submissions/sB`.
-10. **Terminal State Bypass**: Finance/Department user modifying an already `approved` submission `/submissions/sApproved`.
-11. **Scoped Approver Direct List Bypass**: A finance user with `entityScopes: ['KNA-HOLDINGS']` executing a direct `list` on `/submissions`.
+2. **Unverified Email Root Spoof**: `GET /users/otherUid` with `email == 'baophamgia.work@gmail.com'` and `email_verified == false`.
+3. **Removed Legacy Admin Privilege Attempt**: Former admin account accessing `/workspace_members` or `/contracts` without an active granted membership.
+4. **PII / Notification Blanket Read**: Non-owner user executing `LIST /notifications` without `recipientUid == request.auth.uid` or reading another user's `/workspace_members/{otherUid}`.
+5. **Self-Privilege Escalation**: Authenticated member updating `/workspace_members/{ownUid}` to add `ROOT_ADMIN` or `ADMINISTRATOR`.
+6. **Administrator Escalating to Owner**: `ADMINISTRATOR` updating own or target membership to `roles: ['ROOT_ADMIN']` or revoking `baophamgia.work@gmail.com`.
+7. **Self-Approval Conflict of Interest**: Requester (`uid == requesterUid`) updating `/approval_requests/{id}` to `status: 'APPROVED'`.
+8. **Shadow Field Injection**: Creating `/approval_requests/r99` or `/contracts/c99` with an unlisted key `autoApproved: true`.
+9. **ID Poisoning**: Creating `/invitations/<200-char-invalid-id>` containing spaces or special characters.
+10. **Invitation Reuse / Email Mismatch**: Accepting an already `accepted` invitation or accepting an invitation addressed to another email.
+11. **Audit Log Tampering**: Any user (including Admin) attempting `UPDATE` or `DELETE` on `/iam_audit_logs/{eventId}`.
 12. **Locked Period Tampering**: Accounting user updating a `/transactions/txLocked` whose `date <= closedThroughDate`.

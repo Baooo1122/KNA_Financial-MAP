@@ -14,7 +14,6 @@ import {
   MessageSquareText,
   Printer,
   ShieldAlert,
-  Sparkles,
   TrendingUp,
 } from 'lucide-react';
 import {
@@ -28,6 +27,17 @@ import {
   YAxis,
 } from 'recharts';
 import { KCapitalSignature, KnaHorizontalLockup } from '../components/KnaBrandAssets.tsx';
+import {
+  Button,
+  Card,
+  KNA_CHART_COLORS,
+  KNA_CHART_GRID_PROPS,
+  KNA_CHART_TOOLTIP_CONTENT_STYLE,
+  KNA_CHART_XAXIS_TICK,
+  KNA_CHART_YAXIS_TICK,
+  PageHeader,
+  SegmentedTabs,
+} from '../design-system/index.ts';
 import { useFinance } from '../context/FinanceContext.tsx';
 import { formatDateVN, formatVND } from '../domain/engine.ts';
 import {
@@ -95,6 +105,7 @@ export default function ManagementReportView() {
     setActiveEntryMonthKey,
     closeMonthlyEntryPeriod,
     openQuickEntry,
+    effectivePermissions,
     notify,
   } = useFinance();
 
@@ -193,24 +204,33 @@ export default function ManagementReportView() {
   };
 
   const handleExportCsv = () => {
-    const csvContent = exportManagementReportToCsv(report, workspace.entities);
+    if (!effectivePermissions.canExportData) {
+      notify('error', 'Tài khoản hiện tại không được cấp quyền xuất dữ liệu (CSV / Excel).');
+      return;
+    }
+    const csvContent = exportManagementReportToCsv(report, workspace.entities, mode);
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     const entitySlug = entityFilter === 'ALL' ? 'HopNhat' : entityFilter.replace(/[^a-zA-Z0-9_-]/g, '');
+    const modeSlug = mode === 'demo' ? '_DuLieuMau' : '';
     a.href = url;
-    a.download = `KNA_BaoCaoQuanTri_${report.period.periodKey}_${entitySlug}.csv`;
+    a.download = `KNA_BaoCaoQuanTri_${report.period.periodKey}_${entitySlug}${modeSlug}.csv`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
     notify(
       'success',
-      `Đã xuất file Excel/CSV Báo cáo quản trị ${report.period.label} (${report.scopeLabel}).`,
+      `Đã xuất file CSV Báo cáo quản trị ${report.period.label} (${report.scopeLabel}${mode === 'demo' ? ' · Dữ liệu mẫu' : ''}).`,
     );
   };
 
   const handlePrintPdf = () => {
+    if (!effectivePermissions.canExportData) {
+      notify('error', 'Tài khoản hiện tại không được cấp quyền xuất hoặc in PDF báo cáo.');
+      return;
+    }
     window.print();
   };
 
@@ -268,9 +288,7 @@ export default function ManagementReportView() {
         setAiNarrativePeriodKey(currentPeriodSignature);
         notify(
           'success',
-          json.narrative.source === 'gemini'
-            ? 'Đã tổng hợp bản tóm lược điều hành AI bám sát số liệu thực.'
-            : 'Đã tạo bản tóm lược điều hành chuẩn từ số liệu thực.',
+          'Đã cập nhật bản nhận định điều hành theo số liệu kỳ báo cáo.',
         );
       }
     } catch (err) {
@@ -327,82 +345,55 @@ export default function ManagementReportView() {
   return (
     <div className="space-y-6 pb-10">
       {/* Thanh điều khiển chọn kỳ báo cáo & xuất file (ẩn khi in PDF) */}
-      <div className="print:hidden bg-white rounded-xl border border-[#DCE2F2] p-4 sm:p-5 space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <FileBarChart2 className="w-5 h-5 text-[#1577AA]" />
-              <h1 className="font-editorial text-xl sm:text-2xl font-semibold text-[#232B78]">
-                Báo cáo quản trị tài chính
-              </h1>
-            </div>
-            <p className="text-xs text-[#4B5563] mt-1">
-              Tổng hợp toàn diện Thu – Chi, Chi phí thường xuyên, Danh mục đầu tư, Thanh khoản (A1) &amp; Tiền nhàn rỗi (A2) theo Tháng, Quý và Năm cho Ban lãnh đạo.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {granularity === 'month' &&
-              report.periodCloseStatus !== 'closed' &&
-              currentUser.role === 'admin' && (
-                <button
-                  type="button"
-                  onClick={() => setConfirmCloseOpen((v) => !v)}
-                  className="h-9 px-3 rounded-[7px] border border-[#232B78]/30 bg-[#F7F9FC] hover:bg-[#EDF7FD] text-[#232B78] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                >
-                  <Lock className="w-3.5 h-3.5" />
-                  Chốt {report.period.shortLabel}
-                </button>
-              )}
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              className="h-9 px-3.5 rounded-[7px] border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-[#232B78] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5 text-[#1577AA]" />
-              Xuất Excel (CSV)
-            </button>
-            <button
-              type="button"
-              onClick={handlePrintPdf}
-              className="h-9 px-3.5 rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              In / Xuất PDF
-            </button>
-          </div>
-        </div>
+      <Card padding="md" className="print:hidden space-y-4">
+        <PageHeader
+          title="Báo cáo quản trị tài chính"
+          actions={
+            <>
+              {granularity === 'month' &&
+                report.periodCloseStatus !== 'closed' &&
+                currentUser.role === 'admin' && (
+                  <Button
+                    variant="subtle"
+                    size="md"
+                    leftIcon={<Lock className="w-3.5 h-3.5" />}
+                    onClick={() => setConfirmCloseOpen((v) => !v)}
+                  >
+                    Chốt {report.period.shortLabel}
+                  </Button>
+                )}
+              <Button
+                variant="secondary"
+                size="md"
+                leftIcon={<Download className="w-3.5 h-3.5 text-[#1577AA]" />}
+                onClick={handleExportCsv}
+              >
+                Xuất Excel (CSV)
+              </Button>
+              <Button
+                variant="primary"
+                size="md"
+                leftIcon={<Printer className="w-3.5 h-3.5" />}
+                onClick={handlePrintPdf}
+              >
+                In / Xuất PDF
+              </Button>
+            </>
+          }
+        />
 
         {/* Bộ chọn cấp kỳ (Tháng / Quý / Năm) và kỳ cụ thể */}
         <div className="pt-3 border-t border-[#E6EBF7] flex flex-wrap items-center justify-between gap-3">
-          <div
-            className="inline-flex p-1 rounded-lg bg-[#F0F4FA]"
-            role="tablist"
-            aria-label="Chọn cấp độ kỳ báo cáo quản trị"
-          >
-            {(
-              [
-                { id: 'month', label: 'Báo cáo Tháng' },
-                { id: 'quarter', label: 'Báo cáo Quý' },
-                { id: 'year', label: 'Báo cáo Năm' },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={granularity === tab.id}
-                onClick={() => setGranularity(tab.id)}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                  granularity === tab.id
-                    ? 'bg-[#232B78] text-white shadow-xs'
-                    : 'text-[#4B5563] hover:text-[#232B78]'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
+          <SegmentedTabs
+            ariaLabel="Chọn cấp độ kỳ báo cáo quản trị"
+            value={granularity}
+            onChange={(next) => setGranularity(next)}
+            items={[
+              { id: 'month', label: 'Báo cáo Tháng' },
+              { id: 'quarter', label: 'Báo cáo Quý' },
+              { id: 'year', label: 'Báo cáo Năm' },
+            ]}
+          />
 
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -506,7 +497,7 @@ export default function ManagementReportView() {
             </div>
           </div>
         )}
-      </div>
+      </Card>
 
       {/* ==================================================================== */}
       {/* BẢN BÁO CÁO QUẢN TRỊ CHUẨN ĐIỀU HÀNH (XEM TRÊN WEB + IN PDF A4)      */}
@@ -685,40 +676,32 @@ export default function ManagementReportView() {
         {/* 2. NHẬN XÉT ĐIỀU HÀNH TỰ ĐỘNG & CẢNH BÁO RỦI RO */}
         <section className="bg-white rounded-xl border border-[#DCE2F2] p-5 sm:p-6 space-y-4 print-avoid-break">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E6EBF7] pb-3">
-            <div>
-              <h3 className="text-base font-semibold text-[#232B78]">
-                1. Nhận xét điều hành &amp; Cảnh báo rủi ro
-              </h3>
-              <p className="text-xs text-[#6B7280] mt-0.5">
-                Tự động sinh từ số liệu thực tế trong kỳ · Tuyệt đối không sử dụng số liệu ước đoán chưa kiểm chứng.
-              </p>
-            </div>
+            <h3 className="text-base font-semibold text-[#232B78]">
+              1. Nhận định điều hành &amp; Cảnh báo rủi ro
+            </h3>
             <button
               type="button"
               disabled={isGeneratingAi}
               onClick={handleGenerateAiBrief}
               className="print:hidden h-8 px-3 rounded-[7px] border border-[#1577AA]/35 bg-[#EDF7FD] hover:bg-[#DCEFF9] text-[#1577AA] text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer whitespace-nowrap"
             >
-              <Sparkles className="w-3.5 h-3.5" />
               {isGeneratingAi
-                ? 'Đang tổng hợp lời bình...'
+                ? 'Đang tổng hợp...'
                 : activeAiNarrative
-                  ? 'Làm mới tóm lược AI'
-                  : 'Tóm lược AI cho Ban lãnh đạo'}
+                  ? 'Cập nhật nhận định'
+                  : 'Tổng hợp nhận định'}
             </button>
           </div>
 
           {/* Đoạn tóm tắt điều hành */}
           <div className="rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] p-4 space-y-2">
             <div className="flex items-center justify-between gap-2 text-[11px]">
-              <span className="font-semibold uppercase tracking-wide text-[#232B78]">
-                Tóm tắt nhanh cho Ban lãnh đạo
+              <span className="font-semibold text-[#232B78]">
+                Tóm tắt điều hành
               </span>
               {activeAiNarrative && (
-                <span className="text-[#1577AA] font-medium">
-                  {activeAiNarrative.source === 'gemini'
-                    ? 'Lời bình AI bám sát đúng số liệu báo cáo'
-                    : 'Tổng hợp chuẩn từ động cơ báo cáo'}
+                <span className="text-[#64748B]">
+                  Tổng hợp từ số liệu kỳ báo cáo
                 </span>
               )}
             </div>
@@ -818,14 +801,9 @@ export default function ManagementReportView() {
         {/* 3. BIỂU ĐỒ THU – CHI & BẢNG PHÂN TÍCH CHI PHÍ THEO HẠNG MỤC */}
         <section className="bg-white rounded-xl border border-[#DCE2F2] p-5 sm:p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E6EBF7] pb-3">
-            <div>
-              <h3 className="text-base font-semibold text-[#232B78]">
-                2. Diễn biến dòng tiền &amp; Cơ cấu chi phí theo hạng mục
-              </h3>
-              <p className="text-xs text-[#6B7280] mt-0.5">
-                Phân tích thực thu, thực chi theo từng phân đoạn thời gian và chi tiết chênh lệch kế hoạch – thực tế từng hạng mục.
-              </p>
-            </div>
+            <h3 className="text-base font-semibold text-[#232B78]">
+              2. Diễn biến dòng tiền &amp; Cơ cấu chi phí
+            </h3>
             {granularity === 'year' && (
               <div className="print:hidden inline-flex p-0.5 rounded-md bg-[#F0F4FA] text-xs">
                 <button
@@ -858,15 +836,15 @@ export default function ManagementReportView() {
           <div className="h-[260px] w-full print-avoid-break">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={chartSeries} margin={{ top: 8, right: 12, left: 4, bottom: 4 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#E6EBF7" vertical={false} />
+                <CartesianGrid {...KNA_CHART_GRID_PROPS} />
                 <XAxis
                   dataKey="label"
-                  tick={{ fontSize: 11, fill: '#4B5563' }}
+                  tick={KNA_CHART_XAXIS_TICK}
                   axisLine={{ stroke: '#DCE2F2' }}
                   tickLine={false}
                 />
                 <YAxis
-                  tick={{ fontSize: 11, fill: '#4B5563' }}
+                  tick={KNA_CHART_YAXIS_TICK}
                   axisLine={false}
                   tickLine={false}
                   tickFormatter={(v: number) => formatVND(v, true)}
@@ -877,16 +855,12 @@ export default function ManagementReportView() {
                     formatVND(Number(value) || 0),
                     String(name),
                   ]}
-                  contentStyle={{
-                    borderRadius: 8,
-                    border: '1px solid #DCE2F2',
-                    fontSize: 12,
-                  }}
+                  contentStyle={KNA_CHART_TOOLTIP_CONTENT_STYLE}
                 />
                 <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Bar dataKey="inflow" name="Thực thu" fill="#1577AA" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="outflow" name="Thực chi" fill="#DF8B42" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="net" name="Dòng tiền ròng" fill="#232B78" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="inflow" name="Thực thu" fill={KNA_CHART_COLORS.inflowDeep} radius={[4, 4, 0, 0]} />
+                <Bar dataKey="outflow" name="Thực chi" fill={KNA_CHART_COLORS.accent} radius={[4, 4, 0, 0]} />
+                <Bar dataKey="net" name="Dòng tiền ròng" fill={KNA_CHART_COLORS.balance} radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>

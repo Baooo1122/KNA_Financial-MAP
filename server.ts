@@ -34,6 +34,31 @@ import {
   generateExecutiveReportNarrative,
   type ExecutiveNarrativeInput,
 } from './src/server/executiveReportAi.ts';
+import {
+  filterNineTabBundleByMemberScope,
+  generateServerInvitationToken,
+  releaseApprovalDecisionLock,
+  tryAcquireApprovalDecisionLock,
+  verifyFirebaseIdToken,
+} from './src/server/authMiddleware.ts';
+import {
+  DEFAULT_INVITATION_TTL_HOURS,
+  evaluateEffectivePermissions,
+  hashInvitationToken,
+  processApprovalDecision,
+  PRODUCTION_DOMAIN_URL,
+  reviseApprovalRequestContent,
+  validateAccessRequestSubmission,
+  validateInvitationAcceptance,
+  validateMemberGovernanceAction,
+  type AccessRequestRecord,
+  type ApprovalPolicyRecord,
+  type ApprovalRequestRecord,
+  type IamModuleId,
+  type IamRoleId,
+  type MemberInvitationRecord,
+  type WorkspaceMemberRecord,
+} from './src/domain/iamV22.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -389,6 +414,22 @@ export function createApiApp() {
       const userBearerToken = authHeader.toLowerCase().startsWith('bearer ')
         ? authHeader.slice(7).trim()
         : '';
+      const firebaseIdToken = (req.header('x-firebase-id-token') || '').trim();
+      if (firebaseIdToken) {
+        try {
+          await verifyFirebaseIdToken(firebaseIdToken);
+        } catch (authErr) {
+          res.status(401).json({
+            ok: false,
+            requestId: res.locals.requestId,
+            error:
+              authErr instanceof Error
+                ? authErr.message
+                : 'Firebase ID Token không hợp lệ hoặc đã hết hạn.',
+          });
+          return;
+        }
+      }
 
       const body = req.body as {
         sources?: {
@@ -397,6 +438,7 @@ export function createApiApp() {
           sharedFundFileUrl?: string;
         };
         workspace?: WorkspaceConfig;
+        memberScope?: WorkspaceMemberRecord | null;
       };
 
       if (!body || !body.workspace || !Array.isArray(body.workspace.entities)) {
@@ -406,6 +448,26 @@ export function createApiApp() {
           error: 'Thiếu thông tin workspace hoặc danh mục pháp nhân KNA.',
         });
         return;
+      }
+
+      if (body.memberScope) {
+        if (body.memberScope.status !== 'ACTIVE') {
+          res.status(403).json({
+            ok: false,
+            requestId: res.locals.requestId,
+            error: 'Tài khoản không ở trạng thái hoạt động nên không có quyền truy cập nguồn dữ liệu tài chính.',
+          });
+          return;
+        }
+        const eff = evaluateEffectivePermissions(body.memberScope);
+        if (!eff.isActive) {
+          res.status(403).json({
+            ok: false,
+            requestId: res.locals.requestId,
+            error: 'Phạm vi quyền truy cập đã hết hạn hoặc bị vô hiệu hóa.',
+          });
+          return;
+        }
       }
 
       let accessToken = userBearerToken;
@@ -422,7 +484,7 @@ export function createApiApp() {
         return;
       }
 
-      const bundle = await fetchNineTabFinancialOverviewReadOnly({
+      const rawBundle = await fetchNineTabFinancialOverviewReadOnly({
         sources: {
           contractsFileUrl: body.sources?.contractsFileUrl ?? body.workspace.driveLinks?.department?.url,
           accountingFileUrl: body.sources?.accountingFileUrl ?? body.workspace.driveLinks?.accounting?.url,
@@ -431,6 +493,10 @@ export function createApiApp() {
         accessToken,
         entities: body.workspace.entities,
       });
+
+      const bundle = body.memberScope
+        ? filterNineTabBundleByMemberScope(rawBundle, body.memberScope)
+        : rawBundle;
 
       res.json({
         ok: true,
@@ -588,6 +654,347 @@ export function createApiApp() {
         error: message,
       });
     }
+  });
+
+  // ============================================================================
+  // KNA FINANCE HUB V2.2 — SERVER-SIDE IAM, INVITATION & APPROVAL ENDPOINTS
+  // ============================================================================
+
+  /**
+   * Xác thực phiên Firebase ID Token ở phía server (RS256 + email_verified).
+   * KHÔNG tin cậy localStorage hay claim chưa ký từ client.
+   */
+  app.post('/api/iam/session-verify', async (req: Request, res: Response) => {
+    try {
+      const authHeader = req.header('authorization') || '';
+      const idToken = authHeader.toLowerCase().startsWith('bearer ')
+        ? authHeader.slice(7).trim()
+        : (req.header('x-firebase-id-token') || '').trim();
+      if (!idToken) {
+        res.status(401).json({
+          ok: false,
+          requestId: res.locals.requestId,
+          error: 'Thiếu Firebase ID Token trong header Authorization.',
+        });
+        return;
+      }
+      const verified = await verifyFirebaseIdToken(idToken);
+      res.json({
+        ok: true,
+        requestId: res.locals.requestId,
+        caller: verified,
+      });
+    } catch (err) {
+      res.status(401).json({
+        ok: false,
+        requestId: res.locals.requestId,
+        error: err instanceof Error ? err.message : 'Xác thực Firebase ID Token thất bại.',
+      });
+    }
+  });
+
+  /**
+   * Tạo invitation token một lần bảo mật phía server (chỉ trả tokenHash để lưu DB + đường dẫn sao chép).
+   * Không bao giờ báo "đã gửi email" khi chưa có dịch vụ SMTP/Email thực tế.
+   */
+  app.post('/api/iam/invitations/create', (req: Request, res: Response) => {
+    try {
+      const body = req.body as {
+        actor?: WorkspaceMemberRecord;
+        allMembers?: WorkspaceMemberRecord[];
+        email?: string;
+        fullName?: string;
+        title?: string;
+        department?: string;
+        roles?: IamRoleId[];
+        entityScopes?: string[];
+        allEntitiesAllowed?: boolean;
+        allowedModules?: IamModuleId[];
+        canExportData?: boolean;
+        ttlHours?: number;
+        accessExpiresAt?: string | null;
+        notes?: string;
+        originUrl?: string;
+      };
+
+      if (
+        !body?.actor ||
+        !Array.isArray(body.allMembers) ||
+        !body.email ||
+        !body.fullName ||
+        !Array.isArray(body.roles) ||
+        body.roles.length === 0
+      ) {
+        res.status(400).json({
+          ok: false,
+          requestId: res.locals.requestId,
+          error: 'Thiếu thông tin bắt buộc để tạo lời mời thành viên.',
+        });
+        return;
+      }
+
+      const guard = validateMemberGovernanceAction({
+        actor: body.actor,
+        target: null,
+        action: 'invite',
+        nextRoles: body.roles,
+        allMembers: body.allMembers,
+      });
+      if (!guard.ok) {
+        res.status(403).json({
+          ok: false,
+          requestId: res.locals.requestId,
+          code: guard.code,
+          error: guard.message,
+        });
+        return;
+      }
+
+      const rawToken = generateServerInvitationToken();
+      const tokenHash = hashInvitationToken(rawToken);
+      const ttlHours =
+        typeof body.ttlHours === 'number' && body.ttlHours >= 1 && body.ttlHours <= 720
+          ? Math.round(body.ttlHours)
+          : DEFAULT_INVITATION_TTL_HOURS;
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + ttlHours * 3600 * 1000).toISOString();
+      const baseOrigin =
+        typeof body.originUrl === 'string' && /^https?:\/\//i.test(body.originUrl)
+          ? body.originUrl.replace(/\/+$/, '')
+          : PRODUCTION_DOMAIN_URL;
+
+      const invitation: MemberInvitationRecord = {
+        id: `inv_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+        workspaceId: body.actor.workspaceId || 'kna-main',
+        email: body.email.trim().toLowerCase(),
+        fullName: body.fullName.trim().slice(0, 120),
+        title: body.title?.trim().slice(0, 100),
+        department: body.department?.trim().slice(0, 100),
+        roles: body.roles,
+        entityScopes: Array.isArray(body.entityScopes) ? body.entityScopes.slice(0, 20) : [],
+        allEntitiesAllowed: Boolean(body.allEntitiesAllowed),
+        allowedModules: Array.isArray(body.allowedModules) ? body.allowedModules.slice(0, 20) : [],
+        canExportData: Boolean(body.canExportData),
+        accessExpiresAt: body.accessExpiresAt ?? null,
+        notes: body.notes?.trim().slice(0, 500),
+        tokenHash,
+        ttlHours,
+        expiresAt,
+        status: 'pending',
+        emailDeliveryStatus: 'not_configured_copy_link',
+        invitedByUid: body.actor.uid,
+        invitedByEmail: body.actor.email,
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+      };
+
+      res.json({
+        ok: true,
+        requestId: res.locals.requestId,
+        invitation,
+        inviteLink: `${baseOrigin}/?invite=${encodeURIComponent(rawToken)}&inviteId=${encodeURIComponent(invitation.id)}`,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        requestId: res.locals.requestId,
+        error: err instanceof Error ? err.message : 'Lỗi máy chủ khi khởi tạo lời mời.',
+      });
+    }
+  });
+
+  /**
+   * Kiểm định điều kiện chấp nhận lời mời một lần (email đã xác minh, đúng hash, chưa hết hạn, chưa sử dụng).
+   */
+  app.post('/api/iam/invitations/verify', (req: Request, res: Response) => {
+    const body = req.body as {
+      invitation?: MemberInvitationRecord;
+      rawToken?: string;
+      callerUid?: string;
+      callerEmail?: string;
+      emailVerified?: boolean;
+    };
+    if (!body?.invitation || !body.rawToken || !body.callerUid || !body.callerEmail) {
+      res.status(400).json({
+        ok: false,
+        requestId: res.locals.requestId,
+        error: 'Thiếu dữ liệu kiểm tra lời mời.',
+      });
+      return;
+    }
+    const result = validateInvitationAcceptance({
+      invitation: body.invitation,
+      rawToken: body.rawToken,
+      callerUid: body.callerUid,
+      callerEmail: body.callerEmail,
+      emailVerified: Boolean(body.emailVerified),
+    });
+    if (!result.ok) {
+      res.status(403).json({
+        ok: false,
+        requestId: res.locals.requestId,
+        code: result.code,
+        error: result.message,
+      });
+      return;
+    }
+    res.json({ ok: true, requestId: res.locals.requestId });
+  });
+
+  /**
+   * Kiểm định yêu cầu xin truy cập từ người dùng mới (chặn tự chọn Root/Admin, chống trùng & chống spam).
+   */
+  app.post('/api/iam/access-requests/validate', (req: Request, res: Response) => {
+    const body = req.body as {
+      requesterUid?: string;
+      verifiedEmail?: string;
+      emailVerified?: boolean;
+      fullName?: string;
+      department?: string;
+      title?: string;
+      requestedRole?: IamRoleId;
+      reason?: string;
+      existingRequests?: AccessRequestRecord[];
+    };
+    if (!body?.requesterUid || !body.verifiedEmail || !body.requestedRole) {
+      res.status(400).json({
+        ok: false,
+        requestId: res.locals.requestId,
+        error: 'Thiếu thông tin yêu cầu truy cập.',
+      });
+      return;
+    }
+    const result = validateAccessRequestSubmission({
+      requesterUid: body.requesterUid,
+      verifiedEmail: body.verifiedEmail,
+      emailVerified: Boolean(body.emailVerified),
+      fullName: body.fullName || '',
+      department: body.department || '',
+      title: body.title || '',
+      requestedRole: body.requestedRole,
+      reason: body.reason || '',
+      existingRequests: Array.isArray(body.existingRequests) ? body.existingRequests : [],
+    });
+    if (!result.ok) {
+      res.status(400).json({
+        ok: false,
+        requestId: res.locals.requestId,
+        code: result.code,
+        error: result.message,
+      });
+      return;
+    }
+    res.json({ ok: true, requestId: res.locals.requestId });
+  });
+
+  /**
+   * Phê duyệt / Từ chối / Yêu cầu bổ sung có khóa chống xung đột đồng thời phía server.
+   */
+  app.post('/api/iam/approvals/decide', (req: Request, res: Response) => {
+    const body = req.body as {
+      request?: ApprovalRequestRecord;
+      actor?: WorkspaceMemberRecord;
+      action?: 'APPROVE' | 'REJECT' | 'REQUEST_MORE_INFO' | 'CANCEL';
+      reason?: string;
+      expectedDecisionVersion?: number;
+      policies?: ApprovalPolicyRecord[];
+    };
+    if (
+      !body?.request ||
+      !body.actor ||
+      !body.action ||
+      typeof body.expectedDecisionVersion !== 'number' ||
+      !Array.isArray(body.policies)
+    ) {
+      res.status(400).json({
+        ok: false,
+        requestId: res.locals.requestId,
+        error: 'Thiếu tham số xử lý quyết định phê duyệt.',
+      });
+      return;
+    }
+
+    const locked = tryAcquireApprovalDecisionLock(body.request.id, body.expectedDecisionVersion);
+    if (!locked) {
+      res.status(409).json({
+        ok: false,
+        requestId: res.locals.requestId,
+        code: 'CONFLICT_ALREADY_DECIDED',
+        error: 'Đang có thao tác phê duyệt đồng thời trên cùng đề xuất này. Vui lòng tải lại.',
+      });
+      return;
+    }
+
+    try {
+      const outcome = processApprovalDecision({
+        request: body.request,
+        actor: body.actor,
+        action: body.action,
+        reason: body.reason,
+        expectedDecisionVersion: body.expectedDecisionVersion,
+        policies: body.policies,
+      });
+      if (!outcome.ok) {
+        const statusCode =
+          outcome.code === 'CONFLICT_ALREADY_DECIDED'
+            ? 409
+            : outcome.code === 'REASON_REQUIRED'
+              ? 400
+              : 403;
+        res.status(statusCode).json({
+          ok: false,
+          requestId: res.locals.requestId,
+          code: outcome.code,
+          error: outcome.message,
+        });
+        return;
+      }
+      res.json({
+        ...outcome,
+        requestId: res.locals.requestId,
+      });
+    } finally {
+      releaseApprovalDecisionLock(body.request.id, body.expectedDecisionVersion);
+    }
+  });
+
+  app.post('/api/iam/approvals/revise', (req: Request, res: Response) => {
+    const body = req.body as {
+      request?: ApprovalRequestRecord;
+      actorUid?: string;
+      nextTitle?: string;
+      nextContent?: string;
+      nextAmount?: number | null;
+      nextReason?: string;
+      policies?: ApprovalPolicyRecord[];
+    };
+    if (!body?.request || !body.actorUid || !Array.isArray(body.policies)) {
+      res.status(400).json({
+        ok: false,
+        requestId: res.locals.requestId,
+        error: 'Thiếu tham số chỉnh sửa đề xuất.',
+      });
+      return;
+    }
+    const outcome = reviseApprovalRequestContent({
+      request: body.request,
+      actorUid: body.actorUid,
+      nextTitle: body.nextTitle,
+      nextContent: body.nextContent,
+      nextAmount: body.nextAmount,
+      nextReason: body.nextReason,
+      policies: body.policies,
+    });
+    if (!outcome.ok) {
+      res.status(403).json({
+        ok: false,
+        requestId: res.locals.requestId,
+        code: outcome.code,
+        error: outcome.message,
+      });
+      return;
+    }
+    res.json({ ok: true, requestId: res.locals.requestId, updatedRequest: outcome.updatedRequest });
   });
 
   return { app };

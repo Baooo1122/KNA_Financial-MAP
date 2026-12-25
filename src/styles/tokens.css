@@ -1,0 +1,121 @@
+/* ============================================================================
+ * KNA FINANCE HUB V2.4 — DESIGN TOKEN SYSTEM
+ * Single Source of Truth for KNA Group & K Capital Enterprise Financial UI
+ * ============================================================================ */
+
+:root {
+  /* 1. Brand Identity — KNA Group & K Capital (Immutable Brand DNA) */
+  --kna-navy-900: #1a2060;
+  --kna-navy-800: #232b78;
+  --kna-navy-700: #2d3791;
+  --kna-navy-100: #eef1f9;
+  --kna-navy-50: #f4f6fc;
+
+  --kna-sky-700: #0f5e88;
+  --kna-sky-600: #1577aa;
+  --kna-sky-500: #1d95d1;
+  --kna-sky-100: #dff1fb;
+  --kna-sky-50: #edf7fd;
+
+  --kna-amber-700: #9a4a10;
+  --kna-amber-600: #c6722b;
+  --kna-amber-500: #df8b42;
+  --kna-amber-100: #fde9d5;
+  --kna-amber-50: #fef6ee;
+
+  /* 2. Neutral Surface & Canvas Hierarchy (60-30-10 Discipline) */
+  --surface-canvas: #f7f9fc;
+  --surface-card: #ffffff;
+  --surface-subtle: #f8fafc;
+  --surface-muted: #eef1f9;
+  --surface-hover: #f1f5fb;
+  --surface-overlay: rgba(26, 32, 96, 0.52);
+
+  /* 3. Borders & Hairline Dividers */
+  --border-subtle: #e6ebf7;
+  --border-default: #dce2f2;
+  --border-strong: #c5cfe8;
+  --border-focus: #1577aa;
+
+  /* 4. Typography Ink Hierarchy (WCAG AA >= 4.5:1 on white/canvas) */
+  --ink-primary: #111827;
+  --ink-heading: #232b78;
+  --ink-secondary: #475569;
+  --ink-muted: #64748b;
+  --ink-on-brand: #ffffff;
+
+  /* 5. Semantic Financial & Operational Status Tokens (Color + Label Required) */
+  --status-success-text: #15803d;
+  --status-success-icon: #16a34a;
+  --status-success-bg: #f0fdf4;
+  --status-success-border: rgba(22, 163, 74, 0.28);
+
+  --status-warning-text: #9a4a10;
+  --status-warning-icon: #c6722b;
+  --status-warning-bg: #fef6ee;
+  --status-warning-border: rgba(223, 139, 66, 0.42);
+
+  --status-danger-text: #991b1b;
+  --status-danger-icon: #dc2626;
+  --status-danger-bg: #fef2f2;
+  --status-danger-border: rgba(220, 38, 38, 0.3);
+
+  --status-info-text: #0f5e88;
+  --status-info-icon: #1577aa;
+  --status-info-bg: #edf7fd;
+  --status-info-border: rgba(29, 149, 209, 0.32);
+
+  --status-neutral-text: #475569;
+  --status-neutral-icon: #64748b;
+  --status-neutral-bg: #f1f5f9;
+  --status-neutral-border: #dce2f2;
+
+  /* 6. Typography Families & Scale (Strict 2+1 Font Rule) */
+  --font-display: "Lora", Georgia, Cambria, "Times New Roman", serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --text-page-title: 1.375rem;    /* 22px */
+  --text-section-title: 1rem;     /* 16px */
+  --text-card-title: 0.875rem;    /* 14px */
+  --text-body: 0.875rem;          /* 14px */
+  --text-ui: 0.75rem;             /* 12px */
+  --text-caption: 0.6875rem;      /* 11px */
+  --text-kpi-lg: 1.5rem;          /* 24px */
+  --text-kpi-md: 1.25rem;         /* 20px */
+
+  /* 7. Spacing Scale (4px Base Grid) */
+  --space-1: 0.25rem;   /* 4px */
+  --space-2: 0.5rem;    /* 8px */
+  --space-3: 0.75rem;   /* 12px */
+  --space-4: 1rem;      /* 16px */
+  --space-5: 1.25rem;   /* 20px */
+  --space-6: 1.5rem;    /* 24px */
+  --space-8: 2rem;      /* 32px */
+
+  /* 8. Border Radius Scale (Enterprise Sharp-Soft Geometry) */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+
+  /* 9. Single-Elevation Shadow Scale */
+  --shadow-none: none;
+  --shadow-card: 0 1px 2px rgba(26, 32, 96, 0.04);
+  --shadow-popover: 0 8px 24px rgba(26, 32, 96, 0.1), 0 2px 6px rgba(26, 32, 96, 0.05);
+  --shadow-modal: 0 20px 44px rgba(26, 32, 96, 0.18), 0 4px 12px rgba(26, 32, 96, 0.08);
+
+  /* 10. Motion Budgets (<= 200ms routine, compositor-only) */
+  --duration-fast: 120ms;
+  --duration-normal: 180ms;
+  --ease-standard: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* 11. Z-Index Scale */
+  --z-base: 0;
+  --z-sticky: 20;
+  --z-header: 30;
+  --z-dropdown: 40;
+  --z-drawer: 45;
+  --z-modal: 50;
+  --z-toast: 60;
+}
