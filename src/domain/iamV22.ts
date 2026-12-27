@@ -43,17 +43,17 @@ export interface IamRoleDefinition {
   canBeSelfRequested: boolean;
   /** Các vai trò tối đa mà vai trò này có thể ủy quyền (chỉ áp dụng cho vai trò quản trị) */
   delegatableRoles: IamRoleId[];
-  defaultLandingTab: 'dashboard' | 'archive' | 'forecast' | 'approvals' | 'admin';
+  defaultLandingTab: 'dashboard' | 'archive' | 'common_fund' | 'forecast' | 'approvals' | 'admin';
   defaultDashboardLens: 'consolidated' | 'cfo' | 'ceo';
 }
 
 export const IAM_ROLE_DEFINITIONS: Record<IamRoleId, IamRoleDefinition> = {
   ROOT_ADMIN: {
     id: 'ROOT_ADMIN',
-    nameVi: 'Root Admin / Chủ sở hữu',
-    shortLabel: 'Owner',
+    nameVi: 'Root Admin · Quản trị & CFO (Duy nhất)',
+    shortLabel: 'Admin · CFO',
     description:
-      'Quản trị toàn bộ workspace, thành viên, vai trò, nguồn dữ liệu, chính sách phê duyệt và nhật ký kiểm toán. Chỉ có duy nhất một Owner chính thức.',
+      'Tài khoản duy nhất kiêm nhiệm Root Admin, Administrator và CFO (baophamgia.work@gmail.com). Toàn quyền phân quyền theo tab, cấu hình 4 nguồn Google Sheets, khóa sổ và kiểm toán.',
     category: 'system_governance',
     isSystemOwnerOnly: true,
     canBeSelfRequested: false,
@@ -82,10 +82,10 @@ export const IAM_ROLE_DEFINITIONS: Record<IamRoleId, IamRoleDefinition> = {
   },
   EXECUTIVE: {
     id: 'EXECUTIVE',
-    nameVi: 'Ban giám đốc / CEO',
+    nameVi: 'CEO (Giám đốc điều hành)',
     shortLabel: 'CEO',
     description:
-      'Xem Dashboard điều hành, báo cáo quản trị, dự báo dòng tiền, thanh khoản A1/A2 và phê duyệt theo thẩm quyền. Không mặc định sửa giao dịch gốc.',
+      'Tài khoản riêng của Giám đốc điều hành. Xem Dashboard điều hành, báo cáo quản trị, dự báo dòng tiền, thanh khoản A1/A2 và phê duyệt theo thẩm quyền.',
     category: 'executive',
     canBeSelfRequested: true,
     delegatableRoles: [],
@@ -121,11 +121,11 @@ export const IAM_ROLE_DEFINITIONS: Record<IamRoleId, IamRoleDefinition> = {
     nameVi: 'Quản lý Quỹ chung (Fund Manager)',
     shortLabel: 'Quỹ chung',
     description:
-      'Quản lý quỹ chi chung, ghi nhận chi quỹ, ứng hộ/hoàn ứng, đối chiếu quỹ và đề xuất bổ sung quỹ. Không xem số dư ngân hàng, hợp đồng hay doanh thu nếu chưa được cấp riêng.',
+      'Chỉ truy cập tab Quỹ chung, ghi nhận chi tiêu về Nhật ký quỹ và gửi đề xuất bổ sung quỹ. Tuyệt đối không đọc tiền thực nhận của khách hàng, hợp đồng hay số dư ngân hàng.',
     category: 'financial_operations',
     canBeSelfRequested: true,
     delegatableRoles: [],
-    defaultLandingTab: 'archive',
+    defaultLandingTab: 'common_fund',
     defaultDashboardLens: 'consolidated',
   },
   VIEWER: {
@@ -398,6 +398,8 @@ export interface WorkspaceMemberRecord {
   departmentScopes: string[];
   /** Nếu có giá trị (>0 phần tử), giới hạn thêm phạm vi module hiển thị (chỉ thu hẹp, không mở rộng ngoài quyền vai trò trừ explicitAllows) */
   allowedModules?: IamModuleId[];
+  /** Danh sách các tab sidebar được Admin tick cấp quyền trực tiếp (V3.0 checkbox-per-tab) */
+  allowedTabs?: string[];
   explicitAllows: PermissionOverrideEntry[];
   explicitDenies: PermissionOverrideEntry[];
   canExportData: boolean;
@@ -467,6 +469,8 @@ export interface AccessRequestRecord {
   reason: string;
   requestedEntityScopes: string[];
   requestedModules: IamModuleId[];
+  requestedTabs?: string[];
+  requestedActions?: IamActionId[];
   status: AccessRequestStatus;
   submittedAt: string;
   moreInfoNote?: string;
@@ -620,6 +624,8 @@ export interface ApprovalRequestRecord {
 
 export type IamNotificationEventType =
   | 'member_join_request'
+  | 'member_invited'
+  | 'access_request_submitted'
   | 'invitation_accepted'
   | 'permission_request'
   | 'approval_pending'
@@ -642,7 +648,17 @@ export interface IamNotificationRecord {
   summary: string;
   priority: 'high' | 'medium' | 'low';
   read: boolean;
-  targetTab: 'dashboard' | 'archive' | 'forecast' | 'reports' | 'approvals' | 'workspace' | 'admin';
+  targetTab:
+    | 'dashboard'
+    | 'archive'
+    | 'forecast'
+    | 'reports'
+    | 'approvals'
+    | 'workspace'
+    | 'admin'
+    | 'project_control'
+    | 'my_projects'
+    | 'my_tasks';
   targetRecordId?: string;
   requiredModule?: IamModuleId;
   channel: 'in_app';
@@ -658,6 +674,7 @@ export type IamAuditActionType =
   | 'access_request_rejected'
   | 'permission_granted'
   | 'permission_revoked'
+  | 'permission_override_changed'
   | 'role_changed'
   | 'member_suspended'
   | 'member_restored'
@@ -673,7 +690,9 @@ export type IamAuditActionType =
   | 'period_closed'
   | 'period_reopened'
   | 'liquidity_threshold_changed'
-  | 'root_admin_cutover';
+  | 'root_admin_cutover'
+  | 'reconcile_receipt_allocation'
+  | 'revert_receipt_reconciliation';
 
 export interface IamAuditLogRecord {
   eventId: string;

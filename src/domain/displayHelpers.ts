@@ -21,7 +21,8 @@ export type OverdueExclusionCategory =
   | 'none'
   | 'assumption'
   | 'assessed_loss_or_discount'
-  | 'outside_13w_or_missing_date';
+  | 'outside_13w_or_missing_date'
+  | 'pending_reconciliation';
 
 export interface ClassifiedOverdueDisplayItem {
   detail: OverdueForecastItemDetail;
@@ -30,6 +31,7 @@ export interface ClassifiedOverdueDisplayItem {
   excludedByAssumptionAmount: number;
   assessedLossOrDiscountAmount: number;
   outside13WOrMissingDateAmount: number;
+  pendingReconciliationAmount: number;
   exclusionCategory: OverdueExclusionCategory;
   exclusionLabel: string;
   exclusionSubNote: string;
@@ -42,6 +44,8 @@ export interface ClassifiedOverdueDisplaySummary {
   excludedByAssumptionTotal: number;
   assessedLossOrDiscountTotal: number;
   outside13WOrMissingDateTotal: number;
+  pendingReconciliationTotal: number;
+  pendingReconciliationCount: number;
   unassessedCount: number;
   assessedCount: number;
 }
@@ -54,6 +58,8 @@ export function classifyOverdueForecastItems(
   let excludedByAssumptionTotal = 0;
   let assessedLossOrDiscountTotal = 0;
   let outside13WOrMissingDateTotal = 0;
+  let pendingReconciliationTotal = 0;
+  let pendingReconciliationCount = 0;
   let unassessedCount = 0;
   let assessedCount = 0;
 
@@ -67,11 +73,20 @@ export function classifyOverdueForecastItems(
     let excludedByAssumptionAmount = 0;
     let assessedLossOrDiscountAmount = 0;
     let outside13WOrMissingDateAmount = timingExcluded;
+    let pendingReconciliationAmount = 0;
     let exclusionCategory: OverdueExclusionCategory = 'none';
     let exclusionLabel = 'Đã đưa đủ vào kỳ 13 tuần';
     let exclusionSubNote = '';
 
-    if (detail.effectiveOutcome === 'unassessed') {
+    if (detail.effectiveOutcome === 'pending_reconciliation' || detail.isPendingReconciliation) {
+      pendingReconciliationCount += 1;
+      pendingReconciliationAmount = remaining;
+      outside13WOrMissingDateAmount = 0;
+      exclusionCategory = 'pending_reconciliation';
+      exclusionLabel = 'Chờ đối soát (sai mã đợt / chưa phân bổ)';
+      exclusionSubNote =
+        'Hợp đồng có khoản thu sai mã đợt chưa được Admin phân bổ — tách ngoài dòng tiền tự động để tránh suy diễn và chống cộng trùng';
+    } else if (detail.effectiveOutcome === 'unassessed') {
       unassessedCount += 1;
       // Phần giảm theo tỷ lệ giả định của kịch bản hiện tại (chưa phải đánh giá giảm nợ/mất tiền)
       excludedByAssumptionAmount = engineReduced;
@@ -127,6 +142,7 @@ export function classifyOverdueForecastItems(
     excludedByAssumptionTotal += excludedByAssumptionAmount;
     assessedLossOrDiscountTotal += assessedLossOrDiscountAmount;
     outside13WOrMissingDateTotal += outside13WOrMissingDateAmount;
+    pendingReconciliationTotal += pendingReconciliationAmount;
 
     return {
       detail,
@@ -135,6 +151,7 @@ export function classifyOverdueForecastItems(
       excludedByAssumptionAmount,
       assessedLossOrDiscountAmount,
       outside13WOrMissingDateAmount,
+      pendingReconciliationAmount,
       exclusionCategory,
       exclusionLabel,
       exclusionSubNote,
@@ -148,6 +165,8 @@ export function classifyOverdueForecastItems(
     excludedByAssumptionTotal,
     assessedLossOrDiscountTotal,
     outside13WOrMissingDateTotal,
+    pendingReconciliationTotal,
+    pendingReconciliationCount,
     unassessedCount,
     assessedCount,
   };

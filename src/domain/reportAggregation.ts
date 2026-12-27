@@ -7,12 +7,14 @@ import {
   isActiveRecord,
 } from './engine.ts';
 import type {
+  ApprovedReceivableReduction,
   BankAccountRecord,
   ContractRecord,
   EntityKpiAggregate,
   ExpenseRecord,
   InvestmentRecord,
   ReceiptAllocationRecord,
+  ReconciliationAllocationOverride,
   ReportAggregateSnapshot,
   RequiredSheetTabKey,
   SheetRowValidationIssue,
@@ -38,6 +40,8 @@ export interface ComputeReportAggregateInput {
   tabReports?: TabDataQualityReport[];
   validationIssues?: SheetRowValidationIssue[];
   unpublishedSync?: UnpublishedSnapshotNotice;
+  reconciliationOverrides?: ReconciliationAllocationOverride[];
+  approvedReductions?: ApprovedReceivableReduction[];
   nowISO?: string;
 }
 
@@ -51,6 +55,8 @@ function buildEntityAggregate(params: {
   receiptAllocations: ReceiptAllocationRecord[];
   investments: InvestmentRecord[];
   referenceDateISO: string;
+  reconciliationOverrides?: ReconciliationAllocationOverride[];
+  approvedReductions?: ApprovedReceivableReduction[];
 }): EntityKpiAggregate {
   const {
     entityId,
@@ -62,6 +68,8 @@ function buildEntityAggregate(params: {
     receiptAllocations,
     investments,
     referenceDateISO,
+    reconciliationOverrides,
+    approvedReductions,
   } = params;
 
   const isAll = entityId === 'ALL';
@@ -100,6 +108,8 @@ function buildEntityAggregate(params: {
         allocationAnalysis: allocAnalysis,
         bankAccounts,
         referenceDateISO,
+        reconciliationOverrides,
+        approvedReductions,
       }).buckets[0]?.openingBalance ?? workspace.openingBalanceAmount)
     : computeEntityCurrentCash({
         entityId,
@@ -116,6 +126,10 @@ function buildEntityAggregate(params: {
       referenceDateISO,
       activeAllocations,
       allocAnalysis,
+      {
+        reconciliationOverrides,
+        approvedReductions,
+      },
     ),
   );
 
@@ -294,6 +308,8 @@ export function computeReportAggregateSnapshot(
     receiptAllocations: input.receiptAllocations,
     investments: input.investments,
     referenceDateISO: input.referenceDateISO,
+    reconciliationOverrides: input.reconciliationOverrides,
+    approvedReductions: input.approvedReductions,
   });
 
   const byEntity: Record<string, EntityKpiAggregate> = {};
@@ -308,6 +324,8 @@ export function computeReportAggregateSnapshot(
       receiptAllocations: input.receiptAllocations,
       investments: input.investments,
       referenceDateISO: input.referenceDateISO,
+      reconciliationOverrides: input.reconciliationOverrides,
+      approvedReductions: input.approvedReductions,
     });
   }
 

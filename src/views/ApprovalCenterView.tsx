@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  CalendarClock,
   CheckCircle2,
   ClipboardCheck,
   Clock,
@@ -9,12 +10,14 @@ import {
   Link2,
   RefreshCw,
   ShieldCheck,
+  UserCheck,
+  UserPlus,
   XCircle,
 } from 'lucide-react';
 import { InfoTooltip } from '../components/InfoTooltip.tsx';
 import { Button, KpiCard, PageHeader } from '../design-system/index.ts';
 import { useFinance } from '../context/FinanceContext.tsx';
-import { formatVND } from '../domain/engine.ts';
+import { formatDateVN, formatVND } from '../domain/engine.ts';
 import {
   APPROVAL_REQUEST_TYPE_LABELS,
   IAM_ROLE_DEFINITIONS,
@@ -23,6 +26,7 @@ import {
   type ApprovalRequestRecord,
   type ApprovalRequestType,
 } from '../domain/iamV22.ts';
+import { isSoleSystemAdmin } from '../domain/projectManagement.ts';
 
 type ApprovalTabKey =
   | 'all'
@@ -72,6 +76,7 @@ export default function ApprovalCenterView() {
   const {
     workspace,
     activeV22Member,
+    v22Members,
     v22ApprovalRequests,
     v22ApprovalPolicies,
     createApprovalRequest,
@@ -79,7 +84,36 @@ export default function ApprovalCenterView() {
     reviseApprovalRequest,
     canPerformModuleAction,
     setActiveTab,
+    projects,
+    collectionForecastChanges,
+    memberInviteRequests,
+    reviewCollectionForecastChange,
+    reviewMemberInviteRequest,
+    assignProjectLead,
+    getForecastChangeMinBalanceImpact,
   } = useFinance();
+
+  const isAdmin = isSoleSystemAdmin(activeV22Member);
+  const [confirmLeadSelection, setConfirmLeadSelection] = useState<Record<string, string>>({});
+
+  const pendingForecastChanges = useMemo(
+    () =>
+      collectionForecastChanges.filter((c) => c.approvalStatus === 'PENDING_ADMIN_APPROVAL'),
+    [collectionForecastChanges],
+  );
+  const pendingLeadInviteRequests = useMemo(
+    () => memberInviteRequests.filter((r) => r.status === 'PENDING'),
+    [memberInviteRequests],
+  );
+  const contractsNeedingAdminLead = useMemo(
+    () =>
+      projects.filter(
+        (p) =>
+          p.leadAcceptanceStatus === 'NEEDS_ADMIN_CONFIRMATION' ||
+          p.leadAcceptanceStatus === 'MISASSIGNED_REPORTED',
+      ),
+    [projects],
+  );
 
   const [tab, setTab] = useState<ApprovalTabKey>('all');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -247,20 +281,35 @@ export default function ApprovalCenterView() {
 
       {/* KPI Summary Strip chuẩn KpiCard */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <KpiCard label="Chờ tôi phê duyệt" value={pendingMyCount} tone="brand" />
         <KpiCard
-          label="Đang mở (tất cả)"
+          label="Chờ tôi phê duyệt"
           value={
-            v22ApprovalRequests.filter((r) =>
-              ['SUBMITTED', 'PENDING_APPROVAL', 'NEED_MORE_INFORMATION'].includes(r.status),
-            ).length
+            pendingMyCount +
+            (isAdmin
+              ? pendingForecastChanges.length +
+                pendingLeadInviteRequests.length +
+                contractsNeedingAdminLead.length
+              : 0)
           }
-          tone="default"
+          tone="brand"
         />
         <KpiCard
-          label="Chờ Owner cấu hình hạn mức"
-          value={awaitingPolicyCount}
-          tone={awaitingPolicyCount > 0 ? 'negative' : 'brand'}
+          label="Đề xuất đổi ngày thu (13T)"
+          value={isAdmin ? pendingForecastChanges.length : 0}
+          tone={isAdmin && pendingForecastChanges.length > 0 ? 'warning' : 'default'}
+        />
+        <KpiCard
+          label="Đề nghị mời thành viên / Lead"
+          value={
+            isAdmin
+              ? pendingLeadInviteRequests.length + contractsNeedingAdminLead.length
+              : awaitingPolicyCount
+          }
+          tone={
+            isAdmin && pendingLeadInviteRequests.length + contractsNeedingAdminLead.length > 0
+              ? 'warning'
+              : 'brand'
+          }
         />
         <KpiCard
           label="Đã phê duyệt (Quản trị)"
@@ -268,6 +317,268 @@ export default function ApprovalCenterView() {
           tone="positive"
         />
       </div>
+
+      {/* V3.0 SECTIONS 4, 5, 8: HÀNG CHỜ PHÊ DUYỆT VẬN HÀNH CHO ADMIN */}
+      {isAdmin &&
+        (pendingForecastChanges.length > 0 ||
+          pendingLeadInviteRequests.length > 0 ||
+          contractsNeedingAdminLead.length > 0) && (
+          <div className="space-y-4">
+            {/* Section 8: Phê duyệt đề xuất đổi ngày dự kiến thu kèm tác động số dư thấp nhất 13 tuần */}
+            {pendingForecastChanges.length > 0 && (
+              <div className="bg-white rounded-xl border border-[#FDE68A] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-[#232B78] flex items-center gap-2">
+                    <CalendarClock className="w-4 h-4 text-[#DF8B42]" />
+                    Đề xuất đổi ngày dự kiến thu chờ duyệt ({pendingForecastChanges.length})
+                  </h2>
+                  <span className="text-[11px] text-[#64748B]">
+                    Forecast 13 tuần chỉ thay đổi sau khi Admin bấm Phê duyệt. Hạn gốc hợp đồng luôn được giữ nguyên.
+                  </span>
+                </div>
+                <div className="divide-y divide-[#EEF1F9] text-xs">
+                  {pendingForecastChanges.map((chg) => {
+                    const impact = getForecastChangeMinBalanceImpact(chg);
+                    return (
+                      <div
+                        key={chg.id}
+                        className="py-3 flex flex-col lg:flex-row lg:items-start justify-between gap-3"
+                      >
+                        <div className="space-y-1.5 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-bold text-[#232B78]">
+                              {chg.contractCode} · {chg.installmentCode}
+                            </span>
+                            <span className="font-mono font-semibold text-[#1577AA]">
+                              {formatVND(impact.amount)}
+                            </span>
+                            <span className="text-[#64748B]">
+                              · Đề xuất bởi <strong>{chg.actorName}</strong>
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px]">
+                            <div className="rounded bg-[#F8FAFC] border border-[#E6EBF7] px-2.5 py-1.5">
+                              <span className="text-[#64748B] block font-sans">Ngày cũ → Ngày mới</span>
+                              <strong>
+                                {impact.oldDate ? formatDateVN(impact.oldDate) : 'Chưa có'} →{' '}
+                                {formatDateVN(impact.newDate)}
+                              </strong>
+                            </div>
+                            <div className="rounded bg-[#F8FAFC] border border-[#E6EBF7] px-2.5 py-1.5">
+                              <span className="text-[#64748B] block font-sans">Số ngày thay đổi</span>
+                              <strong
+                                className={
+                                  (impact.deltaDays ?? 0) > 0
+                                    ? 'text-[#B91C1C]'
+                                    : (impact.deltaDays ?? 0) < 0
+                                      ? 'text-[#15803D]'
+                                      : 'text-[#111827]'
+                                }
+                              >
+                                {impact.deltaDays !== null
+                                  ? `${impact.deltaDays >= 0 ? '+' : ''}${impact.deltaDays} ngày`
+                                  : 'Đặt ngày mới'}
+                              </strong>
+                            </div>
+                            <div className="rounded bg-[#F8FAFC] border border-[#E6EBF7] px-2.5 py-1.5">
+                              <span className="text-[#64748B] block font-sans">Tuần dự báo 13T</span>
+                              <strong>
+                                {impact.oldForecastWeek ? `Tuần ${impact.oldForecastWeek}` : 'Ngoài 13T'} →{' '}
+                                {impact.newForecastWeek ? `Tuần ${impact.newForecastWeek}` : 'Ngoài 13T'}
+                              </strong>
+                            </div>
+                            <div className="rounded bg-[#FFFBEB] border border-[#FDE68A] px-2.5 py-1.5">
+                              <span className="text-[#92400E] block font-sans">
+                                Số dư thấp nhất 13 tuần
+                              </span>
+                              <strong
+                                className={
+                                  impact.afterMinBalanceVnd < 0
+                                    ? 'text-[#B91C1C]'
+                                    : 'text-[#232B78]'
+                                }
+                              >
+                                {formatVND(impact.beforeMinBalanceVnd, true)} →{' '}
+                                {formatVND(impact.afterMinBalanceVnd, true)}
+                              </strong>
+                              <span
+                                className={`block ${
+                                  impact.minBalanceDeltaVnd < 0
+                                    ? 'text-[#B91C1C]'
+                                    : 'text-[#15803D]'
+                                }`}
+                              >
+                                ({impact.minBalanceDeltaVnd >= 0 ? '+' : ''}
+                                {formatVND(impact.minBalanceDeltaVnd, true)})
+                              </span>
+                            </div>
+                          </div>
+                          <p className="text-[#334155]">
+                            <strong>Lý do:</strong> {chg.reason}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            onClick={() =>
+                              reviewCollectionForecastChange({
+                                changeId: chg.id,
+                                decision: 'APPROVED',
+                                reviewNote: 'Admin phê duyệt cập nhật Dự báo dòng tiền 13 tuần.',
+                              })
+                            }
+                          >
+                            Phê duyệt
+                          </Button>
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            onClick={() =>
+                              reviewCollectionForecastChange({
+                                changeId: chg.id,
+                                decision: 'REJECTED',
+                                reviewNote: 'Từ chối đề xuất — giữ nguyên ngày dự báo cũ.',
+                              })
+                            }
+                          >
+                            Từ chối
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Section 5: Đề nghị mời thành viên chưa có tài khoản từ Lead */}
+            {pendingLeadInviteRequests.length > 0 && (
+              <div className="bg-white rounded-xl border border-[#DCE2F2] p-4 space-y-3">
+                <h2 className="text-sm font-semibold text-[#232B78] flex items-center gap-2">
+                  <UserPlus className="w-4 h-4 text-[#1577AA]" />
+                  Đề nghị mời thành viên mới từ Lead ({pendingLeadInviteRequests.length})
+                </h2>
+                <div className="divide-y divide-[#EEF1F9] text-xs">
+                  {pendingLeadInviteRequests.map((inv) => (
+                    <div
+                      key={inv.id}
+                      className="py-2.5 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div className="space-y-0.5">
+                        <p className="font-semibold text-[#111827]">
+                          {inv.requestedEmail}{' '}
+                          <span className="font-normal text-[#64748B]">
+                            · Hợp đồng {inv.contractCode} · Đề nghị bởi {inv.requestedByName}
+                          </span>
+                        </p>
+                        <p className="text-[#475569]">Nội dung đề xuất: {inv.reason}</p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          onClick={async () => {
+                            const res = await reviewMemberInviteRequest({
+                              requestId: inv.id,
+                              decision: 'APPROVED',
+                              reviewNote: 'Admin chấp thuận — tạo tài khoản & cấp quyền trong Quản trị hệ thống.',
+                            });
+                            if (res.ok) setActiveTab('admin');
+                          }}
+                        >
+                          Duyệt &amp; Tạo tài khoản
+                        </Button>
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          onClick={() =>
+                            reviewMemberInviteRequest({
+                              requestId: inv.id,
+                              decision: 'REJECTED',
+                              reviewNote: 'Chưa chấp thuận mời thành viên mới.',
+                            })
+                          }
+                        >
+                          Từ chối
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Section 4: Hợp đồng chưa khớp Người phụ trách hoặc Lead báo giao nhầm -> Admin xác nhận */}
+            {contractsNeedingAdminLead.length > 0 && (
+              <div className="bg-white rounded-xl border border-[#FECACA] p-4 space-y-3">
+                <h2 className="text-sm font-semibold text-[#991B1B] flex items-center gap-2">
+                  <UserCheck className="w-4 h-4" />
+                  Hợp đồng cần Admin xác nhận Lead ({contractsNeedingAdminLead.length})
+                </h2>
+                <div className="divide-y divide-[#EEF1F9] text-xs">
+                  {contractsNeedingAdminLead.map((proj) => {
+                    const pickedUid = confirmLeadSelection[proj.id] || '';
+                    return (
+                      <div
+                        key={proj.id}
+                        className="py-2.5 flex flex-wrap items-center justify-between gap-3"
+                      >
+                        <div className="space-y-0.5">
+                          <p className="font-semibold text-[#111827]">
+                            <span className="font-mono text-[#232B78]">{proj.contractCode}</span> ·{' '}
+                            {proj.customerName} (
+                            {proj.contractClass === 'RETAINER' ? 'Tư vấn thường xuyên' : 'Project'})
+                          </p>
+                          <p className="text-[#991B1B]">
+                            {proj.leadAcceptanceStatus === 'MISASSIGNED_REPORTED'
+                              ? `Lead báo giao nhầm: "${proj.leadMisassignedReason || 'Không có ghi chú'}"`
+                              : `Người phụ trách trên Google Sheets ("${proj.matchedOwnerText || 'Trống'}") chưa khớp chính xác tài khoản hệ thống.`}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={pickedUid}
+                            onChange={(e) =>
+                              setConfirmLeadSelection((prev) => ({
+                                ...prev,
+                                [proj.id]: e.target.value,
+                              }))
+                            }
+                            className="px-2.5 py-1.5 rounded-[7px] border border-[#DCE2F2] text-xs bg-white"
+                          >
+                            <option value="">-- Chọn Lead phụ trách --</option>
+                            {v22Members
+                              .filter((m) => m.status === 'ACTIVE')
+                              .map((m) => (
+                                <option key={m.uid} value={m.uid}>
+                                  {m.displayName} ({m.email})
+                                </option>
+                              ))}
+                          </select>
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            disabled={!pickedUid}
+                            onClick={async () => {
+                              if (!pickedUid) return;
+                              await assignProjectLead({
+                                contractId: proj.contractId,
+                                leadUid: pickedUid,
+                              });
+                            }}
+                          >
+                            Xác nhận Lead
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
       {/* 7 Tabs */}
       <div className="flex flex-wrap gap-1.5 border-b border-[#DCE2F2] pb-2">

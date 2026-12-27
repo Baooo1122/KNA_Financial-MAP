@@ -65,6 +65,9 @@ export interface DashboardActionItem {
   actionLabel?: string;
   /** Cho phép mở nhanh bàn Đánh giá khoản quá hạn (3 trường hợp) trên Dự báo 13 tuần */
   allowForecastEval?: boolean;
+  /** Cho phép Root Admin mở trực tiếp Modal đối soát chứng từ sai mã đợt */
+  reconcileContractId?: string;
+  reconcileSourceId?: string;
 }
 
 interface DashboardKpiDrilldownDrawerProps {

@@ -9,6 +9,8 @@ function mapTabToModule(tab: MainTabId): IamModuleId | null {
       return 'executive_dashboard';
     case 'archive':
       return 'bank_transactions';
+    case 'common_fund':
+      return 'common_fund';
     case 'investments':
       return 'investment_portfolio';
     case 'forecast':
@@ -23,6 +25,10 @@ function mapTabToModule(tab: MainTabId): IamModuleId | null {
       return null;
     case 'admin':
       return 'user_management';
+    case 'project_control':
+    case 'my_projects':
+    case 'my_tasks':
+      return 'contracts';
   }
 }
 

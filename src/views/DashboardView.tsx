@@ -87,6 +87,7 @@ import {
 import {
   formatLiquidityMetricValue,
 } from '../domain/liquidityMetrics.ts';
+import { isSoleSystemAdmin } from '../domain/projectManagement.ts';
 import type {
   CashSourceDimension,
   ContractType,
@@ -270,7 +271,13 @@ export default function DashboardView() {
     setCfoSafetyBufferAmount,
     idleCashPolicy,
     updateIdleCashPolicy,
+    projectForecastInputs,
+    reconciliationOverrides,
+    activeV22Member,
+    openReconciliationModal,
   } = useFinance();
+
+  const isRootAdmin = isSoleSystemAdmin(activeV22Member);
 
   const [executiveLens, setExecutiveLens] = useState<ExecutiveDashboardLens>('consolidated');
   const [overviewMonthKey, setOverviewMonthKey] = useState<string>(() => cutoffDateISO.slice(0, 7));
@@ -361,9 +368,17 @@ export default function DashboardView() {
           cutoffDateISO,
           receiptAllocations,
           scopedAllocationAnalysis,
+          { reconciliationOverrides },
         ),
       ),
-    [scopedContracts, transactions, receiptAllocations, scopedAllocationAnalysis, cutoffDateISO],
+    [
+      scopedContracts,
+      transactions,
+      receiptAllocations,
+      scopedAllocationAnalysis,
+      reconciliationOverrides,
+      cutoffDateISO,
+    ],
   );
 
   const forecast = useMemo(
@@ -384,6 +399,8 @@ export default function DashboardView() {
         investmentCashflows,
         overdueAssessments,
         referenceDateISO: cutoffDateISO,
+        projectCollectionSchedules: projectForecastInputs,
+        reconciliationOverrides,
       }),
     [
       workspace.openingBalanceAmount,
@@ -399,6 +416,8 @@ export default function DashboardView() {
       scopedInvestments,
       investmentCashflows,
       overdueAssessments,
+      projectForecastInputs,
+      reconciliationOverrides,
     ],
   );
 
@@ -532,7 +551,7 @@ export default function DashboardView() {
       }
       for (const w of s.unmatchedWarnings) {
         items.push({
-          id: `um-${w.transactionId}`,
+          id: `um-${w.allocationId || w.transactionId}`,
           severity: 'high',
           code: s.contract.code,
           entityId: s.contract.entityId,
@@ -541,7 +560,9 @@ export default function DashboardView() {
           amount: w.amount,
           targetTab: 'receipts',
           sheetTabKey: 'receipts',
-          actionLabel: 'Sửa khớp đợt thu',
+          actionLabel: 'Mở Tiền thực nhận',
+          reconcileContractId: s.contract.id,
+          reconcileSourceId: w.allocationId || w.transactionId,
         });
       }
     }
@@ -699,6 +720,7 @@ export default function DashboardView() {
         cutoffDateISO,
         receiptAllocations,
         scopedAllocationAnalysis,
+        { reconciliationOverrides },
       );
       const key = c.contractType === 'recurring' ? 'recurring' : 'project';
       base[key].received += sum.totalAppliedToSchedule;
@@ -706,7 +728,15 @@ export default function DashboardView() {
       base[key].count += 1;
     }
     return [base.recurring, base.project];
-  }, [contracts, entityFilter, transactions, receiptAllocations, scopedAllocationAnalysis, cutoffDateISO]);
+  }, [
+    contracts,
+    entityFilter,
+    transactions,
+    receiptAllocations,
+    scopedAllocationAnalysis,
+    reconciliationOverrides,
+    cutoffDateISO,
+  ]);
 
   // Dữ liệu Widget: Đối chiếu theo tháng
   const monthlyReconciliationAll = useMemo(
@@ -797,6 +827,7 @@ export default function DashboardView() {
               cutoffDateISO,
               receiptAllocations,
               scopedAllocationAnalysis,
+              { reconciliationOverrides },
             ).totalRemaining,
           0,
         );
@@ -818,6 +849,7 @@ export default function DashboardView() {
     transactions,
     receiptAllocations,
     scopedAllocationAnalysis,
+    reconciliationOverrides,
     cutoffDateISO,
   ]);
 
@@ -1308,6 +1340,20 @@ export default function DashboardView() {
                             {formatVND(item.amount, true)}
                           </span>
                           <div className="flex items-center gap-1.5">
+                            {isRootAdmin && item.reconcileContractId ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openReconciliationModal({
+                                    contractId: item.reconcileContractId!,
+                                    sourceRecordId: item.reconcileSourceId,
+                                  })
+                                }
+                                className="min-h-[38px] px-3 py-1.5 rounded-[7px] bg-[#232B78] hover:bg-[#1B2261] text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                              >
+                                Đối soát ngay
+                              </button>
+                            ) : null}
                             {item.allowForecastEval && item.assessmentKey ? (
                               <button
                                 type="button"

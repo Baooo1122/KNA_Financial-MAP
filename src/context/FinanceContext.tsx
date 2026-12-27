@@ -102,6 +102,8 @@ import type {
   PaginatedLedgerCollection,
   ReceiptAllocationAnalysis,
   ReceiptAllocationRecord,
+  ReconciliationAllocationOverride,
+  ReconciliationAllocationSplit,
   ReportAggregateSnapshot,
   ServerSyncCapabilities,
   SheetRowValidationIssue,
@@ -167,6 +169,20 @@ import {
   subscribeLiveV22IamStreams,
   subscribeLiveWorkspaceStreams,
   updateLiveTransactionConfirmation,
+  subscribeLiveProjectStreams,
+  saveLiveProject,
+  saveLiveProjectMembership,
+  saveLiveProjectMilestone,
+  saveLiveProjectTask,
+  saveLiveDeadlineChangeRequest,
+  saveLiveCollectionSchedule,
+  saveLiveCollectionForecastChange,
+  appendLiveProjectProgressHistory,
+  saveLiveContractTypeOverride,
+  saveLiveRetainerPeriodException,
+  saveLiveRetainerRenewal,
+  saveLiveMemberInviteRequest,
+  saveLiveReconciliationOverride,
 } from '../lib/firestoreStore.ts';
 import {
   buildDefaultKnaApprovalPolicies,
@@ -231,16 +247,88 @@ import {
   shiftMonthKey,
 } from '../domain/managementReportEngine.ts';
 import type { SerializedLiveSheetPayload } from '../server/syncOrchestrator.ts';
+import {
+  acceptContractLeadInvitation,
+  applyLeadCollectionDateUpdate,
+  buildCollectionScheduleId,
+  buildLeadAddedAssigneeMemberships,
+  canAssignProjectLead,
+  canManageProjectTasks,
+  classifyContractRecord,
+  computeForecastChangeMinBalanceImpact,
+  createInternalReceiptReconciliationOverride,
+  DEFAULT_COLLECTION_FORECAST_POLICY,
+  DEFAULT_PROJECT_REMINDER_SETTINGS,
+  generateTaskDisplayCode,
+  isP04OnlyMember,
+  isSoleSystemAdmin,
+  preserveProjectOperationalDataOnSheetSync,
+  projectSafeNotificationsForMember,
+  reconcileContractsToIntakeProjects,
+  reportContractLeadMisassigned,
+  TASK_STATUS_META,
+  resolveFunctionalPermissions,
+  reviewPendingCollectionForecastChange,
+  sanitizeTaskBrief,
+  shouldNotifyAdminForProjectEvent,
+  validateTaskStatusTransition,
+  type ClientAcceptanceStatus,
+  type CollectionCertaintyLevel,
+  type CollectionForecastChange,
+  type CollectionForecastPolicy,
+  type ContractCollectionSchedule,
+  type ContractTypeOverrideRecord,
+  type DeadlineChangeRequest,
+  type DeadlineExtensionDecision,
+  type ForecastChangeMinBalanceImpact,
+  type FunctionalPermissionCode,
+  type MemberInviteRequestByLead,
+  type PaymentEligibilityStatus,
+  type ProjectMembership,
+  type ProjectMilestone,
+  type ProjectProgressHistory,
+  type ProjectRecord,
+  type ProjectReminderSettings,
+  type ProjectStatus,
+  type ProjectTask,
+  type ProjectTaskStatus,
+  type ProjectWorkspaceTabId,
+  type RetainerPeriodException,
+  type RetainerRenewalRecord,
+  type TaskBrief,
+  type TaskChecklistItem,
+  type TaskPriority,
+} from '../domain/projectManagement.ts';
+import {
+  buildDemoProjectBundle,
+  buildDemoProjectV22Members,
+  DEMO_PROJECT_USERS,
+} from '../domain/projectDemoData.ts';
+import type { ProjectForecastScheduleInput } from '../domain/types.ts';
+import {
+  applyTabCheckboxChange,
+  evaluateMemberTabAccess,
+  resolveMemberDataIsolation,
+  SIDEBAR_TAB_MAP,
+  type MemberDataIsolationFlags,
+  type SidebarTabId,
+  type TabAccessResult,
+  type TabGranularActionId,
+} from '../domain/tabAccessControl.ts';
 
 export type AppMode = 'demo' | 'live';
 
 export type MainTabId =
   | 'dashboard'
   | 'archive'
+  | 'common_fund'
   | 'investments'
   | 'forecast'
   | 'reports'
   | 'approvals'
+  | 'my_tasks'
+  | 'my_projects'
+  | 'project_control'
   | 'workspace'
   | 'feedback'
   | 'admin';
@@ -298,6 +386,20 @@ interface DemoPersistedSnapshot {
   v22ApprovalPolicies?: ApprovalPolicyRecord[];
   v22Notifications?: IamNotificationRecord[];
   v22AuditLogs?: IamAuditLogRecord[];
+  projects?: ProjectRecord[];
+  projectMemberships?: ProjectMembership[];
+  projectMilestones?: ProjectMilestone[];
+  projectTasks?: ProjectTask[];
+  deadlineChangeRequests?: DeadlineChangeRequest[];
+  collectionSchedules?: ContractCollectionSchedule[];
+  collectionForecastChanges?: CollectionForecastChange[];
+  projectProgressHistory?: ProjectProgressHistory[];
+  contractTypeOverrides?: ContractTypeOverrideRecord[];
+  retainerPeriodExceptions?: RetainerPeriodException[];
+  retainerRenewals?: RetainerRenewalRecord[];
+  memberInviteRequests?: MemberInviteRequestByLead[];
+  projectReminderSettings?: ProjectReminderSettings;
+  reconciliationOverrides?: ReconciliationAllocationOverride[];
 }
 
 const DEMO_STORAGE_KEY = 'kna_finance_hub_v3_demo_snapshot';
@@ -571,14 +673,30 @@ function loadInitialDemoSnapshot(): DemoPersistedSnapshot {
           allowedEmails: Array.isArray(parsed.allowedEmails)
             ? parsed.allowedEmails.filter((item) => !isLegacyRemovedAdminEmail(item.email))
             : structuredClone(DEMO_ALLOWED_EMAILS),
-          users: Array.isArray(parsed.users)
-            ? parsed.users.some((u) => isLegacyRemovedAdminEmail(u.email)) || parsed.users.length < 7
-              ? structuredClone(DEMO_USERS)
-              : parsed.users
-            : structuredClone(DEMO_USERS),
-          v22Members: Array.isArray(parsed.v22Members) && parsed.v22Members.length > 0
-            ? parsed.v22Members.filter((m) => !isLegacyRemovedAdminEmail(m.email))
-            : buildDemoV22Members(),
+          users: (() => {
+            const base =
+              Array.isArray(parsed.users) &&
+              !parsed.users.some((u) => isLegacyRemovedAdminEmail(u.email)) &&
+              parsed.users.length >= 7
+                ? parsed.users
+                : structuredClone(DEMO_USERS);
+            const merged = [...base];
+            for (const pu of DEMO_PROJECT_USERS) {
+              if (!merged.some((u) => u.uid === pu.uid)) merged.push(structuredClone(pu));
+            }
+            return merged;
+          })(),
+          v22Members: (() => {
+            const base =
+              Array.isArray(parsed.v22Members) && parsed.v22Members.length > 0
+                ? parsed.v22Members.filter((m) => !isLegacyRemovedAdminEmail(m.email))
+                : buildDemoV22Members();
+            const merged = [...base];
+            for (const pm of buildDemoProjectV22Members()) {
+              if (!merged.some((m) => m.uid === pm.uid)) merged.push(pm);
+            }
+            return merged;
+          })(),
           v22Invitations: Array.isArray(parsed.v22Invitations) ? parsed.v22Invitations : [],
           v22AccessRequests: Array.isArray(parsed.v22AccessRequests)
             ? parsed.v22AccessRequests
@@ -590,18 +708,71 @@ function loadInitialDemoSnapshot(): DemoPersistedSnapshot {
             Array.isArray(parsed.v22ApprovalPolicies) && parsed.v22ApprovalPolicies.length > 0
               ? parsed.v22ApprovalPolicies
               : buildDefaultKnaApprovalPolicies(),
-          v22Notifications: Array.isArray(parsed.v22Notifications)
-            ? parsed.v22Notifications
-            : buildDemoV22Notifications(),
+          v22Notifications: (() => {
+            const base = Array.isArray(parsed.v22Notifications)
+              ? parsed.v22Notifications
+              : buildDemoV22Notifications();
+            const projNotifs = buildDemoProjectBundle().projectDemoNotifications;
+            const merged = [...base];
+            for (const pn of projNotifs) {
+              if (!merged.some((n) => n.id === pn.id)) merged.push(pn);
+            }
+            return merged;
+          })(),
           v22AuditLogs: Array.isArray(parsed.v22AuditLogs)
             ? parsed.v22AuditLogs
             : buildDemoV22AuditLogs(),
+          ...(() => {
+            const bundle = buildDemoProjectBundle();
+            return {
+              projects: Array.isArray(parsed.projects) && parsed.projects.length > 0 ? parsed.projects : bundle.projects,
+              projectMemberships:
+                Array.isArray(parsed.projectMemberships) && parsed.projectMemberships.length > 0
+                  ? parsed.projectMemberships
+                  : bundle.projectMemberships,
+              projectMilestones:
+                Array.isArray(parsed.projectMilestones) && parsed.projectMilestones.length > 0
+                  ? parsed.projectMilestones
+                  : bundle.projectMilestones,
+              projectTasks:
+                Array.isArray(parsed.projectTasks) && parsed.projectTasks.length > 0
+                  ? parsed.projectTasks
+                  : bundle.projectTasks,
+              deadlineChangeRequests: Array.isArray(parsed.deadlineChangeRequests)
+                ? parsed.deadlineChangeRequests
+                : bundle.deadlineChangeRequests,
+              collectionSchedules:
+                Array.isArray(parsed.collectionSchedules) && parsed.collectionSchedules.length > 0
+                  ? parsed.collectionSchedules
+                  : bundle.collectionSchedules,
+              collectionForecastChanges: Array.isArray(parsed.collectionForecastChanges)
+                ? parsed.collectionForecastChanges
+                : bundle.collectionForecastChanges,
+              projectProgressHistory: Array.isArray(parsed.projectProgressHistory)
+                ? parsed.projectProgressHistory
+                : bundle.projectProgressHistory,
+              contractTypeOverrides: Array.isArray(parsed.contractTypeOverrides)
+                ? parsed.contractTypeOverrides
+                : bundle.contractTypeOverrides,
+              retainerPeriodExceptions: Array.isArray(parsed.retainerPeriodExceptions)
+                ? parsed.retainerPeriodExceptions
+                : bundle.retainerPeriodExceptions,
+              retainerRenewals: Array.isArray(parsed.retainerRenewals)
+                ? parsed.retainerRenewals
+                : bundle.retainerRenewals,
+              memberInviteRequests: Array.isArray(parsed.memberInviteRequests)
+                ? parsed.memberInviteRequests
+                : bundle.memberInviteRequests,
+              projectReminderSettings: parsed.projectReminderSettings ?? bundle.projectReminderSettings,
+            };
+          })(),
         };
       }
     }
   } catch {
     // Ignore invalid storage
   }
+  const demoProjectBundle = buildDemoProjectBundle();
   return {
     workspace: structuredClone(DEMO_WORKSPACE),
     contracts: structuredClone(DEMO_CONTRACTS),
@@ -618,18 +789,34 @@ function loadInitialDemoSnapshot(): DemoPersistedSnapshot {
     allowedEmails: structuredClone(DEMO_ALLOWED_EMAILS),
     syncBatches: structuredClone(DEMO_SYNC_BATCHES),
     businessKeys: buildInitialDemoBusinessKeys(),
-    users: structuredClone(DEMO_USERS),
+    users: [...structuredClone(DEMO_USERS), ...structuredClone(DEMO_PROJECT_USERS)],
     activeDemoUid: DEMO_USERS[0].uid,
     dashboardLayouts: {
       [DEMO_USERS[0].uid]: buildDefaultLayout(DEMO_USERS[0].uid, 'executive'),
     },
-    v22Members: buildDemoV22Members(),
+    v22Members: [...buildDemoV22Members(), ...buildDemoProjectV22Members()],
     v22Invitations: [],
     v22AccessRequests: buildDemoV22AccessRequests(),
     v22ApprovalRequests: buildDemoV22ApprovalRequests(),
     v22ApprovalPolicies: buildDefaultKnaApprovalPolicies(),
-    v22Notifications: buildDemoV22Notifications(),
+    v22Notifications: [
+      ...demoProjectBundle.projectDemoNotifications,
+      ...buildDemoV22Notifications(),
+    ],
     v22AuditLogs: buildDemoV22AuditLogs(),
+    projects: demoProjectBundle.projects,
+    projectMemberships: demoProjectBundle.projectMemberships,
+    projectMilestones: demoProjectBundle.projectMilestones,
+    projectTasks: demoProjectBundle.projectTasks,
+    deadlineChangeRequests: demoProjectBundle.deadlineChangeRequests,
+    collectionSchedules: demoProjectBundle.collectionSchedules,
+    collectionForecastChanges: demoProjectBundle.collectionForecastChanges,
+    projectProgressHistory: demoProjectBundle.projectProgressHistory,
+    contractTypeOverrides: demoProjectBundle.contractTypeOverrides,
+    retainerPeriodExceptions: demoProjectBundle.retainerPeriodExceptions,
+    retainerRenewals: demoProjectBundle.retainerRenewals,
+    memberInviteRequests: demoProjectBundle.memberInviteRequests,
+    projectReminderSettings: demoProjectBundle.projectReminderSettings,
   };
 }
 
@@ -867,6 +1054,8 @@ interface FinanceContextValue {
     roles?: IamRoleId[];
     entityScopes?: string[];
     allEntitiesAllowed?: boolean;
+    allowedModules?: IamModuleId[];
+    allowedTabs?: string[];
     explicitAllows?: PermissionOverrideEntry[];
     explicitDenies?: PermissionOverrideEntry[];
     canExportData?: boolean;
@@ -882,6 +1071,8 @@ interface FinanceContextValue {
     title: string;
     requestedRole: IamRoleId;
     requestedEntities: string[];
+    requestedTabs?: SidebarTabId[];
+    requestedActions?: IamActionId[];
     reason: string;
     managerNote?: string;
   }) => Promise<{ ok: boolean; message: string; request?: AccessRequestRecord }>;
@@ -895,6 +1086,41 @@ interface FinanceContextValue {
     approvalLimitVnd?: number | null;
     reason?: string;
   }) => Promise<{ ok: boolean; message: string }>;
+  // V3.0 Part 1 — Tab-based Access Control, Strict Data Isolation & Dedicated Sheets Writeback
+  dataIsolation: MemberDataIsolationFlags;
+  evaluateTabAccess: (tabId: SidebarTabId) => TabAccessResult;
+  personalWorkspaceInitialSubTab: 'profile' | 'notifications' | 'feedback' | null;
+  openPersonalFeedbackTab: () => void;
+  clearPersonalWorkspaceInitialSubTab: () => void;
+  submitTabAccessRequest: (input: {
+    tabId: SidebarTabId;
+    requestedActions: TabGranularActionId[];
+    requestedEntities: string[];
+    reason: string;
+  }) => Promise<{ ok: boolean; message: string; request?: AccessRequestRecord }>;
+  createCommonFundExpenseWithSheetSync: (input: {
+    date: string;
+    entityId: string;
+    category: string;
+    vendor: string;
+    description: string;
+    amount: number;
+    paymentStatus: 'paid' | 'pending';
+    note?: string;
+  }) => Promise<{ ok: boolean; record?: ExpenseRecord; message: string }>;
+  retryCommonFundSheetWrite: (expenseId: string) => Promise<{ ok: boolean; message: string }>;
+  createInvestmentWithSheetSync: (input: {
+    date: string;
+    entityId: string;
+    assetClass: InvestmentRecord['assetClass'];
+    name: string;
+    institution: string;
+    principalAmount: number;
+    expectedYieldPct: number;
+    maturityDate?: string;
+    note?: string;
+  }) => Promise<{ ok: boolean; record?: InvestmentRecord; message: string }>;
+  retryInvestmentSheetWrite: (investmentId: string) => Promise<{ ok: boolean; message: string }>;
   createApprovalRequest: (input: {
     requestGroup: ApprovalRequestGroup;
     requestType: ApprovalRequestType;
@@ -922,6 +1148,229 @@ interface FinanceContextValue {
   saveApprovalPolicy: (policy: ApprovalPolicyRecord) => Promise<void>;
   markNotificationRead: (notificationId: string) => Promise<void>;
   markAllNotificationsRead: () => Promise<void>;
+  // Contract Classification, Retainer & Project Management (P04 + Cash Flow Forecast)
+  projects: ProjectRecord[];
+  projectMemberships: ProjectMembership[];
+  projectMilestones: ProjectMilestone[];
+  projectTasks: ProjectTask[];
+  deadlineChangeRequests: DeadlineChangeRequest[];
+  collectionSchedules: ContractCollectionSchedule[];
+  collectionForecastChanges: CollectionForecastChange[];
+  projectProgressHistory: ProjectProgressHistory[];
+  contractTypeOverrides: ContractTypeOverrideRecord[];
+  retainerPeriodExceptions: RetainerPeriodException[];
+  retainerRenewals: RetainerRenewalRecord[];
+  memberInviteRequests: MemberInviteRequestByLead[];
+  projectReminderSettings: ProjectReminderSettings;
+  projectForecastInputs: ProjectForecastScheduleInput[];
+  activeFunctionalPermissions: FunctionalPermissionCode[];
+  isActiveMemberP04Only: boolean;
+  activeProjectWorkspace: { projectId: string; initialTab?: ProjectWorkspaceTabId } | null;
+  openProjectWorkspace: (projectId: string, initialTab?: ProjectWorkspaceTabId) => void;
+  closeProjectWorkspace: () => void;
+  classifyContractManually: (input: {
+    contractId: string;
+    classifiedAs: 'RETAINER' | 'PROJECT';
+    reason?: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  upsertRetainerPeriodException: (input: {
+    contractId: string;
+    periodMonthKey: string;
+    overrideDueDate?: string;
+    overrideAmount?: number;
+    status: 'active' | 'paused' | 'waived';
+    reason: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  confirmRetainerRenewal: (input: {
+    contractId: string;
+    renewedEndDate: string;
+    renewedPeriodicAmount?: number;
+    note?: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  assignProjectLead: (input: {
+    contractId: string;
+    leadUid: string;
+    memberUids?: string[];
+    startDate?: string;
+    targetDeadline?: string;
+    canViewInstallmentAmounts?: boolean;
+    canViewContractTotal?: boolean;
+    notes?: string;
+  }) => Promise<{ ok: boolean; message: string; project?: ProjectRecord }>;
+  revokeProjectMembership: (input: {
+    projectId: string;
+    targetUid: string;
+    reason?: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  toggleProjectAdminLock: (projectId: string, locked: boolean, reason?: string) => Promise<void>;
+  updateProjectForecastPolicy: (
+    projectId: string,
+    policy: CollectionForecastPolicy,
+  ) => Promise<void>;
+  updateProjectReminderSettings: (settings: ProjectReminderSettings) => void;
+  updateProjectStatuses: (input: {
+    projectId: string;
+    status?: ProjectStatus;
+    clientAcceptanceStatus?: ClientAcceptanceStatus;
+    paymentEligibilityStatus?: PaymentEligibilityStatus;
+  }) => Promise<void>;
+  requestMemberInviteFromLead: (input: {
+    projectId: string;
+    requestedEmail: string;
+    requestedFullName?: string;
+    reason: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  reviewMemberInviteRequest: (input: {
+    requestId: string;
+    decision: 'APPROVED' | 'REJECTED';
+    reviewNote?: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  acceptContractLeadInvite: (
+    projectId: string,
+  ) => Promise<{ ok: boolean; message: string; project?: ProjectRecord }>;
+  reportMisassignedContractLead: (input: {
+    projectId: string;
+    reason: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  addProjectTeamMembersByLead: (input: {
+    projectId: string;
+    additions: Array<{ uid: string; workScopeNote?: string }>;
+  }) => Promise<{ ok: boolean; message: string; addedCount?: number }>;
+  createProjectTasksBatch: (input: {
+    projectId: string;
+    items: Array<{
+      title: string;
+      assigneeUid: string;
+      deadline: string;
+      deliverables?: string;
+      installmentCode?: string;
+      priority?: TaskPriority;
+      weight?: number;
+      collaboratorUids?: string[];
+    }>;
+  }) => Promise<{ ok: boolean; message: string; createdCount?: number }>;
+  getForecastChangeMinBalanceImpact: (
+    change: CollectionForecastChange,
+  ) => ForecastChangeMinBalanceImpact;
+  createProjectTask: (input: {
+    projectId: string;
+    title: string;
+    assigneeUid: string;
+    collaboratorUids?: string[];
+    priority: TaskPriority;
+    startDate: string;
+    deadline: string;
+    weight?: number;
+    milestoneId?: string;
+    installmentCode?: string;
+    dependencyTaskIds?: string[];
+    brief: TaskBrief;
+    checklistLabels?: string[];
+  }) => Promise<{ ok: boolean; message: string; task?: ProjectTask }>;
+  duplicateProjectTask: (taskId: string) => Promise<{ ok: boolean; message: string }>;
+  updateProjectTask: (input: {
+    taskId: string;
+    title?: string;
+    assigneeUid?: string;
+    priority?: TaskPriority;
+    weight?: number;
+    brief?: TaskBrief;
+    progressPct?: number;
+    blockerNote?: string;
+    archived?: boolean;
+    installmentCode?: string;
+    subtasks?: ProjectTask['subtasks'];
+  }) => Promise<{ ok: boolean; message: string }>;
+  transitionProjectTaskStatus: (input: {
+    taskId: string;
+    nextStatus: ProjectTaskStatus;
+    note?: string;
+    progressPct?: number;
+  }) => Promise<{ ok: boolean; message: string }>;
+  toggleTaskChecklistItem: (taskId: string, itemId: string) => Promise<void>;
+  addTaskComment: (input: {
+    taskId: string;
+    message: string;
+    kind?: 'comment' | 'clarification' | 'blocker' | 'review';
+  }) => Promise<void>;
+  submitTaskDeliverable: (input: {
+    taskId: string;
+    title: string;
+    url?: string;
+    summary: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  reviewTaskDeliverable: (input: {
+    taskId: string;
+    deliverableId: string;
+    decision: 'approved' | 'revision_required';
+    reviewNote: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  updateTaskDeadlineByLead: (input: {
+    taskId: string;
+    newDeadline: string;
+    reason: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  submitDeadlineExtensionRequest: (input: {
+    taskId: string;
+    proposedDeadline: string;
+    reason: string;
+    blockerDetails: string;
+    supportNeeded?: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  decideDeadlineExtensionRequest: (input: {
+    requestId: string;
+    decision: Exclude<DeadlineExtensionDecision, 'PENDING'>;
+    decidedDeadline?: string;
+    decisionNote: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  updateProjectCollectionSchedule: (input: {
+    projectId: string;
+    contractId: string;
+    installmentCode: string;
+    nextLeadExpectedDate: string;
+    nextEstimatedCompletionDate?: string;
+    nextEstimatedAcceptanceDate?: string;
+    nextCertaintyLevel?: CollectionCertaintyLevel;
+    nextImpactNote?: string;
+    reason: string;
+    linkedTaskIds?: string[];
+  }) => Promise<{ ok: boolean; message: string }>;
+  reviewCollectionForecastChange: (input: {
+    changeId: string;
+    decision: 'APPROVED' | 'REJECTED';
+    reviewNote: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  reconciliationOverrides: ReconciliationAllocationOverride[];
+  activeReconciliationTarget: {
+    contractId: string;
+    sourceKind?: 'receipt_allocation' | 'transaction';
+    sourceRecordId?: string;
+    statementCode?: string;
+  } | null;
+  openReconciliationModal: (target: {
+    contractId: string;
+    sourceKind?: 'receipt_allocation' | 'transaction';
+    sourceRecordId?: string;
+    statementCode?: string;
+  }) => void;
+  closeReconciliationModal: () => void;
+  reconcileReceiptAllocationInternal: (input: {
+    sourceKind: 'receipt_allocation' | 'transaction';
+    sourceId: string;
+    contractId: string;
+    originalInstallmentCode: string;
+    targetInstallmentCode: string;
+    amount: number;
+    allocations?: ReconciliationAllocationSplit[];
+    maxAllocatableAmount?: number;
+    sourceSyncVersion?: number;
+    statementCode?: string;
+    reason: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  revertReceiptReconciliationInternal: (input: {
+    overrideId: string;
+    reason: string;
+  }) => Promise<{ ok: boolean; message: string }>;
 }
 
 const FinanceContext = createContext<FinanceContextValue | null>(null);
@@ -942,6 +1391,29 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   const [quickEntryOpen, setQuickEntryOpen] = useState(false);
   const [quickEntryDefaultMode, setQuickEntryDefaultMode] = useState<QuickEntryMode>('expense');
   const [activeEntryMonthOverride, setActiveEntryMonthOverride] = useState<string | null>(null);
+  const [activeReconciliationTarget, setActiveReconciliationTarget] = useState<{
+    contractId: string;
+    sourceKind?: 'receipt_allocation' | 'transaction';
+    sourceRecordId?: string;
+    statementCode?: string;
+  } | null>(null);
+  const reconcilingSourceLocksRef = useRef<Set<string>>(new Set());
+
+  const openReconciliationModal = useCallback(
+    (target: {
+      contractId: string;
+      sourceKind?: 'receipt_allocation' | 'transaction';
+      sourceRecordId?: string;
+      statementCode?: string;
+    }) => {
+      setActiveReconciliationTarget(target);
+    },
+    [],
+  );
+
+  const closeReconciliationModal = useCallback(() => {
+    setActiveReconciliationTarget(null);
+  }, []);
 
   const openQuickEntry = useCallback((defaultMode: QuickEntryMode = 'expense') => {
     setQuickEntryDefaultMode(defaultMode);
@@ -1042,6 +1514,30 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   const [liveV22Notifications, setLiveV22Notifications] = useState<IamNotificationRecord[]>([]);
   const [liveV22AuditLogs, setLiveV22AuditLogs] = useState<IamAuditLogRecord[]>([]);
 
+  // Contract Classification, Retainer & Project Management state
+  const [liveProjects, setLiveProjects] = useState<ProjectRecord[]>([]);
+  const [liveProjectMemberships, setLiveProjectMemberships] = useState<ProjectMembership[]>([]);
+  const [liveProjectMilestones, setLiveProjectMilestones] = useState<ProjectMilestone[]>([]);
+  const [liveProjectTasks, setLiveProjectTasks] = useState<ProjectTask[]>([]);
+  const [liveDeadlineRequests, setLiveDeadlineRequests] = useState<DeadlineChangeRequest[]>([]);
+  const [liveCollectionSchedules, setLiveCollectionSchedules] = useState<ContractCollectionSchedule[]>([]);
+  const [liveForecastChanges, setLiveForecastChanges] = useState<CollectionForecastChange[]>([]);
+  const [liveProgressHistory, setLiveProgressHistory] = useState<ProjectProgressHistory[]>([]);
+  const [liveTypeOverrides, setLiveTypeOverrides] = useState<ContractTypeOverrideRecord[]>([]);
+  const [liveRetainerExceptions, setLiveRetainerExceptions] = useState<RetainerPeriodException[]>([]);
+  const [liveRetainerRenewals, setLiveRetainerRenewals] = useState<RetainerRenewalRecord[]>([]);
+  const [liveMemberInviteRequests, setLiveMemberInviteRequests] = useState<MemberInviteRequestByLead[]>([]);
+  const [liveReconciliationOverrides, setLiveReconciliationOverrides] = useState<
+    ReconciliationAllocationOverride[]
+  >([]);
+  const [liveReminderSettings, setLiveReminderSettings] = useState<ProjectReminderSettings>(
+    DEFAULT_PROJECT_REMINDER_SETTINGS,
+  );
+  const [activeProjectWorkspace, setActiveProjectWorkspace] = useState<{
+    projectId: string;
+    initialTab?: ProjectWorkspaceTabId;
+  } | null>(null);
+
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
   const layoutSaveTimerRef = useRef<number | null>(null);
   const syncingRef = useRef(false);
@@ -1122,6 +1618,20 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     setLiveV22ApprovalPolicies(buildDefaultKnaApprovalPolicies());
     setLiveV22Notifications([]);
     setLiveV22AuditLogs([]);
+    setLiveProjects([]);
+    setLiveProjectMemberships([]);
+    setLiveProjectMilestones([]);
+    setLiveProjectTasks([]);
+    setLiveDeadlineRequests([]);
+    setLiveCollectionSchedules([]);
+    setLiveForecastChanges([]);
+    setLiveProgressHistory([]);
+    setLiveTypeOverrides([]);
+    setLiveRetainerExceptions([]);
+    setLiveRetainerRenewals([]);
+    setLiveMemberInviteRequests([]);
+    setLiveReconciliationOverrides([]);
+    setActiveProjectWorkspace(null);
   }, []);
 
   const notify = useCallback((tone: ToastNotice['tone'], message: string) => {
@@ -1344,9 +1854,59 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     return unsub;
   }, [isLiveSignedIn, liveAuthIdentity, notify, revokeLiveSession]);
 
+  // Xác định quyền đọc sổ tài chính cốt lõi & phạm vi sổ cái trong Live Mode:
+  // TUYỆT ĐỐI không đăng ký listener hay tải sổ cái/sao kê/tiền thực nhận cho P04 hoặc FUND_MANAGER!
+  const liveMemberIsolation = useMemo(() => {
+    if (mode !== 'live' || !liveUser || !liveUser.active) return null;
+    if (liveUser.role === 'admin' || isDesignatedRootAdminEmail(liveUser.email)) {
+      return {
+        canReadContractsAndReceipts: true,
+        canReadBankLedgers: true,
+        canReadOperatingExpenses: true,
+        canReadCommonFund: true,
+        canReadInvestments: true,
+        canReadExecutiveAndReports: true,
+      };
+    }
+    const matchedMember =
+      liveV22Members.find((m) => m.uid === liveUser.uid) ??
+      liveV22Members.find((m) => normalizeEmail(m.email) === normalizeEmail(liveUser.email)) ??
+      null;
+    if (!matchedMember) return null;
+    if (isP04OnlyMember(matchedMember, liveProjectMemberships)) {
+      return {
+        canReadContractsAndReceipts: false,
+        canReadBankLedgers: false,
+        canReadOperatingExpenses: false,
+        canReadCommonFund: false,
+        canReadInvestments: false,
+        canReadExecutiveAndReports: false,
+      };
+    }
+    return resolveMemberDataIsolation(matchedMember);
+  }, [mode, liveUser, liveV22Members, liveProjectMemberships]);
+
+  const liveFinancialReadAllowed = useMemo<boolean>(() => {
+    if (!liveMemberIsolation) return false;
+    return (
+      liveMemberIsolation.canReadContractsAndReceipts ||
+      liveMemberIsolation.canReadBankLedgers ||
+      liveMemberIsolation.canReadExecutiveAndReports
+    );
+  }, [liveMemberIsolation]);
+
+  const liveAnyLedgerReadAllowed = useMemo<boolean>(() => {
+    if (!liveMemberIsolation) return false;
+    return (
+      liveFinancialReadAllowed ||
+      liveMemberIsolation.canReadCommonFund ||
+      liveMemberIsolation.canReadInvestments
+    );
+  }, [liveFinancialReadAllowed, liveMemberIsolation]);
+
   const reloadFullLiveLedgers = useCallback(
     async (silent = true) => {
-      if (mode !== 'live' || !liveUser) return;
+      if (mode !== 'live' || !liveUser || !liveAnyLedgerReadAllowed) return;
       if (loadingLedgersRef.current) return;
       const sessionSeq = liveSessionSeqRef.current;
       loadingLedgersRef.current = true;
@@ -1359,7 +1919,25 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         return next;
       });
       try {
-        const loaded = await fetchAllLiveLedgersPaginated();
+        const matchedLiveMember = liveUser
+          ? liveV22Members.find((m) => m.uid === liveUser.uid) ??
+            liveV22Members.find((m) => normalizeEmail(m.email) === normalizeEmail(liveUser.email)) ??
+            null
+          : null;
+        const liveIso = matchedLiveMember ? resolveMemberDataIsolation(matchedLiveMember) : null;
+        const loaded = await fetchAllLiveLedgersPaginated(
+          liveIso
+            ? {
+                contracts: liveIso.canReadContractsAndReceipts,
+                receipt_allocations: liveIso.canReadContractsAndReceipts,
+                expenses: liveIso.canReadOperatingExpenses || liveIso.canReadCommonFund,
+                expensesOnlySharedFund:
+                  !liveIso.canReadOperatingExpenses && liveIso.canReadCommonFund,
+                transactions: liveIso.canReadBankLedgers,
+                investments: liveIso.canReadInvestments,
+              }
+            : undefined,
+        );
         // Nếu phiên đã bị thu hồi hoặc đăng xuất trong lúc đang tải, hủy bỏ kết quả để không lộ dữ liệu.
         if (liveSessionSeqRef.current !== sessionSeq) return;
         const permDeniedEntry = Object.values(loaded.completeness).find(
@@ -1415,7 +1993,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [mode, liveUser, notify, revokeLiveSession],
+    [mode, liveUser, liveAnyLedgerReadAllowed, liveV22Members, notify, revokeLiveSession],
   );
 
   // Real-time lightweight Firestore onSnapshot streams for workspace metadata & report aggregate
@@ -1426,40 +2004,64 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (mode !== 'live' || !liveUser || !liveUserUid || !liveUserActive) return;
-    const unsub = subscribeLiveWorkspaceStreams(liveUser, {
-      onWorkspace: (ws) => setLiveWorkspace(ws),
-      onReportAggregate: (agg) => setLiveReportAggregate(agg),
-      onSyncState: (state) => {
-        setLiveSyncState(state);
-        if (state) {
-          setLocalConsecutiveFailures(state.consecutiveFailures ?? 0);
-          setLocalAuthPaused(Boolean(state.pausedDueToAuthError));
-        }
+    if (!liveFinancialReadAllowed) {
+      // Đảm bảo dữ liệu sổ cái/hợp đồng/tiền thực nhận không tồn lưu trong bộ nhớ khi user là P04 hoặc FUND_MANAGER
+      setLiveContracts([]);
+      if (!liveMemberIsolation?.canReadCommonFund) {
+        setLiveExpenses([]);
+      }
+      setLiveTransactions([]);
+      setLiveReceiptAllocations([]);
+      if (!liveMemberIsolation?.canReadInvestments) {
+        setLiveInvestments([]);
+        setLiveInvestmentCashflows([]);
+      }
+      setLiveBankAccounts([]);
+      setLiveBankStatementCheckpoints([]);
+      setLiveOverdueAssessments([]);
+      setLiveReportAggregate(null);
+      setLiveReconciliationOverrides([]);
+      setLiveCfoExtensions(createEmptyCfoExtensionBundle('live_not_configured'));
+    }
+    const unsub = subscribeLiveWorkspaceStreams(
+      liveUser,
+      {
+        onWorkspace: (ws) => setLiveWorkspace(ws),
+        onReportAggregate: (agg) => setLiveReportAggregate(agg),
+        onSyncState: (state) => {
+          setLiveSyncState(state);
+          if (state) {
+            setLocalConsecutiveFailures(state.consecutiveFailures ?? 0);
+            setLocalAuthPaused(Boolean(state.pausedDueToAuthError));
+          }
+        },
+        onBankAccounts: (items) => setLiveBankAccounts(items),
+        onBankStatementCheckpoints: (items) => setLiveBankStatementCheckpoints(items),
+        onOverdueAssessments: (items) => setLiveOverdueAssessments(items),
+        onInvestmentCashflows: (items) => setLiveInvestmentCashflows(items),
+        onAuditLogs: (items) => setLiveAuditLogs(items),
+        onFeedback: (items) => setLiveFeedback(items),
+        onSyncBatches: (items) => setLiveSyncBatches(items),
+        onAllowedEmails: (items) => setLiveAllowedEmails(items),
+        onDashboardLayout: (layout) => setLiveDashboardLayout(layout),
+        onReconciliationOverrides: (items) => setLiveReconciliationOverrides(items),
+        onCfoExtensions: (bundle) => {
+          setLiveCfoExtensions(bundle ?? createEmptyCfoExtensionBundle('live_not_configured'));
+        },
+        onPermissionDenied: (path, msg) => {
+          if (path === 'allowed_emails') {
+            setLiveAllowedEmails([]);
+            setActiveTabState((prev) => (prev === 'admin' ? 'dashboard' : prev));
+            return;
+          }
+          revokeLiveSession(msg, true);
+        },
+        onError: (msg) => setLastSyncError(msg),
       },
-      onBankAccounts: (items) => setLiveBankAccounts(items),
-      onBankStatementCheckpoints: (items) => setLiveBankStatementCheckpoints(items),
-      onOverdueAssessments: (items) => setLiveOverdueAssessments(items),
-      onInvestmentCashflows: (items) => setLiveInvestmentCashflows(items),
-      onAuditLogs: (items) => setLiveAuditLogs(items),
-      onFeedback: (items) => setLiveFeedback(items),
-      onSyncBatches: (items) => setLiveSyncBatches(items),
-      onAllowedEmails: (items) => setLiveAllowedEmails(items),
-      onDashboardLayout: (layout) => setLiveDashboardLayout(layout),
-      onCfoExtensions: (bundle) => {
-        setLiveCfoExtensions(bundle ?? createEmptyCfoExtensionBundle('live_not_configured'));
-      },
-      onPermissionDenied: (path, msg) => {
-        if (path === 'allowed_emails') {
-          setLiveAllowedEmails([]);
-          setActiveTabState((prev) => (prev === 'admin' ? 'dashboard' : prev));
-          return;
-        }
-        revokeLiveSession(msg, true);
-      },
-      onError: (msg) => setLastSyncError(msg),
-    });
+      { financialReadAllowed: liveFinancialReadAllowed },
+    );
     return unsub;
-  }, [mode, liveUserUid, liveUserRole, liveUserActive, revokeLiveSession]);
+  }, [mode, liveUserUid, liveUserRole, liveUserActive, liveFinancialReadAllowed, revokeLiveSession]);
 
   // V2.2 Live IAM + Approvals + Notifications streams & Root Admin bootstrap
   useEffect(() => {
@@ -1477,7 +2079,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       displayName: liveUser.displayName,
       legacyRole: liveUser.role,
     });
-    const unsub = subscribeLiveV22IamStreams(
+    const unsubIam = subscribeLiveV22IamStreams(
       { uid: liveUser.uid, isAdmin: liveUser.role === 'admin' },
       {
         onMembers: (items) => setLiveV22Members(items),
@@ -1489,17 +2091,43 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         onIamAuditLogs: (items) => setLiveV22AuditLogs(items),
       },
     );
-    return unsub;
-  }, [mode, liveAuthIdentity?.uid, liveUser, liveUserUid, liveUserRole, liveUserActive]);
+    const unsubProjects = subscribeLiveProjectStreams(
+      {
+        uid: liveUser.uid,
+        isAdmin: liveUser.role === 'admin',
+        includeFinancialCollections: liveFinancialReadAllowed,
+        includeCollectionSchedules: liveUser.role === 'admin' || liveFinancialReadAllowed || true,
+      },
+      {
+        onProjects: (items) => setLiveProjects(items),
+        onMemberships: (items) => setLiveProjectMemberships(items),
+        onMilestones: (items) => setLiveProjectMilestones(items),
+        onTasks: (items) => setLiveProjectTasks(items),
+        onDeadlineRequests: (items) => setLiveDeadlineRequests(items),
+        onCollectionSchedules: (items) => setLiveCollectionSchedules(items),
+        onForecastChanges: (items) => setLiveForecastChanges(items),
+        onProgressHistory: (items) => setLiveProgressHistory(items),
+        onTypeOverrides: (items) => setLiveTypeOverrides(items),
+        onRetainerExceptions: (items) => setLiveRetainerExceptions(items),
+        onRetainerRenewals: (items) => setLiveRetainerRenewals(items),
+        onMemberInviteRequests: (items) => setLiveMemberInviteRequests(items),
+      },
+    );
+    return () => {
+      unsubIam();
+      unsubProjects();
+    };
+  }, [mode, liveAuthIdentity?.uid, liveUser, liveUserUid, liveUserRole, liveUserActive, liveFinancialReadAllowed]);
 
-  // Tự động tải đầy đủ 5 bảng sổ cái theo phân trang con trỏ khi vào Live Mode hoặc khi phiên bản đã công bố thay đổi
+  // Tự động tải đầy đủ các bảng sổ cái thuộc phạm vi quyền qua phân trang con trỏ khi vào Live Mode hoặc khi phiên bản đã công bố thay đổi
   useEffect(() => {
-    if (mode !== 'live' || !liveUserUid || !liveUserActive) return;
+    if (mode !== 'live' || !liveUserUid || !liveUserActive || !liveAnyLedgerReadAllowed) return;
     reloadFullLiveLedgers(true);
   }, [
     mode,
     liveUserUid,
     liveUserActive,
+    liveAnyLedgerReadAllowed,
     liveSyncState?.publishedSyncVersion,
     liveWorkspace.sheetSyncVersion,
     liveReportAggregate?.updatedAt,
@@ -1980,6 +2608,18 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   );
 
   const cfoAnalytics = useMemo<CfoMasterAnalyticsResult>(() => {
+    const activeSchedules =
+      mode === 'live' ? liveCollectionSchedules : demoState.collectionSchedules ?? [];
+    const activeOverrides =
+      mode === 'live' ? liveReconciliationOverrides : demoState.reconciliationOverrides ?? [];
+    const projectCollectionSchedules: ProjectForecastScheduleInput[] = activeSchedules.map((s) => ({
+      contractId: s.contractId,
+      installmentCode: s.installmentCode,
+      effectiveForecastDate: s.effectiveForecastDate,
+      leadExpectedCollectionDate: s.leadExpectedCollectionDate,
+      originalPaymentDueDate: s.originalPaymentDueDate,
+      pendingApproval: Boolean(s.pendingApprovalChangeId),
+    }));
     return computeCfoMasterAnalytics({
       workspace,
       contracts,
@@ -2000,8 +2640,15 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       cfoSafetyBufferAmount,
       idleCashPolicy,
       sharedFundIncludedInBookCash: true,
+      projectCollectionSchedules,
+      reconciliationOverrides: activeOverrides,
     });
   }, [
+    mode,
+    liveCollectionSchedules,
+    demoState.collectionSchedules,
+    liveReconciliationOverrides,
+    demoState.reconciliationOverrides,
     workspace,
     contracts,
     expenses,
@@ -2607,6 +3254,87 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           setLiveReceiptAllocations(afterSnapshot.receiptAllocations);
           setLiveInvestments(afterSnapshot.investments);
           setLiveCompleteness(afterSnapshot.completeness);
+
+          // Bảo toàn 100% dữ liệu vận hành Project & phát hiện xung đột ngày thu gốc với Google Sheets (Section 15)
+          const preserved = preserveProjectOperationalDataOnSheetSync({
+            syncedContracts: afterSnapshot.contracts,
+            existingProjects: liveProjects,
+            existingMemberships: liveProjectMemberships,
+            existingTasks: liveProjectTasks,
+            existingSchedules: liveCollectionSchedules,
+          });
+          // V3.0 Section 4: Tự động tiếp nhận hợp đồng mới (cả RETAINER và PROJECT), đối khớp chính xác Người phụ trách, chống trùng
+          const intakeSynced = reconcileContractsToIntakeProjects({
+            contracts: afterSnapshot.contracts,
+            existingProjects: preserved.preservedProjects,
+            members: liveV22Members,
+            contractTypeOverrides: liveTypeOverrides,
+            actorUid: liveUser?.uid || 'system-sync',
+          });
+          if (preserved.conflicts.length > 0 || intakeSynced.newlyCreatedProjects.length > 0) {
+            setLiveProjects(intakeSynced.projects);
+            setLiveCollectionSchedules(preserved.preservedSchedules);
+            for (const newProj of intakeSynced.newlyCreatedProjects) {
+              void saveLiveProject(newProj);
+              if (newProj.leadAcceptanceStatus === 'PENDING_LEAD_ACCEPTANCE' && newProj.invitedLeadUid) {
+                void saveLiveNotification({
+                  id: `notif_intake_${newProj.id}`,
+                  workspaceId: 'kna-main',
+                  recipientUid: newProj.invitedLeadUid,
+                  eventType: 'role_changed',
+                  priority: 'high',
+                  title: `Hợp đồng mới chờ bạn nhận phụ trách · ${newProj.contractCode}`,
+                  summary: `${newProj.customerName} (${newProj.contractClass === 'RETAINER' ? 'Tư vấn thường xuyên' : 'Project'}). Mở "Hợp đồng tôi phụ trách" để xác nhận Nhận phụ trách hoặc Báo giao nhầm.`,
+                  read: false,
+                  targetTab: 'my_projects',
+                  targetRecordId: newProj.id,
+                  requiredModule: 'contracts',
+                  channel: 'in_app',
+                  createdAt: new Date().toISOString(),
+                });
+              } else {
+                void saveLiveNotification({
+                  id: `notif_intake_admin_${newProj.id}`,
+                  workspaceId: 'kna-main',
+                  recipientUid:
+                    liveV22Members.find((m) => isDesignatedRootAdminEmail(m.email))?.uid ||
+                    liveUser?.uid ||
+                    'demo-admin',
+                  eventType: 'data_quality_alert',
+                  priority: 'medium',
+                  title: `Hợp đồng mới cần Admin xác nhận Lead · ${newProj.contractCode}`,
+                  summary: `Người phụ trách trên Google Sheets ("${newProj.matchedOwnerText || 'Trống'}") chưa khớp chính xác tài khoản hệ thống. Vào Phê duyệt để xác nhận Lead.`,
+                  read: false,
+                  targetTab: 'approvals',
+                  targetRecordId: newProj.id,
+                  requiredModule: 'contracts',
+                  channel: 'in_app',
+                  createdAt: new Date().toISOString(),
+                });
+              }
+            }
+            for (const conflict of preserved.conflicts) {
+              const conflictNotice: IamNotificationRecord = {
+                id: `notif_syncconf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+                workspaceId: 'kna-main',
+                recipientUid:
+                  liveV22Members.find((m) => isDesignatedRootAdminEmail(m.email))?.uid ||
+                  liveUser?.uid ||
+                  'demo-admin',
+                eventType: 'data_quality_alert',
+                title: `Xung đột đồng bộ Google Sheets · ${conflict.contractCode}`,
+                summary: conflict.summary,
+                priority: conflict.severity === 'danger' ? 'high' : 'medium',
+                read: false,
+                targetTab: 'project_control',
+                targetRecordId: conflict.contractId,
+                requiredModule: 'contracts',
+                channel: 'in_app',
+                createdAt: new Date().toISOString(),
+              };
+              void saveLiveNotification(conflictNotice);
+            }
+          }
           allFirestoreComplete = Object.values(afterSnapshot.completeness).every(
             (c) => c.isComplete,
           );
@@ -2967,6 +3695,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 
   const resetDemoData = useCallback(() => {
     window.localStorage.removeItem(DEMO_STORAGE_KEY);
+    const demoProjectBundle = buildDemoProjectBundle();
     setDemoState({
       workspace: structuredClone(DEMO_WORKSPACE),
       contracts: structuredClone(DEMO_CONTRACTS),
@@ -2983,12 +3712,36 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       allowedEmails: structuredClone(DEMO_ALLOWED_EMAILS),
       syncBatches: structuredClone(DEMO_SYNC_BATCHES),
       businessKeys: buildInitialDemoBusinessKeys(),
-      users: structuredClone(DEMO_USERS),
+      users: [...structuredClone(DEMO_USERS), ...structuredClone(DEMO_PROJECT_USERS)],
       activeDemoUid: DEMO_USERS[0].uid,
       dashboardLayouts: {
         [DEMO_USERS[0].uid]: buildDefaultLayout(DEMO_USERS[0].uid, 'executive'),
       },
+      v22Members: [...buildDemoV22Members(), ...buildDemoProjectV22Members()],
+      v22Invitations: [],
+      v22AccessRequests: buildDemoV22AccessRequests(),
+      v22ApprovalRequests: buildDemoV22ApprovalRequests(),
+      v22ApprovalPolicies: buildDefaultKnaApprovalPolicies(),
+      v22Notifications: [
+        ...demoProjectBundle.projectDemoNotifications,
+        ...buildDemoV22Notifications(),
+      ],
+      v22AuditLogs: buildDemoV22AuditLogs(),
+      projects: demoProjectBundle.projects,
+      projectMemberships: demoProjectBundle.projectMemberships,
+      projectMilestones: demoProjectBundle.projectMilestones,
+      projectTasks: demoProjectBundle.projectTasks,
+      deadlineChangeRequests: demoProjectBundle.deadlineChangeRequests,
+      collectionSchedules: demoProjectBundle.collectionSchedules,
+      collectionForecastChanges: demoProjectBundle.collectionForecastChanges,
+      projectProgressHistory: demoProjectBundle.projectProgressHistory,
+      contractTypeOverrides: demoProjectBundle.contractTypeOverrides,
+      retainerPeriodExceptions: demoProjectBundle.retainerPeriodExceptions,
+      retainerRenewals: demoProjectBundle.retainerRenewals,
+      memberInviteRequests: demoProjectBundle.memberInviteRequests,
+      projectReminderSettings: demoProjectBundle.projectReminderSettings,
     });
+    setActiveProjectWorkspace(null);
     setEntityFilter('ALL');
     setCutoffDateOverride(null);
     setSelectedYearOverride(null);
@@ -4768,9 +5521,20 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       mode === 'live'
         ? liveV22Notifications
         : demoState.v22Notifications ?? buildDemoV22Notifications();
-    // Luôn cô lập thông báo theo đúng recipientUid
-    return raw.filter((n) => n.recipientUid === uid);
-  }, [mode, liveV22Notifications, demoState.v22Notifications, activeV22Member?.uid, currentUser.uid]);
+    const activeMemberships =
+      mode === 'live' ? liveProjectMemberships : demoState.projectMemberships ?? [];
+    // Luôn cô lập thông báo theo đúng recipientUid và lọc/khử số tiền theo quyền hiện hành (thu hồi ngay lập tức)
+    const own = raw.filter((n) => n.recipientUid === uid);
+    return projectSafeNotificationsForMember(own, activeV22Member, activeMemberships);
+  }, [
+    mode,
+    liveV22Notifications,
+    demoState.v22Notifications,
+    liveProjectMemberships,
+    demoState.projectMemberships,
+    activeV22Member,
+    currentUser.uid,
+  ]);
 
   const unreadNotificationsCount = useMemo(
     () => v22Notifications.filter((n) => !n.read).length,
@@ -5164,6 +5928,8 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       roles?: IamRoleId[];
       entityScopes?: string[];
       allEntitiesAllowed?: boolean;
+      allowedModules?: IamModuleId[];
+      allowedTabs?: string[];
       explicitAllows?: PermissionOverrideEntry[];
       explicitDenies?: PermissionOverrideEntry[];
       canExportData?: boolean;
@@ -5213,6 +5979,10 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
             ? []
             : input.entityScopes ?? target.entityScopes,
         allEntitiesAllowed: input.allEntitiesAllowed ?? target.allEntitiesAllowed,
+        allowedModules:
+          input.allowedModules !== undefined ? input.allowedModules : target.allowedModules,
+        allowedTabs:
+          input.allowedTabs !== undefined ? input.allowedTabs : target.allowedTabs,
         explicitAllows: input.explicitAllows ?? target.explicitAllows,
         explicitDenies: input.explicitDenies ?? target.explicitDenies,
         canExportData: input.canExportData ?? target.canExportData,
@@ -5312,6 +6082,8 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       title: string;
       requestedRole: IamRoleId;
       requestedEntities: string[];
+      requestedTabs?: SidebarTabId[];
+      requestedActions?: IamActionId[];
       reason: string;
       managerNote?: string;
     }) => {
@@ -5355,7 +6127,15 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         title: input.title.trim() || 'Nhân sự KNA',
         requestedRole: input.requestedRole,
         requestedEntityScopes: input.requestedEntities,
-        requestedModules: [],
+        requestedModules: (input.requestedTabs ?? []).flatMap(
+          (t) => SIDEBAR_TAB_MAP[t]?.mappedModules ?? [],
+        ),
+        ...(input.requestedTabs && input.requestedTabs.length > 0
+          ? { requestedTabs: input.requestedTabs }
+          : {}),
+        ...(input.requestedActions && input.requestedActions.length > 0
+          ? { requestedActions: input.requestedActions }
+          : {}),
         reason: fullReason,
         status: 'PENDING',
         submittedAt: now,
@@ -5477,9 +6257,36 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         updatedAt: now,
       };
 
-      const createdMember: WorkspaceMemberRecord | null =
-        nextStatus === 'APPROVED'
+      const existingRequesterMember = v22Members.find((m) => m.uid === reqItem.requesterUid);
+      let createdMember: WorkspaceMemberRecord | null = null;
+      if (nextStatus === 'APPROVED') {
+        const baseMember: WorkspaceMemberRecord = existingRequesterMember
           ? {
+              ...existingRequesterMember,
+              status: 'ACTIVE',
+              roles:
+                input.assignedRoles && input.assignedRoles.length > 0
+                  ? input.assignedRoles
+                  : existingRequesterMember.roles,
+              entityScopes:
+                input.allEntitiesAllowed === true
+                  ? []
+                  : input.assignedEntityScopes && input.assignedEntityScopes.length > 0
+                    ? Array.from(
+                        new Set([...existingRequesterMember.entityScopes, ...input.assignedEntityScopes]),
+                      )
+                    : existingRequesterMember.entityScopes,
+              allEntitiesAllowed:
+                input.allEntitiesAllowed !== undefined
+                  ? input.allEntitiesAllowed
+                  : existingRequesterMember.allEntitiesAllowed,
+              canExportData:
+                input.canExportData !== undefined
+                  ? input.canExportData
+                  : existingRequesterMember.canExportData,
+              updatedAt: now,
+            }
+          : {
               uid: reqItem.requesterUid,
               workspaceId: 'kna-main',
               email: normalizeEmail(reqItem.verifiedEmail),
@@ -5500,8 +6307,28 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
               invitedByUid: activeV22Member.uid,
               invitedByEmail: activeV22Member.email,
               updatedAt: now,
+            };
+
+        // Nếu đây là yêu cầu mở khóa tab cụ thể -> tự động mở khóa đúng các tab & quyền đã xin
+        let mergedMember = baseMember;
+        if (reqItem.requestedTabs && reqItem.requestedTabs.length > 0) {
+          const validActions = (reqItem.requestedActions ?? ['view']).filter((a): a is TabGranularActionId =>
+            ['view', 'create', 'edit', 'approve', 'reconcile', 'export'].includes(a),
+          );
+          for (const rawTab of reqItem.requestedTabs) {
+            if (rawTab in SIDEBAR_TAB_MAP) {
+              const patch = applyTabCheckboxChange({
+                member: mergedMember,
+                tabId: rawTab as SidebarTabId,
+                granted: true,
+                granularActions: validActions.length > 0 ? validActions : ['view'],
+              });
+              mergedMember = { ...mergedMember, ...patch, updatedAt: now };
             }
-          : null;
+          }
+        }
+        createdMember = mergedMember;
+      }
 
       if (mode === 'live') {
         await saveLiveAccessRequest(updatedReq);
@@ -5995,6 +6822,3254 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     }
   }, [v22Notifications, mode, activeV22Member?.uid, currentUser.uid]);
 
+  // ============================================================================
+  // CONTRACT CLASSIFICATION, RETAINER & PROJECT MANAGEMENT (P04 + FORECAST)
+  // ============================================================================
+
+  const defaultDemoProjectBundle = useMemo(() => buildDemoProjectBundle(), []);
+
+  const projects = useMemo<ProjectRecord[]>(
+    () => (mode === 'live' ? liveProjects : demoState.projects ?? defaultDemoProjectBundle.projects),
+    [mode, liveProjects, demoState.projects, defaultDemoProjectBundle.projects],
+  );
+
+  const projectMemberships = useMemo<ProjectMembership[]>(
+    () =>
+      mode === 'live'
+        ? liveProjectMemberships
+        : demoState.projectMemberships ?? defaultDemoProjectBundle.projectMemberships,
+    [mode, liveProjectMemberships, demoState.projectMemberships, defaultDemoProjectBundle.projectMemberships],
+  );
+
+  const projectMilestones = useMemo<ProjectMilestone[]>(
+    () =>
+      mode === 'live'
+        ? liveProjectMilestones
+        : demoState.projectMilestones ?? defaultDemoProjectBundle.projectMilestones,
+    [mode, liveProjectMilestones, demoState.projectMilestones, defaultDemoProjectBundle.projectMilestones],
+  );
+
+  const projectTasks = useMemo<ProjectTask[]>(
+    () =>
+      mode === 'live'
+        ? liveProjectTasks
+        : demoState.projectTasks ?? defaultDemoProjectBundle.projectTasks,
+    [mode, liveProjectTasks, demoState.projectTasks, defaultDemoProjectBundle.projectTasks],
+  );
+
+  const deadlineChangeRequests = useMemo<DeadlineChangeRequest[]>(
+    () =>
+      mode === 'live'
+        ? liveDeadlineRequests
+        : demoState.deadlineChangeRequests ?? defaultDemoProjectBundle.deadlineChangeRequests,
+    [mode, liveDeadlineRequests, demoState.deadlineChangeRequests, defaultDemoProjectBundle.deadlineChangeRequests],
+  );
+
+  const collectionSchedules = useMemo<ContractCollectionSchedule[]>(
+    () =>
+      mode === 'live'
+        ? liveCollectionSchedules
+        : demoState.collectionSchedules ?? defaultDemoProjectBundle.collectionSchedules,
+    [mode, liveCollectionSchedules, demoState.collectionSchedules, defaultDemoProjectBundle.collectionSchedules],
+  );
+
+  const collectionForecastChanges = useMemo<CollectionForecastChange[]>(
+    () =>
+      mode === 'live'
+        ? liveForecastChanges
+        : demoState.collectionForecastChanges ?? defaultDemoProjectBundle.collectionForecastChanges,
+    [mode, liveForecastChanges, demoState.collectionForecastChanges, defaultDemoProjectBundle.collectionForecastChanges],
+  );
+
+  const projectProgressHistory = useMemo<ProjectProgressHistory[]>(
+    () =>
+      mode === 'live'
+        ? liveProgressHistory
+        : demoState.projectProgressHistory ?? defaultDemoProjectBundle.projectProgressHistory,
+    [mode, liveProgressHistory, demoState.projectProgressHistory, defaultDemoProjectBundle.projectProgressHistory],
+  );
+
+  const contractTypeOverrides = useMemo<ContractTypeOverrideRecord[]>(
+    () =>
+      mode === 'live'
+        ? liveTypeOverrides
+        : demoState.contractTypeOverrides ?? defaultDemoProjectBundle.contractTypeOverrides,
+    [mode, liveTypeOverrides, demoState.contractTypeOverrides, defaultDemoProjectBundle.contractTypeOverrides],
+  );
+
+  const retainerPeriodExceptions = useMemo<RetainerPeriodException[]>(
+    () =>
+      mode === 'live'
+        ? liveRetainerExceptions
+        : demoState.retainerPeriodExceptions ?? defaultDemoProjectBundle.retainerPeriodExceptions,
+    [mode, liveRetainerExceptions, demoState.retainerPeriodExceptions, defaultDemoProjectBundle.retainerPeriodExceptions],
+  );
+
+  const retainerRenewals = useMemo<RetainerRenewalRecord[]>(
+    () =>
+      mode === 'live'
+        ? liveRetainerRenewals
+        : demoState.retainerRenewals ?? defaultDemoProjectBundle.retainerRenewals,
+    [mode, liveRetainerRenewals, demoState.retainerRenewals, defaultDemoProjectBundle.retainerRenewals],
+  );
+
+  const memberInviteRequests = useMemo<MemberInviteRequestByLead[]>(
+    () =>
+      mode === 'live'
+        ? liveMemberInviteRequests
+        : demoState.memberInviteRequests ?? defaultDemoProjectBundle.memberInviteRequests,
+    [mode, liveMemberInviteRequests, demoState.memberInviteRequests, defaultDemoProjectBundle.memberInviteRequests],
+  );
+
+  const projectReminderSettings = useMemo<ProjectReminderSettings>(
+    () =>
+      mode === 'live'
+        ? liveReminderSettings
+        : demoState.projectReminderSettings ?? defaultDemoProjectBundle.projectReminderSettings,
+    [mode, liveReminderSettings, demoState.projectReminderSettings, defaultDemoProjectBundle.projectReminderSettings],
+  );
+
+  const reconciliationOverrides = useMemo<ReconciliationAllocationOverride[]>(
+    () =>
+      mode === 'live'
+        ? liveReconciliationOverrides
+        : demoState.reconciliationOverrides ?? [],
+    [mode, liveReconciliationOverrides, demoState.reconciliationOverrides],
+  );
+
+  const projectForecastInputs = useMemo<ProjectForecastScheduleInput[]>(
+    () =>
+      collectionSchedules.map((s) => ({
+        contractId: s.contractId,
+        installmentCode: s.installmentCode,
+        effectiveForecastDate: s.effectiveForecastDate,
+        leadExpectedCollectionDate: s.leadExpectedCollectionDate,
+        originalPaymentDueDate: s.originalPaymentDueDate,
+        pendingApproval: Boolean(s.pendingApprovalChangeId),
+      })),
+    [collectionSchedules],
+  );
+
+  const activeFunctionalPermissions = useMemo<FunctionalPermissionCode[]>(
+    () => resolveFunctionalPermissions(activeV22Member, projectMemberships),
+    [activeV22Member, projectMemberships],
+  );
+
+  const isActiveMemberP04Only = useMemo<boolean>(
+    () => isP04OnlyMember(activeV22Member, projectMemberships),
+    [activeV22Member, projectMemberships],
+  );
+
+  const openProjectWorkspace = useCallback(
+    (projectId: string, initialTab?: ProjectWorkspaceTabId) => {
+      setActiveProjectWorkspace({ projectId, initialTab });
+    },
+    [],
+  );
+
+  const closeProjectWorkspace = useCallback(() => {
+    setActiveProjectWorkspace(null);
+  }, []);
+
+  const rootAdminUid = useMemo(
+    () =>
+      v22Members.find((m) => isDesignatedRootAdminEmail(m.email))?.uid ||
+      (mode === 'demo' ? 'demo-admin' : liveUser?.uid || 'demo-admin'),
+    [v22Members, mode, liveUser?.uid],
+  );
+
+  const appendProjectHistory = useCallback(
+    async (entry: Omit<ProjectProgressHistory, 'id' | 'workspaceId' | 'actorUid' | 'actorName' | 'createdAt'>) => {
+      const full: ProjectProgressHistory = {
+        ...entry,
+        id: `pph_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        workspaceId: 'kna-main',
+        actorUid: activeV22Member?.uid || currentUser.uid,
+        actorName: activeV22Member?.displayName || currentUser.displayName,
+        createdAt: new Date().toISOString(),
+      };
+      if (mode === 'live') {
+        await appendLiveProjectProgressHistory(full);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          projectProgressHistory: [full, ...(prev.projectProgressHistory ?? [])].slice(0, 500),
+        }));
+      }
+    },
+    [activeV22Member?.uid, activeV22Member?.displayName, currentUser.uid, currentUser.displayName, mode],
+  );
+
+  const classifyContractManually = useCallback(
+    async (input: { contractId: string; classifiedAs: 'RETAINER' | 'PROJECT'; reason?: string }) => {
+      if (!isSoleSystemAdmin(activeV22Member)) {
+        return { ok: false, message: 'Chỉ Admin mới có quyền xác minh phân loại hợp đồng.' };
+      }
+      const contract = contracts.find((c) => c.id === input.contractId);
+      if (!contract) return { ok: false, message: 'Không tìm thấy hợp đồng.' };
+      const record: ContractTypeOverrideRecord = {
+        contractId: contract.id,
+        contractCode: contract.code,
+        classifiedAs: input.classifiedAs,
+        verifiedByUid: activeV22Member!.uid,
+        verifiedByEmail: activeV22Member!.email,
+        verifiedAt: new Date().toISOString(),
+        reason: input.reason?.trim() || undefined,
+      };
+      if (mode === 'live') {
+        await saveLiveContractTypeOverride(record);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          contractTypeOverrides: [
+            record,
+            ...(prev.contractTypeOverrides ?? []).filter((o) => o.contractId !== contract.id),
+          ],
+        }));
+      }
+      await recordIamAudit({
+        action: 'permission_override_changed',
+        targetType: 'workspace',
+        targetId: contract.id,
+        entityId: contract.entityId,
+        reason: `Admin phân loại hợp đồng ${contract.code} → ${input.classifiedAs}${input.reason ? ` (${input.reason})` : ''}`,
+      });
+      notify('success', `Đã phân loại ${contract.code} thành ${input.classifiedAs === 'RETAINER' ? 'Tư vấn thường xuyên' : 'Project'}.`);
+      return { ok: true, message: 'Phân loại hợp đồng thành công.' };
+    },
+    [activeV22Member, contracts, mode, recordIamAudit, notify],
+  );
+
+  const upsertRetainerPeriodException = useCallback(
+    async (input: {
+      contractId: string;
+      periodMonthKey: string;
+      overrideDueDate?: string;
+      overrideAmount?: number;
+      status: 'active' | 'paused' | 'waived';
+      reason: string;
+    }) => {
+      if (!isSoleSystemAdmin(activeV22Member)) {
+        return { ok: false, message: 'Chỉ Admin mới có quyền cập nhật ngoại lệ kỳ thu Tư vấn thường xuyên.' };
+      }
+      if (!input.reason.trim()) {
+        return { ok: false, message: 'Vui lòng nhập lý do điều chỉnh ngoại lệ kỳ thu.' };
+      }
+      const record: RetainerPeriodException = {
+        id: `${input.contractId}__${input.periodMonthKey}`,
+        contractId: input.contractId,
+        periodMonthKey: input.periodMonthKey,
+        overrideDueDate: input.overrideDueDate?.trim() || undefined,
+        overrideAmount: typeof input.overrideAmount === 'number' ? input.overrideAmount : undefined,
+        status: input.status,
+        reason: input.reason.trim(),
+        updatedByUid: activeV22Member!.uid,
+        updatedByEmail: activeV22Member!.email,
+        updatedAt: new Date().toISOString(),
+      };
+      if (mode === 'live') {
+        await saveLiveRetainerPeriodException(record);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          retainerPeriodExceptions: [
+            record,
+            ...(prev.retainerPeriodExceptions ?? []).filter((e) => e.id !== record.id),
+          ],
+        }));
+      }
+      notify('success', `Đã lưu ngoại lệ kỳ ${input.periodMonthKey}.`);
+      return { ok: true, message: 'Đã lưu ngoại lệ kỳ thu.' };
+    },
+    [activeV22Member, mode, notify],
+  );
+
+  const confirmRetainerRenewal = useCallback(
+    async (input: {
+      contractId: string;
+      renewedEndDate: string;
+      renewedPeriodicAmount?: number;
+      note?: string;
+    }) => {
+      if (!isSoleSystemAdmin(activeV22Member)) {
+        return { ok: false, message: 'Chỉ Admin mới có quyền xác nhận gia hạn hợp đồng.' };
+      }
+      if (!isValidCalendarDate(input.renewedEndDate)) {
+        return { ok: false, message: 'Ngày hết hạn gia hạn không hợp lệ.' };
+      }
+      const record: RetainerRenewalRecord = {
+        contractId: input.contractId,
+        renewedEndDate: input.renewedEndDate,
+        renewedPeriodicAmount:
+          typeof input.renewedPeriodicAmount === 'number' && input.renewedPeriodicAmount > 0
+            ? input.renewedPeriodicAmount
+            : undefined,
+        note: input.note?.trim() || undefined,
+        confirmedByUid: activeV22Member!.uid,
+        confirmedByEmail: activeV22Member!.email,
+        confirmedAt: new Date().toISOString(),
+      };
+      if (mode === 'live') {
+        await saveLiveRetainerRenewal(record);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          retainerRenewals: [
+            record,
+            ...(prev.retainerRenewals ?? []).filter((r) => r.contractId !== record.contractId),
+          ],
+        }));
+      }
+      notify('success', `Đã xác nhận gia hạn hợp đồng đến ${input.renewedEndDate}.`);
+      return { ok: true, message: 'Đã xác nhận gia hạn.' };
+    },
+    [activeV22Member, mode, notify],
+  );
+
+  const assignProjectLead = useCallback(
+    async (input: {
+      contractId: string;
+      leadUid: string;
+      memberUids?: string[];
+      startDate?: string;
+      targetDeadline?: string;
+      canViewInstallmentAmounts?: boolean;
+      canViewContractTotal?: boolean;
+      notes?: string;
+    }) => {
+      if (!canAssignProjectLead(activeV22Member)) {
+        return { ok: false, message: 'Chỉ Admin mới được chỉ định Project Lead cho hợp đồng.' };
+      }
+      const contract = contracts.find((c) => c.id === input.contractId);
+      if (!contract) return { ok: false, message: 'Không tìm thấy hợp đồng Project.' };
+      const leadMember = v22Members.find((m) => m.uid === input.leadUid && m.status === 'ACTIVE');
+      if (!leadMember) {
+        return { ok: false, message: 'Thành viên được chọn làm Lead chưa ở trạng thái ACTIVE.' };
+      }
+
+      const now = new Date().toISOString();
+      const projectId = `proj_${contract.id}`;
+      const existing = projects.find((p) => p.id === projectId || p.contractId === contract.id);
+
+      const normClass = classifyContractRecord(contract, undefined, contractTypeOverrides);
+      const nextProject: ProjectRecord = {
+        id: existing?.id ?? projectId,
+        workspaceId: 'kna-main',
+        contractId: contract.id,
+        contractCode: contract.code,
+        contractClass: existing?.contractClass ?? (normClass === 'RETAINER' ? 'RETAINER' : 'PROJECT'),
+        entityId: contract.entityId,
+        department: contract.department || 'Triển khai',
+        customerName: contract.counterparty,
+        serviceName: contract.serviceDetail || contract.serviceGroup || contract.title,
+        title: contract.title,
+        status: existing?.status === 'PLANNING' ? 'IN_PROGRESS' : (existing?.status ?? 'IN_PROGRESS'),
+        startDate: input.startDate || existing?.startDate || contract.effectiveDate || referenceDateISO,
+        targetDeadline: input.targetDeadline ?? existing?.targetDeadline ?? contract.endDate ?? '',
+        leadUid: leadMember.uid,
+        leadEmail: leadMember.email,
+        leadName: leadMember.displayName,
+        leadAcceptanceStatus: 'ACCEPTED',
+        invitedLeadUid: leadMember.uid,
+        invitedLeadEmail: leadMember.email,
+        invitedLeadName: leadMember.displayName,
+        leadAcceptedAt: now,
+        leadMisassignedReason: undefined,
+        isLockedByAdmin: existing?.isLockedByAdmin ?? false,
+        forecastUpdatePolicy: existing?.forecastUpdatePolicy ?? DEFAULT_COLLECTION_FORECAST_POLICY,
+        clientAcceptanceStatus: existing?.clientAcceptanceStatus ?? 'NOT_STARTED',
+        paymentEligibilityStatus: existing?.paymentEligibilityStatus ?? 'NOT_ELIGIBLE',
+        driveFolderUrl: existing?.driveFolderUrl ?? contract.folderUrl,
+        notes: input.notes !== undefined ? input.notes : existing?.notes,
+        createdByUid: existing?.createdByUid ?? activeV22Member!.uid,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
+
+      const leadMembership: ProjectMembership = {
+        id: `${nextProject.id}__${leadMember.uid}`,
+        workspaceId: 'kna-main',
+        projectId: nextProject.id,
+        contractId: contract.id,
+        uid: leadMember.uid,
+        email: leadMember.email,
+        displayName: leadMember.displayName,
+        role: 'PROJECT_LEAD',
+        canViewInstallmentAmounts: Boolean(input.canViewInstallmentAmounts),
+        canViewContractTotal: Boolean(input.canViewContractTotal),
+        active: true,
+        assignedByUid: activeV22Member!.uid,
+        assignedByEmail: activeV22Member!.email,
+        assignedAt: now,
+        updatedAt: now,
+      };
+
+      const extraMemberships: ProjectMembership[] = [];
+      for (const uid of input.memberUids ?? []) {
+        if (uid === leadMember.uid) continue;
+        const m = v22Members.find((item) => item.uid === uid && item.status === 'ACTIVE');
+        if (!m) continue;
+        extraMemberships.push({
+          id: `${nextProject.id}__${m.uid}`,
+          workspaceId: 'kna-main',
+          projectId: nextProject.id,
+          contractId: contract.id,
+          uid: m.uid,
+          email: m.email,
+          displayName: m.displayName,
+          role: 'PROJECT_ASSIGNEE',
+          canViewInstallmentAmounts: false,
+          canViewContractTotal: false,
+          active: true,
+          assignedByUid: activeV22Member!.uid,
+          assignedByEmail: activeV22Member!.email,
+          assignedAt: now,
+          updatedAt: now,
+        });
+      }
+
+      // Khởi tạo CollectionSchedule cho từng đợt của hợp đồng nếu chưa có
+      const newSchedules: ContractCollectionSchedule[] = [];
+      for (const inst of contract.installments) {
+        const schId = buildCollectionScheduleId(contract.id, inst.code);
+        if (!collectionSchedules.some((s) => s.id === schId)) {
+          newSchedules.push({
+            id: schId,
+            workspaceId: 'kna-main',
+            projectId: nextProject.id,
+            contractId: contract.id,
+            contractCode: contract.code,
+            entityId: contract.entityId,
+            installmentCode: inst.code,
+            installmentLabel: inst.label,
+            linkType: 'ACCEPTANCE',
+            linkedTaskIds: [],
+            linkedMilestoneIds: [],
+            paymentConditionNote: contract.paymentTermsRule || '',
+            originalWorkDeadline: '',
+            currentWorkDeadline: '',
+            estimatedCompletionDate: '',
+            actualCompletionDate: '',
+            estimatedAcceptanceDate: '',
+            actualAcceptanceDate: '',
+            originalPaymentDueDate: inst.dueDate || '',
+            leadExpectedCollectionDate: '',
+            approvedCollectionDate: '',
+            effectiveForecastDate: inst.dueDate || '',
+            actualReceiptDate: '',
+            clientAcceptanceStatus: 'NOT_STARTED',
+            paymentEligibilityStatus: 'NOT_ELIGIBLE',
+            certaintyLevel: inst.dueDate ? 'MEDIUM' : 'LOW',
+            updatedByUid: activeV22Member!.uid,
+            updatedByEmail: activeV22Member!.email,
+            updatedAt: now,
+          });
+        }
+      }
+
+      const allNewMems = [leadMembership, ...extraMemberships];
+
+      if (mode === 'live') {
+        await saveLiveProject(nextProject);
+        await Promise.all(allNewMems.map((m) => saveLiveProjectMembership(m)));
+        await Promise.all(newSchedules.map((s) => saveLiveCollectionSchedule(s)));
+      } else {
+        setDemoState((prev) => {
+          const prevProjects = prev.projects ?? defaultDemoProjectBundle.projects;
+          const prevMems = prev.projectMemberships ?? defaultDemoProjectBundle.projectMemberships;
+          const prevSchedules = prev.collectionSchedules ?? defaultDemoProjectBundle.collectionSchedules;
+          const newIds = new Set(allNewMems.map((m) => m.id));
+          // Hạ vai trò Lead cũ nếu đổi Lead sang người khác
+          const updatedOldMems = prevMems.map((m) =>
+            m.projectId === nextProject.id && m.role === 'PROJECT_LEAD' && m.uid !== leadMember.uid
+              ? { ...m, role: 'PROJECT_ASSIGNEE' as const, canViewContractTotal: false, canViewInstallmentAmounts: false, updatedAt: now }
+              : m,
+          );
+          return {
+            ...prev,
+            projects: [nextProject, ...prevProjects.filter((p) => p.id !== nextProject.id)],
+            projectMemberships: [
+              ...allNewMems,
+              ...updatedOldMems.filter((m) => !newIds.has(m.id)),
+            ],
+            collectionSchedules: [...prevSchedules, ...newSchedules],
+          };
+        });
+      }
+
+      await appendProjectHistory({
+        projectId: nextProject.id,
+        contractId: contract.id,
+        eventType: 'lead_assigned',
+        summary: `Admin chỉ định ${leadMember.displayName} làm Project Lead${extraMemberships.length > 0 ? ` cùng ${extraMemberships.length} chuyên viên tham gia` : ''}.`,
+      });
+
+      await pushIamNotification({
+        recipientUid: leadMember.uid,
+        eventType: 'role_changed',
+        priority: 'high',
+        title: `Bạn được chỉ định làm Lead · ${contract.code}`,
+        summary: `Admin đã giao phụ trách dự án ${contract.code} (${contract.counterparty}). Mở "Dự án tôi phụ trách" để tạo công việc và quản lý lịch thu.`,
+        targetTab: 'my_projects',
+        targetRecordId: nextProject.id,
+        requiredModule: 'contracts',
+      });
+
+      await recordIamAudit({
+        action: 'role_changed',
+        targetType: 'member',
+        targetId: `${nextProject.id}:${leadMember.uid}`,
+        entityId: contract.entityId,
+        reason: `Chỉ định Project Lead cho ${contract.code} → ${leadMember.email}`,
+      });
+
+      notify('success', `Đã chỉ định ${leadMember.displayName} làm Project Lead của ${contract.code}.`);
+      return { ok: true, message: 'Chỉ định Lead thành công.', project: nextProject };
+    },
+    [
+      activeV22Member,
+      contracts,
+      v22Members,
+      projects,
+      collectionSchedules,
+      referenceDateISO,
+      mode,
+      defaultDemoProjectBundle,
+      appendProjectHistory,
+      pushIamNotification,
+      recordIamAudit,
+      notify,
+    ],
+  );
+
+  const revokeProjectMembership = useCallback(
+    async (input: { projectId: string; targetUid: string; reason?: string }) => {
+      if (!isSoleSystemAdmin(activeV22Member)) {
+        return { ok: false, message: 'Chỉ Admin mới được thu hồi quyền truy cập Project.' };
+      }
+      const target = projectMemberships.find(
+        (m) => m.projectId === input.projectId && m.uid === input.targetUid && m.active,
+      );
+      if (!target) return { ok: false, message: 'Không tìm thấy thành viên đang hoạt động trong Project.' };
+      const now = new Date().toISOString();
+      const updatedMem: ProjectMembership = {
+        ...target,
+        active: false,
+        canViewContractTotal: false,
+        canViewInstallmentAmounts: false,
+        revokedAt: now,
+        revokedByUid: activeV22Member!.uid,
+        updatedAt: now,
+      };
+      const proj = projects.find((p) => p.id === input.projectId);
+      const updatedProj =
+        proj && proj.leadUid === input.targetUid
+          ? { ...proj, leadUid: null, leadEmail: null, leadName: null, updatedAt: now }
+          : null;
+
+      if (mode === 'live') {
+        await saveLiveProjectMembership(updatedMem);
+        if (updatedProj) await saveLiveProject(updatedProj);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          projectMemberships: (prev.projectMemberships ?? defaultDemoProjectBundle.projectMemberships).map((m) =>
+            m.id === updatedMem.id ? updatedMem : m,
+          ),
+          projects: updatedProj
+            ? (prev.projects ?? defaultDemoProjectBundle.projects).map((p) =>
+                p.id === updatedProj.id ? updatedProj : p,
+              )
+            : prev.projects,
+        }));
+      }
+
+      if (proj) {
+        await appendProjectHistory({
+          projectId: proj.id,
+          contractId: proj.contractId,
+          eventType: 'lead_revoked',
+          summary: `Thu hồi vai trò ${target.role === 'PROJECT_LEAD' ? 'Quản lý dự án (Lead)' : 'Chuyên viên thực hiện'} của ${target.displayName} (giữ nguyên toàn bộ lịch sử công việc).${input.reason ? ` Lý do: ${input.reason}` : ''}`,
+        });
+      }
+      notify('info', `Đã thu hồi quyền của ${target.displayName} khỏi dự án. Lịch sử công việc vẫn được bảo toàn.`);
+      return { ok: true, message: 'Đã thu hồi quyền khỏi Project.' };
+    },
+    [activeV22Member, projectMemberships, projects, mode, defaultDemoProjectBundle, appendProjectHistory, notify],
+  );
+
+  const toggleProjectAdminLock = useCallback(
+    async (projectId: string, locked: boolean, reason?: string) => {
+      if (!isSoleSystemAdmin(activeV22Member)) {
+        notify('error', 'Chỉ Admin mới được khóa/mở khóa cập nhật Project.');
+        return;
+      }
+      const proj = projects.find((p) => p.id === projectId);
+      if (!proj) return;
+      const updated: ProjectRecord = { ...proj, isLockedByAdmin: locked, updatedAt: new Date().toISOString() };
+      if (mode === 'live') {
+        await saveLiveProject(updated);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          projects: (prev.projects ?? defaultDemoProjectBundle.projects).map((p) =>
+            p.id === updated.id ? updated : p,
+          ),
+        }));
+      }
+      await appendProjectHistory({
+        projectId: proj.id,
+        contractId: proj.contractId,
+        eventType: 'admin_lock_changed',
+        summary: locked
+          ? `Admin đã KHÓA cập nhật dự án.${reason ? ` Lý do: ${reason}` : ''}`
+          : 'Admin đã MỞ KHÓA cập nhật dự án.',
+      });
+      notify('info', locked ? `Đã khóa cập nhật dự án ${proj.contractCode}.` : `Đã mở khóa dự án ${proj.contractCode}.`);
+    },
+    [activeV22Member, projects, mode, defaultDemoProjectBundle, appendProjectHistory, notify],
+  );
+
+  const updateProjectForecastPolicy = useCallback(
+    async (projectId: string, policy: CollectionForecastPolicy) => {
+      if (!isSoleSystemAdmin(activeV22Member)) {
+        notify('error', 'Chỉ Admin mới được thay đổi chính sách cập nhật ngày dự báo thu.');
+        return;
+      }
+      const proj = projects.find((p) => p.id === projectId);
+      if (!proj) return;
+      const updated: ProjectRecord = { ...proj, forecastUpdatePolicy: policy, updatedAt: new Date().toISOString() };
+      if (mode === 'live') {
+        await saveLiveProject(updated);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          projects: (prev.projects ?? defaultDemoProjectBundle.projects).map((p) =>
+            p.id === updated.id ? updated : p,
+          ),
+        }));
+      }
+      notify(
+        'success',
+        policy === 'ADMIN_APPROVAL_REQUIRED'
+          ? `Đã bật chế độ Admin duyệt trước khi cập nhật Forecast 13T cho ${proj.contractCode}.`
+          : `Đã bật chế độ Lead cập nhật trực tiếp + thông báo Admin cho ${proj.contractCode}.`,
+      );
+    },
+    [activeV22Member, projects, mode, defaultDemoProjectBundle, notify],
+  );
+
+  const updateProjectReminderSettings = useCallback(
+    (settings: ProjectReminderSettings) => {
+      if (!isSoleSystemAdmin(activeV22Member)) {
+        notify('error', 'Chỉ Admin mới được cấu hình ngưỡng nhắc việc hệ thống.');
+        return;
+      }
+      const clean: ProjectReminderSettings = {
+        upcomingDeadlineDays: Math.max(1, Math.min(30, Number(settings.upcomingDeadlineDays) || 3)),
+        unacceptedTaskDays: Math.max(1, Math.min(14, Number(settings.unacceptedTaskDays) || 2)),
+        waitingClientDays: Math.max(1, Math.min(30, Number(settings.waitingClientDays) || 5)),
+        staleUpdateDays: Math.max(1, Math.min(30, Number(settings.staleUpdateDays) || 4)),
+        externalNotificationsEnabled: false,
+      };
+      if (mode === 'live') {
+        setLiveReminderSettings(clean);
+      } else {
+        setDemoState((prev) => ({ ...prev, projectReminderSettings: clean }));
+      }
+      notify('success', 'Đã lưu cấu hình ngưỡng nhắc việc tự động.');
+    },
+    [activeV22Member, mode, notify],
+  );
+
+  const updateProjectStatuses = useCallback(
+    async (input: {
+      projectId: string;
+      status?: ProjectStatus;
+      clientAcceptanceStatus?: ClientAcceptanceStatus;
+      paymentEligibilityStatus?: PaymentEligibilityStatus;
+    }) => {
+      const proj = projects.find((p) => p.id === input.projectId);
+      if (!proj || !canManageProjectTasks(activeV22Member, proj, projectMemberships)) {
+        notify('error', 'Chỉ Admin hoặc Project Lead của dự án mới được cập nhật trạng thái.');
+        return;
+      }
+      const updated: ProjectRecord = {
+        ...proj,
+        status: input.status ?? proj.status,
+        clientAcceptanceStatus: input.clientAcceptanceStatus ?? proj.clientAcceptanceStatus,
+        paymentEligibilityStatus: input.paymentEligibilityStatus ?? proj.paymentEligibilityStatus,
+        updatedAt: new Date().toISOString(),
+      };
+      if (mode === 'live') {
+        await saveLiveProject(updated);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          projects: (prev.projects ?? defaultDemoProjectBundle.projects).map((p) =>
+            p.id === updated.id ? updated : p,
+          ),
+        }));
+      }
+      if (
+        !isSoleSystemAdmin(activeV22Member) &&
+        (input.status === 'ON_HOLD' ||
+          input.status === 'WAITING_ACCEPTANCE' ||
+          input.paymentEligibilityStatus === 'ELIGIBLE') &&
+        shouldNotifyAdminForProjectEvent(
+          input.paymentEligibilityStatus === 'ELIGIBLE'
+            ? 'payment_eligible'
+            : input.status === 'ON_HOLD'
+              ? 'project_on_hold'
+              : 'project_waiting_acceptance',
+        )
+      ) {
+        await pushIamNotification({
+          recipientUid: rootAdminUid,
+          eventType: 'data_quality_alert',
+          priority: 'medium',
+          title: `Cập nhật trạng thái Project ${proj.contractCode}`,
+          summary: `${activeV22Member?.displayName} cập nhật trạng thái: ${updated.status} · Nghiệm thu: ${updated.clientAcceptanceStatus} · Đủ ĐK thu: ${updated.paymentEligibilityStatus}.`,
+          targetTab: 'project_control',
+          targetRecordId: proj.id,
+          requiredModule: 'contracts',
+        });
+      }
+      notify('success', `Đã cập nhật trạng thái dự án ${proj.contractCode}.`);
+    },
+    [
+      projects,
+      activeV22Member,
+      projectMemberships,
+      mode,
+      defaultDemoProjectBundle,
+      rootAdminUid,
+      pushIamNotification,
+      notify,
+    ],
+  );
+
+  const requestMemberInviteFromLead = useCallback(
+    async (input: {
+      projectId: string;
+      requestedEmail: string;
+      requestedFullName?: string;
+      reason: string;
+    }) => {
+      const proj = projects.find((p) => p.id === input.projectId);
+      if (!proj || !canManageProjectTasks(activeV22Member, proj, projectMemberships)) {
+        return { ok: false, message: 'Chỉ Project Lead của hợp đồng mới được gửi đề nghị mời thành viên.' };
+      }
+      const cleanEmail = normalizeEmail(input.requestedEmail);
+      if (!cleanEmail || !cleanEmail.includes('@')) {
+        return { ok: false, message: 'Email thành viên không hợp lệ.' };
+      }
+      const cleanReason = input.reason.trim();
+      if (cleanReason.length < 3) {
+        return { ok: false, message: 'Vui lòng nhập nội dung đề xuất mời thành viên.' };
+      }
+      const reqRecord: MemberInviteRequestByLead = {
+        id: `mir_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        workspaceId: 'kna-main',
+        projectId: proj.id,
+        contractCode: proj.contractCode,
+        requestedEmail: cleanEmail,
+        requestedFullName: input.requestedFullName?.trim() || cleanEmail.split('@')[0],
+        requestedRoleInProject: 'PROJECT_ASSIGNEE',
+        reason: cleanReason,
+        requestedByUid: activeV22Member!.uid,
+        requestedByEmail: activeV22Member!.email,
+        requestedByName: activeV22Member!.displayName,
+        status: 'PENDING',
+        createdAt: new Date().toISOString(),
+      };
+      if (mode === 'live') {
+        await saveLiveMemberInviteRequest(reqRecord);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          memberInviteRequests: [reqRecord, ...(prev.memberInviteRequests ?? defaultDemoProjectBundle.memberInviteRequests)],
+        }));
+      }
+      if (shouldNotifyAdminForProjectEvent('invite_request')) {
+        await pushIamNotification({
+          recipientUid: rootAdminUid,
+          eventType: 'access_request_submitted',
+          priority: 'medium',
+          title: `Lead đề nghị mời thành viên · ${proj.contractCode}`,
+          summary: `${activeV22Member!.displayName} đề nghị mời ${cleanEmail} tham gia hợp đồng ${proj.contractCode}: "${cleanReason}".`,
+          targetTab: 'approvals',
+          targetRecordId: reqRecord.id,
+          requiredModule: 'user_management',
+        });
+      }
+      notify('success', `Đã gửi đề nghị mời ${cleanEmail} tới hộp Phê duyệt của Admin.`);
+      return { ok: true, message: 'Đã gửi đề nghị mời thành viên lên Admin.' };
+    },
+    [projects, activeV22Member, projectMemberships, mode, defaultDemoProjectBundle, rootAdminUid, pushIamNotification, notify],
+  );
+
+  const reviewMemberInviteRequest = useCallback(
+    async (input: { requestId: string; decision: 'APPROVED' | 'REJECTED'; reviewNote?: string }) => {
+      if (!isSoleSystemAdmin(activeV22Member)) {
+        return { ok: false, message: 'Chỉ Admin mới có quyền duyệt đề nghị mời thành viên.' };
+      }
+      const reqItem = memberInviteRequests.find((r) => r.id === input.requestId);
+      if (!reqItem) return { ok: false, message: 'Không tìm thấy yêu cầu mời thành viên.' };
+      const updated: MemberInviteRequestByLead = {
+        ...reqItem,
+        status: input.decision,
+        reviewedByUid: activeV22Member!.uid,
+        reviewedAt: new Date().toISOString(),
+        reviewNote: input.reviewNote?.trim() || undefined,
+      };
+      if (mode === 'live') {
+        await saveLiveMemberInviteRequest(updated);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          memberInviteRequests: (prev.memberInviteRequests ?? defaultDemoProjectBundle.memberInviteRequests).map((r) =>
+            r.id === updated.id ? updated : r,
+          ),
+        }));
+      }
+      notify(
+        'success',
+        input.decision === 'APPROVED'
+          ? `Đã chấp thuận đề nghị mời ${reqItem.requestedEmail}. Hãy tạo lời mời tài khoản và phân quyền tại Quản trị hệ thống.`
+          : `Đã từ chối đề nghị mời ${reqItem.requestedEmail}.`,
+      );
+      return { ok: true, message: 'Đã xử lý đề nghị mời thành viên.' };
+    },
+    [activeV22Member, memberInviteRequests, mode, defaultDemoProjectBundle, notify],
+  );
+
+  // V3.0 Section 4: Chị X (Lead được mời) bấm "Nhận phụ trách" -> tự động mở màn hình Lập nhóm & Giao việc
+  const acceptContractLeadInvite = useCallback(
+    async (projectId: string) => {
+      if (!activeV22Member) return { ok: false, message: 'Chưa xác thực tài khoản.' };
+      const proj = projects.find((p) => p.id === projectId);
+      if (!proj) return { ok: false, message: 'Không tìm thấy hợp đồng chờ tiếp nhận.' };
+      const res = acceptContractLeadInvitation({
+        actor: activeV22Member,
+        project: proj,
+      });
+      if (!res.ok) {
+        notify('error', res.message);
+        return { ok: false, message: res.message };
+      }
+
+      // Khởi tạo lịch thu cho từng đợt của hợp đồng nếu chưa có
+      const contract = contracts.find((c) => c.id === proj.contractId);
+      const now = res.updatedProject.updatedAt;
+      const newSchedules: ContractCollectionSchedule[] = [];
+      if (contract) {
+        for (const inst of contract.installments) {
+          const schId = buildCollectionScheduleId(contract.id, inst.code);
+          if (!collectionSchedules.some((s) => s.id === schId)) {
+            newSchedules.push({
+              id: schId,
+              workspaceId: 'kna-main',
+              projectId: proj.id,
+              contractId: contract.id,
+              contractCode: contract.code,
+              entityId: contract.entityId,
+              installmentCode: inst.code,
+              installmentLabel: inst.label,
+              linkType: 'ACCEPTANCE',
+              linkedTaskIds: [],
+              linkedMilestoneIds: [],
+              paymentConditionNote: contract.paymentTermsRule || '',
+              originalWorkDeadline: '',
+              currentWorkDeadline: '',
+              estimatedCompletionDate: '',
+              actualCompletionDate: '',
+              estimatedAcceptanceDate: '',
+              actualAcceptanceDate: '',
+              originalPaymentDueDate: inst.dueDate || '',
+              leadExpectedCollectionDate: '',
+              approvedCollectionDate: '',
+              effectiveForecastDate: inst.dueDate || '',
+              actualReceiptDate: '',
+              clientAcceptanceStatus: 'NOT_STARTED',
+              paymentEligibilityStatus: 'NOT_ELIGIBLE',
+              certaintyLevel: inst.dueDate ? 'MEDIUM' : 'LOW',
+              updatedByUid: activeV22Member.uid,
+              updatedByEmail: activeV22Member.email,
+              updatedAt: now,
+            });
+          }
+        }
+      }
+
+      if (mode === 'live') {
+        await saveLiveProject(res.updatedProject);
+        await saveLiveProjectMembership(res.leadMembership);
+        if (newSchedules.length > 0) {
+          await Promise.all(newSchedules.map((s) => saveLiveCollectionSchedule(s)));
+        }
+      } else {
+        setDemoState((prev) => {
+          const prevProjects = prev.projects ?? defaultDemoProjectBundle.projects;
+          const prevMems = prev.projectMemberships ?? defaultDemoProjectBundle.projectMemberships;
+          const prevSchedules = prev.collectionSchedules ?? defaultDemoProjectBundle.collectionSchedules;
+          return {
+            ...prev,
+            projects: prevProjects.map((p) => (p.id === res.updatedProject.id ? res.updatedProject : p)),
+            projectMemberships: [
+              res.leadMembership,
+              ...prevMems.filter((m) => m.id !== res.leadMembership.id),
+            ],
+            collectionSchedules: [...prevSchedules, ...newSchedules],
+          };
+        });
+      }
+
+      await appendProjectHistory({
+        projectId: proj.id,
+        contractId: proj.contractId,
+        eventType: 'lead_accepted',
+        summary: `${activeV22Member.displayName} đã xác nhận Nhận phụ trách (Lead) hợp đồng ${proj.contractCode}.`,
+      });
+
+      await pushIamNotification({
+        recipientUid: rootAdminUid,
+        eventType: 'role_changed',
+        priority: 'medium',
+        title: `Lead đã nhận phụ trách · ${proj.contractCode}`,
+        summary: `${activeV22Member.displayName} đã xác nhận nhận Lead cho ${proj.contractCode} (${proj.customerName}) và chuyển sang bước Lập nhóm & Giao việc.`,
+        targetTab: 'project_control',
+        targetRecordId: proj.id,
+        requiredModule: 'contracts',
+      });
+
+      notify('success', `Bạn đã nhận phụ trách ${proj.contractCode}. Hãy lập nhóm chuyên viên và giao việc ngay!`);
+      // Tự động mở màn hình Lập nhóm & Giao việc
+      openProjectWorkspace(proj.id, 'overview');
+      return { ok: true, message: 'Đã nhận phụ trách hợp đồng.', project: res.updatedProject };
+    },
+    [
+      activeV22Member,
+      projects,
+      contracts,
+      collectionSchedules,
+      mode,
+      defaultDemoProjectBundle,
+      appendProjectHistory,
+      pushIamNotification,
+      rootAdminUid,
+      notify,
+      openProjectWorkspace,
+    ],
+  );
+
+  // V3.0 Section 4: Chị X bấm "Báo giao nhầm" -> chuyển về Admin xác nhận lại Lead
+  const reportMisassignedContractLead = useCallback(
+    async (input: { projectId: string; reason: string }) => {
+      if (!activeV22Member) return { ok: false, message: 'Chưa xác thực tài khoản.' };
+      const proj = projects.find((p) => p.id === input.projectId);
+      if (!proj) return { ok: false, message: 'Không tìm thấy hợp đồng.' };
+      const res = reportContractLeadMisassigned({
+        actor: activeV22Member,
+        project: proj,
+        reason: input.reason,
+      });
+      if (!res.ok) {
+        notify('error', res.message);
+        return { ok: false, message: res.message };
+      }
+
+      if (mode === 'live') {
+        await saveLiveProject(res.updatedProject);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          projects: (prev.projects ?? defaultDemoProjectBundle.projects).map((p) =>
+            p.id === res.updatedProject.id ? res.updatedProject : p,
+          ),
+        }));
+      }
+
+      await appendProjectHistory({
+        projectId: proj.id,
+        contractId: proj.contractId,
+        eventType: 'lead_misassigned_reported',
+        summary: `${activeV22Member.displayName} báo giao nhầm hợp đồng ${proj.contractCode}. Lý do: ${input.reason.trim()}`,
+      });
+
+      await pushIamNotification({
+        recipientUid: rootAdminUid,
+        eventType: 'data_quality_alert',
+        priority: 'high',
+        title: `Báo giao nhầm Lead · ${proj.contractCode}`,
+        summary: `${activeV22Member.displayName} báo giao nhầm hợp đồng ${proj.contractCode} (${proj.customerName}): "${input.reason.trim()}". Vui lòng xác nhận lại Lead tại Phê duyệt.`,
+        targetTab: 'approvals',
+        targetRecordId: proj.id,
+        requiredModule: 'contracts',
+      });
+
+      notify('info', `Đã gửi phản hồi báo giao nhầm ${proj.contractCode} tới Admin để xác nhận lại Lead.`);
+      return { ok: true, message: 'Đã báo giao nhầm tới Admin.' };
+    },
+    [
+      activeV22Member,
+      projects,
+      mode,
+      defaultDemoProjectBundle,
+      appendProjectHistory,
+      pushIamNotification,
+      rootAdminUid,
+      notify,
+    ],
+  );
+
+  // V3.0 Section 5: Lead tìm kiếm & chọn nhiều thành viên đã có tài khoản -> chỉ thêm vai trò PROJECT_ASSIGNEE (không cấp quyền hệ thống / tài chính)
+  const addProjectTeamMembersByLead = useCallback(
+    async (input: {
+      projectId: string;
+      additions: Array<{ uid: string; workScopeNote?: string }>;
+    }) => {
+      if (!activeV22Member) return { ok: false, message: 'Chưa xác thực tài khoản.' };
+      const proj = projects.find((p) => p.id === input.projectId);
+      if (!proj) return { ok: false, message: 'Không tìm thấy hợp đồng.' };
+
+      const built = buildLeadAddedAssigneeMemberships({
+        actor: activeV22Member,
+        project: proj,
+        existingMemberships: projectMemberships,
+        workspaceMembers: v22Members,
+        additions: input.additions,
+      });
+      if (!built.ok) {
+        notify('error', built.message);
+        return { ok: false, message: built.message };
+      }
+
+      if (mode === 'live') {
+        await Promise.all(built.createdOrUpdated.map((m) => saveLiveProjectMembership(m)));
+      } else {
+        const addedIds = new Set(built.createdOrUpdated.map((m) => m.id));
+        setDemoState((prev) => {
+          const prevMems = prev.projectMemberships ?? defaultDemoProjectBundle.projectMemberships;
+          return {
+            ...prev,
+            projectMemberships: [
+              ...built.createdOrUpdated,
+              ...prevMems.filter((m) => !addedIds.has(m.id)),
+            ],
+          };
+        });
+      }
+
+      const names = built.createdOrUpdated.map((m) => m.displayName).join(', ');
+      await appendProjectHistory({
+        projectId: proj.id,
+        contractId: proj.contractId,
+        eventType: 'member_added',
+        summary: `${activeV22Member.displayName} thêm ${built.createdOrUpdated.length} chuyên viên vào nhóm (${names}).`,
+      });
+
+      for (const mem of built.createdOrUpdated) {
+        await pushIamNotification({
+          recipientUid: mem.uid,
+          eventType: 'member_invited',
+          priority: 'medium',
+          title: `Bạn được thêm vào nhóm triển khai · ${proj.contractCode}`,
+          summary: `${activeV22Member.displayName} đã thêm bạn làm chuyên viên của ${proj.contractCode} (${proj.customerName})${mem.workScopeNote ? ` · Phụ trách: ${mem.workScopeNote}` : ''}.`,
+          targetTab: 'my_projects',
+          targetRecordId: proj.id,
+          requiredModule: 'contracts',
+        });
+      }
+
+      notify('success', `Đã thêm ${built.createdOrUpdated.length} chuyên viên vào nhóm triển khai ${proj.contractCode}.`);
+      return {
+        ok: true,
+        message: `Đã thêm ${built.createdOrUpdated.length} thành viên.`,
+        addedCount: built.createdOrUpdated.length,
+      };
+    },
+    [
+      activeV22Member,
+      projects,
+      projectMemberships,
+      v22Members,
+      mode,
+      defaultDemoProjectBundle,
+      appendProjectHistory,
+      pushIamNotification,
+      notify,
+    ],
+  );
+
+  // V3.0 Section 6: Giao nhiều việc cùng lúc (Batch Table Assignment)
+  const createProjectTasksBatch = useCallback(
+    async (input: {
+      projectId: string;
+      items: Array<{
+        title: string;
+        assigneeUid: string;
+        deadline: string;
+        deliverables?: string;
+        installmentCode?: string;
+        priority?: TaskPriority;
+        weight?: number;
+        collaboratorUids?: string[];
+      }>;
+    }) => {
+      if (!activeV22Member) return { ok: false, message: 'Chưa xác thực tài khoản.' };
+      const proj = projects.find((p) => p.id === input.projectId);
+      if (!proj) return { ok: false, message: 'Không tìm thấy hợp đồng.' };
+      if (!canManageProjectTasks(activeV22Member, proj, projectMemberships)) {
+        return { ok: false, message: 'Chỉ Admin hoặc Lead phụ trách hợp đồng này mới được giao việc.' };
+      }
+      const validRows = input.items.filter(
+        (r) => r.title.trim() && r.assigneeUid && isValidCalendarDate(r.deadline),
+      );
+      if (validRows.length === 0) {
+        return { ok: false, message: 'Chưa có dòng công việc hợp lệ nào (cần Tên việc, Người thực hiện và Deadline).' };
+      }
+
+      const now = new Date().toISOString();
+      const createdTasks: ProjectTask[] = [];
+      const newAutoMemberships: ProjectMembership[] = [];
+      const simulatedContractTasks = projectTasks.filter((t) => t.contractId === proj.contractId);
+
+      for (let i = 0; i < validRows.length; i += 1) {
+        const row = validRows[i];
+        const assignee = v22Members.find((m) => m.uid === row.assigneeUid && m.status === 'ACTIVE');
+        if (!assignee) continue;
+        const displayCode = generateTaskDisplayCode(proj.contractCode, [
+          ...simulatedContractTasks,
+          ...createdTasks,
+        ]);
+        const newTask: ProjectTask = {
+          id: `task_${Date.now().toString(36)}_${i}_${Math.random().toString(36).slice(2, 5)}`,
+          displayCode,
+          workspaceId: 'kna-main',
+          projectId: proj.id,
+          contractId: proj.contractId,
+          contractCode: proj.contractCode,
+          installmentCode: row.installmentCode || undefined,
+          dependencyTaskIds: [],
+          title: row.title.trim(),
+          assigneeUid: assignee.uid,
+          assigneeName: assignee.displayName,
+          assigneeEmail: assignee.email,
+          collaboratorUids: (row.collaboratorUids ?? []).filter((u) => u !== assignee.uid),
+          priority: row.priority || 'NORMAL',
+          status: 'ASSIGNED',
+          weight: typeof row.weight === 'number' && row.weight > 0 ? row.weight : 1,
+          startDate: referenceDateISO,
+          originalWorkDeadline: row.deadline,
+          currentWorkDeadline: row.deadline,
+          assignedAt: now,
+          progressPct: 0,
+          brief: sanitizeTaskBrief({
+            objective: row.title.trim(),
+            scope: '',
+            deliverables: row.deliverables?.trim() || '',
+            referenceLinks: [],
+            leadNotes: '',
+          }),
+          checklist: [],
+          subtasks: [],
+          deliverables: [],
+          comments: [],
+          deadlineHistory: [],
+          archived: false,
+          createdByUid: activeV22Member.uid,
+          createdAt: now,
+          updatedAt: now,
+        };
+        createdTasks.push(newTask);
+
+        const hasExistingMem =
+          projectMemberships.some((m) => m.projectId === proj.id && m.uid === assignee.uid && m.active) ||
+          newAutoMemberships.some((m) => m.uid === assignee.uid);
+        if (!hasExistingMem) {
+          newAutoMemberships.push({
+            id: `${proj.id}__${assignee.uid}`,
+            workspaceId: 'kna-main',
+            projectId: proj.id,
+            contractId: proj.contractId,
+            uid: assignee.uid,
+            email: assignee.email,
+            displayName: assignee.displayName,
+            role: 'PROJECT_ASSIGNEE',
+            canViewInstallmentAmounts: false,
+            canViewContractTotal: false,
+            active: true,
+            assignedByUid: activeV22Member.uid,
+            assignedByEmail: activeV22Member.email,
+            assignedAt: now,
+            updatedAt: now,
+          });
+        }
+      }
+
+      if (createdTasks.length === 0) {
+        return { ok: false, message: 'Không có người thực hiện hợp lệ để giao việc.' };
+      }
+
+      if (mode === 'live') {
+        await Promise.all(createdTasks.map((t) => saveLiveProjectTask(t)));
+        await Promise.all(newAutoMemberships.map((m) => saveLiveProjectMembership(m)));
+      } else {
+        const autoIds = new Set(newAutoMemberships.map((m) => m.id));
+        setDemoState((prev) => ({
+          ...prev,
+          projectTasks: [
+            ...createdTasks,
+            ...(prev.projectTasks ?? defaultDemoProjectBundle.projectTasks),
+          ],
+          projectMemberships:
+            newAutoMemberships.length > 0
+              ? [
+                  ...newAutoMemberships,
+                  ...(prev.projectMemberships ?? defaultDemoProjectBundle.projectMemberships).filter(
+                    (m) => !autoIds.has(m.id),
+                  ),
+                ]
+              : prev.projectMemberships,
+        }));
+      }
+
+      await appendProjectHistory({
+        projectId: proj.id,
+        contractId: proj.contractId,
+        eventType: 'tasks_batch_created',
+        summary: `${activeV22Member.displayName} giao hàng loạt ${createdTasks.length} công việc mới.`,
+      });
+
+      // Thông báo in-app cho từng chuyên viên được giao việc
+      const byAssignee = new Map<string, ProjectTask[]>();
+      for (const t of createdTasks) {
+        const list = byAssignee.get(t.assigneeUid) ?? [];
+        list.push(t);
+        byAssignee.set(t.assigneeUid, list);
+      }
+      for (const [assigneeUid, list] of byAssignee.entries()) {
+        await pushIamNotification({
+          recipientUid: assigneeUid,
+          eventType: 'member_invited',
+          priority: 'medium',
+          title: `Bạn có ${list.length} công việc mới · ${proj.contractCode}`,
+          summary: `${activeV22Member.displayName} vừa giao: ${list.map((t) => `${t.displayCode} (${t.title})`).join('; ')}.`,
+          targetTab: 'my_tasks',
+          targetRecordId: list[0].id,
+          requiredModule: 'contracts',
+        });
+      }
+
+      notify('success', `Đã giao thành công ${createdTasks.length} công việc trong ${proj.contractCode}.`);
+      return {
+        ok: true,
+        message: `Đã giao ${createdTasks.length} công việc.`,
+        createdCount: createdTasks.length,
+      };
+    },
+    [
+      activeV22Member,
+      projects,
+      projectMemberships,
+      projectTasks,
+      v22Members,
+      referenceDateISO,
+      mode,
+      defaultDemoProjectBundle,
+      appendProjectHistory,
+      pushIamNotification,
+      notify,
+    ],
+  );
+
+  // V3.0 Section 8: Tính tác động đề xuất đổi ngày dự kiến thu đến số dư thấp nhất 13 tuần
+  const getForecastChangeMinBalanceImpact = useCallback(
+    (change: CollectionForecastChange): ForecastChangeMinBalanceImpact =>
+      computeForecastChangeMinBalanceImpact({
+        change,
+        openingBalanceAmount: workspace.openingBalanceAmount,
+        openingBalanceDate: workspace.openingBalanceDate,
+        startDateISO: cutoffDateISO,
+        contracts,
+        expenses,
+        transactions,
+        receiptAllocations,
+        bankAccounts,
+        referenceDateISO,
+        cutoffDateISO,
+        overdueAssessments,
+        collectionSchedules,
+        reconciliationOverrides,
+        investments,
+        investmentCashflows,
+      }),
+    [
+      workspace.openingBalanceAmount,
+      workspace.openingBalanceDate,
+      cutoffDateISO,
+      contracts,
+      expenses,
+      transactions,
+      receiptAllocations,
+      bankAccounts,
+      referenceDateISO,
+      overdueAssessments,
+      collectionSchedules,
+      reconciliationOverrides,
+      investments,
+      investmentCashflows,
+    ],
+  );
+
+  const createProjectTask = useCallback(
+    async (input: {
+      projectId: string;
+      title: string;
+      assigneeUid: string;
+      collaboratorUids?: string[];
+      priority: TaskPriority;
+      startDate: string;
+      deadline: string;
+      weight?: number;
+      milestoneId?: string;
+      installmentCode?: string;
+      dependencyTaskIds?: string[];
+      brief: TaskBrief;
+      checklistLabels?: string[];
+    }) => {
+      const proj = projects.find((p) => p.id === input.projectId);
+      if (!proj) return { ok: false, message: 'Không tìm thấy dự án.' };
+      if (!canManageProjectTasks(activeV22Member, proj, projectMemberships)) {
+        return { ok: false, message: 'Chỉ Admin hoặc Project Lead của dự án mới được tạo và giao việc.' };
+      }
+      if (!input.title.trim()) return { ok: false, message: 'Vui lòng nhập tên công việc.' };
+      if (!isValidCalendarDate(input.deadline)) {
+        return { ok: false, message: 'Deadline hoàn thành không hợp lệ.' };
+      }
+      const assigneeMember = v22Members.find((m) => m.uid === input.assigneeUid && m.status === 'ACTIVE');
+      if (!assigneeMember) {
+        return { ok: false, message: 'Người nhận việc chưa tồn tại hoặc không ở trạng thái ACTIVE.' };
+      }
+
+      const now = new Date().toISOString();
+      const contractTasks = projectTasks.filter((t) => t.contractId === proj.contractId);
+      const displayCode = generateTaskDisplayCode(proj.contractCode, contractTasks);
+      const cleanBrief = sanitizeTaskBrief(input.brief);
+      const checklist: TaskChecklistItem[] = (input.checklistLabels ?? [])
+        .map((label, idx) => ({
+          id: `ck_${Date.now().toString(36)}_${idx}`,
+          label: label.trim(),
+          completed: false,
+        }))
+        .filter((item) => item.label.length > 0);
+
+      const newTask: ProjectTask = {
+        id: `task_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        displayCode,
+        workspaceId: 'kna-main',
+        projectId: proj.id,
+        contractId: proj.contractId,
+        contractCode: proj.contractCode,
+        milestoneId: input.milestoneId || undefined,
+        installmentCode: input.installmentCode || undefined,
+        dependencyTaskIds: input.dependencyTaskIds ?? [],
+        title: input.title.trim(),
+        assigneeUid: assigneeMember.uid,
+        assigneeName: assigneeMember.displayName,
+        assigneeEmail: assigneeMember.email,
+        collaboratorUids: (input.collaboratorUids ?? []).filter((u) => u !== assigneeMember.uid),
+        priority: input.priority,
+        status: 'ASSIGNED',
+        weight: typeof input.weight === 'number' && input.weight > 0 ? input.weight : 1,
+        startDate: isValidCalendarDate(input.startDate) ? input.startDate : referenceDateISO,
+        originalWorkDeadline: input.deadline,
+        currentWorkDeadline: input.deadline,
+        assignedAt: now,
+        progressPct: 0,
+        brief: cleanBrief,
+        checklist,
+        subtasks: [],
+        deliverables: [],
+        comments: [],
+        deadlineHistory: [],
+        archived: false,
+        createdByUid: activeV22Member!.uid,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      // Tự động cấp quyền PROJECT_ASSIGNEE trên đúng project nếu người nhận việc chưa nằm trong project_memberships
+      const existingMem = projectMemberships.find(
+        (m) => m.projectId === proj.id && m.uid === assigneeMember.uid && m.active,
+      );
+      const autoMembership: ProjectMembership | null = existingMem
+        ? null
+        : {
+            id: `${proj.id}__${assigneeMember.uid}`,
+            workspaceId: 'kna-main',
+            projectId: proj.id,
+            contractId: proj.contractId,
+            uid: assigneeMember.uid,
+            email: assigneeMember.email,
+            displayName: assigneeMember.displayName,
+            role: 'PROJECT_ASSIGNEE',
+            canViewInstallmentAmounts: false,
+            canViewContractTotal: false,
+            active: true,
+            assignedByUid: activeV22Member!.uid,
+            assignedByEmail: activeV22Member!.email,
+            assignedAt: now,
+            updatedAt: now,
+          };
+
+      if (mode === 'live') {
+        await saveLiveProjectTask(newTask);
+        if (autoMembership) await saveLiveProjectMembership(autoMembership);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          projectTasks: [newTask, ...(prev.projectTasks ?? defaultDemoProjectBundle.projectTasks)],
+          projectMemberships: autoMembership
+            ? [
+                autoMembership,
+                ...(prev.projectMemberships ?? defaultDemoProjectBundle.projectMemberships).filter(
+                  (m) => m.id !== autoMembership.id,
+                ),
+              ]
+            : prev.projectMemberships,
+        }));
+      }
+
+      await appendProjectHistory({
+        projectId: proj.id,
+        contractId: proj.contractId,
+        eventType: 'task_created',
+        targetId: newTask.id,
+        summary: `Giao việc ${displayCode}: "${newTask.title}" cho ${assigneeMember.displayName} (hạn ${newTask.currentWorkDeadline}).`,
+      });
+
+      await pushIamNotification({
+        recipientUid: assigneeMember.uid,
+        eventType: 'member_invited',
+        priority: input.priority === 'URGENT' || input.priority === 'HIGH' ? 'high' : 'medium',
+        title: `Công việc mới: ${displayCode}`,
+        summary: `${activeV22Member!.displayName} giao bạn thực hiện "${newTask.title}" (hạn ${newTask.currentWorkDeadline}).`,
+        targetTab: 'my_tasks',
+        targetRecordId: newTask.id,
+        requiredModule: 'contracts',
+      });
+
+      notify('success', `Đã giao việc ${displayCode} cho ${assigneeMember.displayName}.`);
+      return { ok: true, message: 'Giao việc thành công.', task: newTask };
+    },
+    [
+      projects,
+      activeV22Member,
+      projectMemberships,
+      v22Members,
+      projectTasks,
+      referenceDateISO,
+      mode,
+      defaultDemoProjectBundle,
+      appendProjectHistory,
+      pushIamNotification,
+      notify,
+    ],
+  );
+
+  const duplicateProjectTask = useCallback(
+    async (taskId: string) => {
+      const src = projectTasks.find((t) => t.id === taskId);
+      if (!src) return { ok: false, message: 'Không tìm thấy công việc gốc.' };
+      return createProjectTask({
+        projectId: src.projectId,
+        title: `${src.title} (Bản sao)`,
+        assigneeUid: src.assigneeUid,
+        collaboratorUids: src.collaboratorUids,
+        priority: src.priority,
+        startDate: src.startDate,
+        deadline: src.currentWorkDeadline,
+        weight: src.weight,
+        milestoneId: src.milestoneId,
+        installmentCode: src.installmentCode,
+        dependencyTaskIds: src.dependencyTaskIds,
+        brief: src.brief,
+        checklistLabels: src.checklist.map((c) => c.label),
+      });
+    },
+    [projectTasks, createProjectTask],
+  );
+
+  const updateProjectTask = useCallback(
+    async (input: {
+      taskId: string;
+      title?: string;
+      assigneeUid?: string;
+      priority?: TaskPriority;
+      weight?: number;
+      brief?: TaskBrief;
+      progressPct?: number;
+      blockerNote?: string;
+      archived?: boolean;
+      installmentCode?: string;
+      subtasks?: ProjectTask['subtasks'];
+    }) => {
+      const task = projectTasks.find((t) => t.id === input.taskId);
+      if (!task) return { ok: false, message: 'Không tìm thấy công việc.' };
+      const proj = projects.find((p) => p.id === task.projectId);
+      if (!proj) return { ok: false, message: 'Không tìm thấy dự án.' };
+
+      const isManager = canManageProjectTasks(activeV22Member, proj, projectMemberships);
+      const isTaskOwner =
+        activeV22Member &&
+        (task.assigneeUid === activeV22Member.uid ||
+          task.collaboratorUids.includes(activeV22Member.uid));
+
+      if (!isManager && !isTaskOwner) {
+        return { ok: false, message: 'Bạn không có quyền chỉnh sửa công việc này.' };
+      }
+
+      // Chuyên viên chỉ được cập nhật progressPct, blockerNote, subtasks; KHÔNG đổi title/assignee/brief/archived
+      const now = new Date().toISOString();
+      let nextAssigneeName = task.assigneeName;
+      let nextAssigneeEmail = task.assigneeEmail;
+      let nextAssigneeUid = task.assigneeUid;
+
+      if (isManager && input.assigneeUid && input.assigneeUid !== task.assigneeUid) {
+        const nextMem = v22Members.find((m) => m.uid === input.assigneeUid && m.status === 'ACTIVE');
+        if (nextMem) {
+          nextAssigneeUid = nextMem.uid;
+          nextAssigneeName = nextMem.displayName;
+          nextAssigneeEmail = nextMem.email;
+        }
+      }
+
+      const updated: ProjectTask = {
+        ...task,
+        title: isManager && input.title !== undefined ? input.title.trim() || task.title : task.title,
+        assigneeUid: nextAssigneeUid,
+        assigneeName: nextAssigneeName,
+        assigneeEmail: nextAssigneeEmail,
+        priority: isManager && input.priority ? input.priority : task.priority,
+        weight:
+          isManager && typeof input.weight === 'number' && input.weight > 0
+            ? input.weight
+            : task.weight,
+        brief: isManager && input.brief ? sanitizeTaskBrief(input.brief) : task.brief,
+        progressPct:
+          typeof input.progressPct === 'number'
+            ? Math.max(0, Math.min(100, Math.round(input.progressPct)))
+            : task.progressPct,
+        blockerNote: input.blockerNote !== undefined ? input.blockerNote.trim() : task.blockerNote,
+        archived: isManager && input.archived !== undefined ? input.archived : task.archived,
+        installmentCode:
+          isManager && input.installmentCode !== undefined
+            ? input.installmentCode || undefined
+            : task.installmentCode,
+        subtasks: input.subtasks !== undefined ? input.subtasks : task.subtasks,
+        updatedAt: now,
+      };
+
+      if (mode === 'live') {
+        await saveLiveProjectTask(updated);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          projectTasks: (prev.projectTasks ?? defaultDemoProjectBundle.projectTasks).map((t) =>
+            t.id === updated.id ? updated : t,
+          ),
+        }));
+      }
+
+      if (isManager && nextAssigneeUid !== task.assigneeUid) {
+        await pushIamNotification({
+          recipientUid: nextAssigneeUid,
+          eventType: 'member_invited',
+          priority: 'medium',
+          title: `Chuyển giao công việc: ${task.displayCode}`,
+          summary: `${activeV22Member?.displayName} đã chuyển giao "${updated.title}" cho bạn.`,
+          targetTab: 'my_tasks',
+          targetRecordId: task.id,
+          requiredModule: 'contracts',
+        });
+      }
+
+      notify('success', `Đã cập nhật công việc ${task.displayCode}.`);
+      return { ok: true, message: 'Cập nhật công việc thành công.' };
+    },
+    [
+      projectTasks,
+      projects,
+      activeV22Member,
+      projectMemberships,
+      v22Members,
+      mode,
+      defaultDemoProjectBundle,
+      pushIamNotification,
+      notify,
+    ],
+  );
+
+  const transitionProjectTaskStatus = useCallback(
+    async (input: {
+      taskId: string;
+      nextStatus: ProjectTaskStatus;
+      note?: string;
+      progressPct?: number;
+    }) => {
+      const task = projectTasks.find((t) => t.id === input.taskId);
+      if (!task) return { ok: false, message: 'Không tìm thấy công việc.' };
+      const proj = projects.find((p) => p.id === task.projectId);
+      if (!proj) return { ok: false, message: 'Không tìm thấy dự án.' };
+
+      const check = validateTaskStatusTransition({
+        actor: activeV22Member,
+        project: proj,
+        task,
+        nextStatus: input.nextStatus,
+        memberships: projectMemberships,
+      });
+      if (!check.ok) {
+        notify('error', check.message);
+        return { ok: false, message: check.message };
+      }
+
+      const now = new Date().toISOString();
+      const updatedComments = input.note?.trim()
+        ? [
+            ...task.comments,
+            {
+              id: `cmt_${Date.now().toString(36)}`,
+              authorUid: activeV22Member!.uid,
+              authorEmail: activeV22Member!.email,
+              authorName: activeV22Member!.displayName,
+              authorRoleLabel: canManageProjectTasks(activeV22Member, proj, projectMemberships)
+                ? 'Lead / Quản trị'
+                : 'Chuyên viên',
+              message: input.note.trim(),
+              kind:
+                input.nextStatus === 'BLOCKED'
+                  ? ('blocker' as const)
+                  : input.nextStatus === 'REVISION_REQUIRED' || input.nextStatus === 'COMPLETED'
+                    ? ('review' as const)
+                    : ('comment' as const),
+              createdAt: now,
+            },
+          ]
+        : task.comments;
+
+      const updated: ProjectTask = {
+        ...task,
+        status: input.nextStatus,
+        acceptedAt: input.nextStatus === 'ACCEPTED' && !task.acceptedAt ? now : task.acceptedAt,
+        submittedForReviewAt:
+          input.nextStatus === 'SUBMITTED_FOR_REVIEW' ? now : task.submittedForReviewAt,
+        completedAt: input.nextStatus === 'COMPLETED' ? now : task.completedAt,
+        completedByLeadUid:
+          input.nextStatus === 'COMPLETED' ? activeV22Member!.uid : task.completedByLeadUid,
+        progressPct:
+          input.nextStatus === 'COMPLETED'
+            ? 100
+            : typeof input.progressPct === 'number'
+              ? Math.max(0, Math.min(100, Math.round(input.progressPct)))
+              : task.progressPct,
+        blockerNote:
+          input.nextStatus === 'BLOCKED' && input.note?.trim()
+            ? input.note.trim()
+            : task.blockerNote,
+        comments: updatedComments,
+        updatedAt: now,
+      };
+
+      if (mode === 'live') {
+        await saveLiveProjectTask(updated);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          projectTasks: (prev.projectTasks ?? defaultDemoProjectBundle.projectTasks).map((t) =>
+            t.id === updated.id ? updated : t,
+          ),
+        }));
+      }
+
+      const prevStatusVi = TASK_STATUS_META[task.status]?.labelVi ?? task.status;
+      const nextStatusVi = TASK_STATUS_META[input.nextStatus]?.labelVi ?? input.nextStatus;
+
+      await appendProjectHistory({
+        projectId: proj.id,
+        contractId: proj.contractId,
+        eventType: 'task_status_changed',
+        targetId: task.id,
+        summary: `${task.displayCode}: ${prevStatusVi} → ${nextStatusVi}${input.note?.trim() ? ` · ${input.note.trim()}` : ''}`,
+      });
+
+      // Thông báo có mục tiêu (Section 14):
+      // Chuyên viên báo BLOCKED / gửi SUBMITTED_FOR_REVIEW => báo Lead (KHÔNG làm nhiễu Admin!)
+      if (
+        proj.leadUid &&
+        proj.leadUid !== activeV22Member!.uid &&
+        (input.nextStatus === 'BLOCKED' || input.nextStatus === 'SUBMITTED_FOR_REVIEW')
+      ) {
+        await pushIamNotification({
+          recipientUid: proj.leadUid,
+          eventType: 'approval_pending',
+          priority: input.nextStatus === 'BLOCKED' ? 'high' : 'medium',
+          title:
+            input.nextStatus === 'BLOCKED'
+              ? `${task.displayCode} báo vướng mắc`
+              : `${task.displayCode} đã gửi kết quả chờ duyệt`,
+          summary: `${activeV22Member!.displayName} cập nhật "${task.title}" → ${nextStatusVi}.`,
+          targetTab: 'my_projects',
+          targetRecordId: proj.id,
+          requiredModule: 'contracts',
+        });
+      }
+      // Lead duyệt COMPLETED hoặc yêu cầu REVISION_REQUIRED => báo chuyên viên
+      if (
+        task.assigneeUid !== activeV22Member!.uid &&
+        (input.nextStatus === 'COMPLETED' || input.nextStatus === 'REVISION_REQUIRED')
+      ) {
+        await pushIamNotification({
+          recipientUid: task.assigneeUid,
+          eventType: input.nextStatus === 'COMPLETED' ? 'approval_approved' : 'approval_more_info',
+          priority: input.nextStatus === 'REVISION_REQUIRED' ? 'high' : 'medium',
+          title:
+            input.nextStatus === 'COMPLETED'
+              ? `Lead đã duyệt hoàn thành ${task.displayCode}`
+              : `Lead yêu cầu chỉnh sửa ${task.displayCode}`,
+          summary: input.note?.trim() || `Trạng thái mới của "${task.title}": ${nextStatusVi}.`,
+          targetTab: 'my_tasks',
+          targetRecordId: task.id,
+          requiredModule: 'contracts',
+        });
+      }
+
+      notify('success', `Đã chuyển ${task.displayCode} sang trạng thái mới.`);
+      return { ok: true, message: 'Chuyển trạng thái công việc thành công.' };
+    },
+    [
+      projectTasks,
+      projects,
+      activeV22Member,
+      projectMemberships,
+      mode,
+      defaultDemoProjectBundle,
+      appendProjectHistory,
+      pushIamNotification,
+      notify,
+    ],
+  );
+
+  const toggleTaskChecklistItem = useCallback(
+    async (taskId: string, itemId: string) => {
+      const task = projectTasks.find((t) => t.id === taskId);
+      if (!task || !activeV22Member) return;
+      const now = new Date().toISOString();
+      const nextChecklist = task.checklist.map((c) =>
+        c.id === itemId
+          ? {
+              ...c,
+              completed: !c.completed,
+              completedByUid: !c.completed ? activeV22Member.uid : undefined,
+              completedAt: !c.completed ? now : undefined,
+            }
+          : c,
+      );
+      const doneCount = nextChecklist.filter((c) => c.completed).length;
+      const autoPct =
+        nextChecklist.length > 0 ? Math.round((doneCount / nextChecklist.length) * 100) : task.progressPct;
+      const updated: ProjectTask = {
+        ...task,
+        checklist: nextChecklist,
+        progressPct: task.status === 'COMPLETED' ? 100 : autoPct,
+        updatedAt: now,
+      };
+      if (mode === 'live') {
+        await saveLiveProjectTask(updated);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          projectTasks: (prev.projectTasks ?? defaultDemoProjectBundle.projectTasks).map((t) =>
+            t.id === updated.id ? updated : t,
+          ),
+        }));
+      }
+    },
+    [projectTasks, activeV22Member, mode, defaultDemoProjectBundle],
+  );
+
+  const addTaskComment = useCallback(
+    async (input: {
+      taskId: string;
+      message: string;
+      kind?: 'comment' | 'clarification' | 'blocker' | 'review';
+    }) => {
+      const task = projectTasks.find((t) => t.id === input.taskId);
+      if (!task || !activeV22Member || !input.message.trim()) return;
+      const proj = projects.find((p) => p.id === task.projectId);
+      const now = new Date().toISOString();
+      const comment = {
+        id: `cmt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+        authorUid: activeV22Member.uid,
+        authorEmail: activeV22Member.email,
+        authorName: activeV22Member.displayName,
+        authorRoleLabel:
+          proj && canManageProjectTasks(activeV22Member, proj, projectMemberships)
+            ? 'Lead / Quản trị'
+            : 'Chuyên viên',
+        message: input.message.trim().slice(0, 1500),
+        kind: input.kind ?? 'comment',
+        createdAt: now,
+      };
+      const updated: ProjectTask = {
+        ...task,
+        comments: [...task.comments, comment],
+        updatedAt: now,
+      };
+      if (mode === 'live') {
+        await saveLiveProjectTask(updated);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          projectTasks: (prev.projectTasks ?? defaultDemoProjectBundle.projectTasks).map((t) =>
+            t.id === updated.id ? updated : t,
+          ),
+        }));
+      }
+      // Nếu chuyên viên gửi yêu cầu làm rõ => báo Lead (không làm nhiễu Admin)
+      if (input.kind === 'clarification' && proj?.leadUid && proj.leadUid !== activeV22Member.uid) {
+        await pushIamNotification({
+          recipientUid: proj.leadUid,
+          eventType: 'approval_more_info',
+          priority: 'medium',
+          title: `Yêu cầu làm rõ: ${task.displayCode}`,
+          summary: `${activeV22Member.displayName}: ${comment.message}`,
+          targetTab: 'my_projects',
+          targetRecordId: proj.id,
+          requiredModule: 'contracts',
+        });
+      }
+    },
+    [projectTasks, projects, activeV22Member, projectMemberships, mode, defaultDemoProjectBundle, pushIamNotification],
+  );
+
+  const submitTaskDeliverable = useCallback(
+    async (input: { taskId: string; title: string; url?: string; summary: string }) => {
+      const task = projectTasks.find((t) => t.id === input.taskId);
+      if (!task || !activeV22Member) return { ok: false, message: 'Không tìm thấy công việc.' };
+      const proj = projects.find((p) => p.id === task.projectId);
+      if (!proj) return { ok: false, message: 'Không tìm thấy dự án.' };
+
+      const check = validateTaskStatusTransition({
+        actor: activeV22Member,
+        project: proj,
+        task,
+        nextStatus: 'SUBMITTED_FOR_REVIEW',
+        memberships: projectMemberships,
+      });
+      if (!check.ok) return { ok: false, message: check.message };
+
+      const now = new Date().toISOString();
+      const deliverable = {
+        id: `del_${Date.now().toString(36)}`,
+        title: input.title.trim() || `Kết quả ${task.displayCode}`,
+        url: input.url?.trim() || undefined,
+        summary: input.summary.trim(),
+        submittedByUid: activeV22Member.uid,
+        submittedByName: activeV22Member.displayName,
+        submittedAt: now,
+        reviewStatus: 'pending_review' as const,
+      };
+      const updated: ProjectTask = {
+        ...task,
+        status: 'SUBMITTED_FOR_REVIEW',
+        submittedForReviewAt: now,
+        progressPct: 100,
+        deliverables: [deliverable, ...task.deliverables],
+        updatedAt: now,
+      };
+      if (mode === 'live') {
+        await saveLiveProjectTask(updated);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          projectTasks: (prev.projectTasks ?? defaultDemoProjectBundle.projectTasks).map((t) =>
+            t.id === updated.id ? updated : t,
+          ),
+        }));
+      }
+      await appendProjectHistory({
+        projectId: proj.id,
+        contractId: proj.contractId,
+        eventType: 'deliverable_submitted',
+        targetId: task.id,
+        summary: `${activeV22Member.displayName} gửi kết quả "${deliverable.title}" (${task.displayCode}) chờ Lead duyệt.`,
+      });
+      if (proj.leadUid && proj.leadUid !== activeV22Member.uid) {
+        await pushIamNotification({
+          recipientUid: proj.leadUid,
+          eventType: 'approval_pending',
+          priority: 'medium',
+          title: `Kết quả ${task.displayCode} chờ duyệt`,
+          summary: `${activeV22Member.displayName} đã nộp "${deliverable.title}".`,
+          targetTab: 'my_projects',
+          targetRecordId: proj.id,
+          requiredModule: 'contracts',
+        });
+      }
+      notify('success', `Đã gửi kết quả ${task.displayCode} lên Lead kiểm tra duyệt.`);
+      return { ok: true, message: 'Đã gửi kết quả chờ duyệt.' };
+    },
+    [
+      projectTasks,
+      projects,
+      activeV22Member,
+      projectMemberships,
+      mode,
+      defaultDemoProjectBundle,
+      appendProjectHistory,
+      pushIamNotification,
+      notify,
+    ],
+  );
+
+  const reviewTaskDeliverable = useCallback(
+    async (input: {
+      taskId: string;
+      deliverableId: string;
+      decision: 'approved' | 'revision_required';
+      reviewNote: string;
+    }) => {
+      const task = projectTasks.find((t) => t.id === input.taskId);
+      if (!task) return { ok: false, message: 'Không tìm thấy công việc.' };
+      const proj = projects.find((p) => p.id === task.projectId);
+      if (!proj || !canManageProjectTasks(activeV22Member, proj, projectMemberships)) {
+        return { ok: false, message: 'Chỉ Admin hoặc Project Lead mới có quyền duyệt kết quả công việc.' };
+      }
+      const now = new Date().toISOString();
+      const nextStatus: ProjectTaskStatus =
+        input.decision === 'approved' ? 'COMPLETED' : 'REVISION_REQUIRED';
+      const updated: ProjectTask = {
+        ...task,
+        status: nextStatus,
+        completedAt: input.decision === 'approved' ? now : task.completedAt,
+        completedByLeadUid: input.decision === 'approved' ? activeV22Member!.uid : task.completedByLeadUid,
+        progressPct: input.decision === 'approved' ? 100 : Math.min(task.progressPct, 85),
+        deliverables: task.deliverables.map((d) =>
+          d.id === input.deliverableId
+            ? {
+                ...d,
+                reviewStatus: input.decision,
+                reviewNote: input.reviewNote.trim(),
+                reviewedByUid: activeV22Member!.uid,
+                reviewedAt: now,
+              }
+            : d,
+        ),
+        updatedAt: now,
+      };
+      if (mode === 'live') {
+        await saveLiveProjectTask(updated);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          projectTasks: (prev.projectTasks ?? defaultDemoProjectBundle.projectTasks).map((t) =>
+            t.id === updated.id ? updated : t,
+          ),
+        }));
+      }
+      await appendProjectHistory({
+        projectId: proj.id,
+        contractId: proj.contractId,
+        eventType: 'deliverable_reviewed',
+        targetId: task.id,
+        summary:
+          input.decision === 'approved'
+            ? `Lead xác nhận hoàn thành ${task.displayCode}.${input.reviewNote ? ` Ghi chú: ${input.reviewNote}` : ''}`
+            : `Lead yêu cầu chỉnh sửa ${task.displayCode}: ${input.reviewNote}`,
+      });
+      await pushIamNotification({
+        recipientUid: task.assigneeUid,
+        eventType: input.decision === 'approved' ? 'approval_approved' : 'approval_more_info',
+        priority: input.decision === 'revision_required' ? 'high' : 'medium',
+        title:
+          input.decision === 'approved'
+            ? `Đã duyệt hoàn thành ${task.displayCode}`
+            : `Cần chỉnh sửa ${task.displayCode}`,
+        summary: input.reviewNote.trim() || `Lead đã xử lý kết quả của "${task.title}".`,
+        targetTab: 'my_tasks',
+        targetRecordId: task.id,
+        requiredModule: 'contracts',
+      });
+      notify(
+        'success',
+        input.decision === 'approved'
+          ? `Đã xác nhận hoàn thành ${task.displayCode}.`
+          : `Đã trả lại ${task.displayCode} để chuyên viên chỉnh sửa.`,
+      );
+      return { ok: true, message: 'Đã duyệt kết quả công việc.' };
+    },
+    [
+      projectTasks,
+      projects,
+      activeV22Member,
+      projectMemberships,
+      mode,
+      defaultDemoProjectBundle,
+      appendProjectHistory,
+      pushIamNotification,
+      notify,
+    ],
+  );
+
+  const updateTaskDeadlineByLead = useCallback(
+    async (input: { taskId: string; newDeadline: string; reason: string }) => {
+      const task = projectTasks.find((t) => t.id === input.taskId);
+      if (!task) return { ok: false, message: 'Không tìm thấy công việc.' };
+      const proj = projects.find((p) => p.id === task.projectId);
+      if (!proj || !canManageProjectTasks(activeV22Member, proj, projectMemberships)) {
+        return { ok: false, message: 'Chuyên viên không được tự đổi deadline chính thức. Chỉ Lead hoặc Admin có quyền.' };
+      }
+      if (!isValidCalendarDate(input.newDeadline)) {
+        return { ok: false, message: 'Ngày deadline mới không hợp lệ.' };
+      }
+      if (input.reason.trim().length < 3) {
+        return { ok: false, message: 'Vui lòng nhập lý do đổi deadline.' };
+      }
+      const now = new Date().toISOString();
+      const historyEntry = {
+        id: `dlh_${Date.now().toString(36)}`,
+        previousDeadline: task.currentWorkDeadline,
+        newDeadline: input.newDeadline,
+        reason: input.reason.trim(),
+        changedByUid: activeV22Member!.uid,
+        changedByName: activeV22Member!.displayName,
+        changedAt: now,
+      };
+      const updated: ProjectTask = {
+        ...task,
+        currentWorkDeadline: input.newDeadline,
+        deadlineHistory: [historyEntry, ...task.deadlineHistory],
+        updatedAt: now,
+      };
+      if (mode === 'live') {
+        await saveLiveProjectTask(updated);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          projectTasks: (prev.projectTasks ?? defaultDemoProjectBundle.projectTasks).map((t) =>
+            t.id === updated.id ? updated : t,
+          ),
+        }));
+      }
+      await appendProjectHistory({
+        projectId: proj.id,
+        contractId: proj.contractId,
+        eventType: 'task_deadline_changed',
+        targetId: task.id,
+        summary: `Đổi deadline ${task.displayCode}: ${task.currentWorkDeadline} → ${input.newDeadline}. Lý do: ${input.reason.trim()}`,
+      });
+      await pushIamNotification({
+        recipientUid: task.assigneeUid,
+        eventType: 'approval_approved',
+        priority: 'medium',
+        title: `Cập nhật deadline ${task.displayCode}`,
+        summary: `Deadline mới: ${input.newDeadline} (trước đó: ${task.currentWorkDeadline}). Lý do: ${input.reason.trim()}`,
+        targetTab: 'my_tasks',
+        targetRecordId: task.id,
+        requiredModule: 'contracts',
+      });
+      notify('success', `Đã cập nhật deadline ${task.displayCode} → ${input.newDeadline}.`);
+      return { ok: true, message: 'Đã cập nhật deadline.' };
+    },
+    [
+      projectTasks,
+      projects,
+      activeV22Member,
+      projectMemberships,
+      mode,
+      defaultDemoProjectBundle,
+      appendProjectHistory,
+      pushIamNotification,
+      notify,
+    ],
+  );
+
+  const submitDeadlineExtensionRequest = useCallback(
+    async (input: {
+      taskId: string;
+      proposedDeadline: string;
+      reason: string;
+      blockerDetails: string;
+      supportNeeded?: string;
+    }) => {
+      const task = projectTasks.find((t) => t.id === input.taskId);
+      if (!task || !activeV22Member) return { ok: false, message: 'Không tìm thấy công việc.' };
+      const proj = projects.find((p) => p.id === task.projectId);
+      if (!proj) return { ok: false, message: 'Không tìm thấy dự án.' };
+      if (!isValidCalendarDate(input.proposedDeadline)) {
+        return { ok: false, message: 'Ngày đề xuất gia hạn không hợp lệ.' };
+      }
+      if (input.reason.trim().length < 3) {
+        return { ok: false, message: 'Vui lòng nêu rõ lý do đề xuất gia hạn.' };
+      }
+      const now = new Date().toISOString();
+      const reqRecord: DeadlineChangeRequest = {
+        id: `dcr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        workspaceId: 'kna-main',
+        projectId: proj.id,
+        taskId: task.id,
+        taskDisplayCode: task.displayCode,
+        taskTitle: task.title,
+        requesterUid: activeV22Member.uid,
+        requesterName: activeV22Member.displayName,
+        currentDeadline: task.currentWorkDeadline,
+        proposedDeadline: input.proposedDeadline,
+        reason: input.reason.trim(),
+        blockerDetails: input.blockerDetails.trim(),
+        supportNeeded: input.supportNeeded?.trim() || undefined,
+        status: 'PENDING',
+        createdAt: now,
+        updatedAt: now,
+      };
+      if (mode === 'live') {
+        await saveLiveDeadlineChangeRequest(reqRecord);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          deadlineChangeRequests: [
+            reqRecord,
+            ...(prev.deadlineChangeRequests ?? defaultDemoProjectBundle.deadlineChangeRequests),
+          ],
+        }));
+      }
+      await appendProjectHistory({
+        projectId: proj.id,
+        contractId: proj.contractId,
+        eventType: 'extension_requested',
+        targetId: task.id,
+        summary: `${activeV22Member.displayName} đề xuất gia hạn ${task.displayCode} từ ${task.currentWorkDeadline} → ${input.proposedDeadline}.`,
+      });
+      if (proj.leadUid) {
+        await pushIamNotification({
+          recipientUid: proj.leadUid,
+          eventType: 'approval_pending',
+          priority: 'high',
+          title: `Đề xuất gia hạn ${task.displayCode}`,
+          summary: `${activeV22Member.displayName} đề xuất lùi hạn sang ${input.proposedDeadline}. Lý do: ${input.reason.trim()}`,
+          targetTab: 'my_projects',
+          targetRecordId: proj.id,
+          requiredModule: 'contracts',
+        });
+      }
+      notify('success', `Đã gửi đề xuất gia hạn ${task.displayCode} cho Lead duyệt.`);
+      return { ok: true, message: 'Đã gửi đề xuất gia hạn.' };
+    },
+    [
+      projectTasks,
+      projects,
+      activeV22Member,
+      mode,
+      defaultDemoProjectBundle,
+      appendProjectHistory,
+      pushIamNotification,
+      notify,
+    ],
+  );
+
+  const decideDeadlineExtensionRequest = useCallback(
+    async (input: {
+      requestId: string;
+      decision: Exclude<DeadlineExtensionDecision, 'PENDING'>;
+      decidedDeadline?: string;
+      decisionNote: string;
+    }) => {
+      const reqItem = deadlineChangeRequests.find((r) => r.id === input.requestId);
+      if (!reqItem) return { ok: false, message: 'Không tìm thấy yêu cầu gia hạn.' };
+      const proj = projects.find((p) => p.id === reqItem.projectId);
+      const task = projectTasks.find((t) => t.id === reqItem.taskId);
+      if (!proj || !task || !canManageProjectTasks(activeV22Member, proj, projectMemberships)) {
+        return { ok: false, message: 'Chỉ Admin hoặc Project Lead của dự án mới được xử lý yêu cầu gia hạn.' };
+      }
+
+      const finalDeadline =
+        input.decision === 'APPROVED'
+          ? reqItem.proposedDeadline
+          : input.decision === 'COUNTER_PROPOSED' && input.decidedDeadline && isValidCalendarDate(input.decidedDeadline)
+            ? input.decidedDeadline
+            : undefined;
+
+      const now = new Date().toISOString();
+      const updatedReq: DeadlineChangeRequest = {
+        ...reqItem,
+        status: input.decision,
+        decidedByUid: activeV22Member!.uid,
+        decidedByName: activeV22Member!.displayName,
+        decidedDeadline: finalDeadline,
+        decisionNote: input.decisionNote.trim(),
+        decidedAt: now,
+        updatedAt: now,
+      };
+
+      let updatedTask: ProjectTask | null = null;
+      if (finalDeadline) {
+        updatedTask = {
+          ...task,
+          currentWorkDeadline: finalDeadline,
+          deadlineHistory: [
+            {
+              id: `dlh_${Date.now().toString(36)}`,
+              previousDeadline: task.currentWorkDeadline,
+              newDeadline: finalDeadline,
+              reason: `Duyệt yêu cầu gia hạn (${input.decision}): ${input.decisionNote.trim() || reqItem.reason}`,
+              changedByUid: activeV22Member!.uid,
+              changedByName: activeV22Member!.displayName,
+              changedAt: now,
+            },
+            ...task.deadlineHistory,
+          ],
+          updatedAt: now,
+        };
+      }
+
+      if (mode === 'live') {
+        await saveLiveDeadlineChangeRequest(updatedReq);
+        if (updatedTask) await saveLiveProjectTask(updatedTask);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          deadlineChangeRequests: (
+            prev.deadlineChangeRequests ?? defaultDemoProjectBundle.deadlineChangeRequests
+          ).map((r) => (r.id === updatedReq.id ? updatedReq : r)),
+          projectTasks: updatedTask
+            ? (prev.projectTasks ?? defaultDemoProjectBundle.projectTasks).map((t) =>
+                t.id === updatedTask!.id ? updatedTask! : t,
+              )
+            : prev.projectTasks,
+        }));
+      }
+
+      await appendProjectHistory({
+        projectId: proj.id,
+        contractId: proj.contractId,
+        eventType: 'extension_decided',
+        targetId: task.id,
+        summary: `Lead xử lý gia hạn ${task.displayCode} → ${input.decision}${finalDeadline ? ` (hạn mới ${finalDeadline})` : ''}.`,
+      });
+
+      await pushIamNotification({
+        recipientUid: reqItem.requesterUid,
+        eventType:
+          input.decision === 'APPROVED' || input.decision === 'COUNTER_PROPOSED'
+            ? 'approval_approved'
+            : input.decision === 'REJECTED'
+              ? 'approval_rejected'
+              : 'approval_more_info',
+        priority: 'medium',
+        title: `Kết quả đề xuất gia hạn ${task.displayCode}`,
+        summary: `${activeV22Member!.displayName} phản hồi: ${input.decision}${finalDeadline ? ` · Hạn mới: ${finalDeadline}` : ''}. ${input.decisionNote.trim()}`,
+        targetTab: 'my_tasks',
+        targetRecordId: task.id,
+        requiredModule: 'contracts',
+      });
+
+      notify('success', `Đã xử lý yêu cầu gia hạn ${task.displayCode}.`);
+      return { ok: true, message: 'Đã xử lý yêu cầu gia hạn.' };
+    },
+    [
+      deadlineChangeRequests,
+      projects,
+      projectTasks,
+      activeV22Member,
+      projectMemberships,
+      mode,
+      defaultDemoProjectBundle,
+      appendProjectHistory,
+      pushIamNotification,
+      notify,
+    ],
+  );
+
+  const updateProjectCollectionSchedule = useCallback(
+    async (input: {
+      projectId: string;
+      contractId: string;
+      installmentCode: string;
+      nextLeadExpectedDate: string;
+      nextEstimatedCompletionDate?: string;
+      nextEstimatedAcceptanceDate?: string;
+      nextCertaintyLevel?: CollectionCertaintyLevel;
+      nextImpactNote?: string;
+      reason: string;
+      linkedTaskIds?: string[];
+    }) => {
+      if (!activeV22Member) return { ok: false, message: 'Chưa xác thực người dùng.' };
+      const proj = projects.find((p) => p.id === input.projectId);
+      const contract = contracts.find((c) => c.id === input.contractId);
+      if (!proj || !contract) return { ok: false, message: 'Không tìm thấy Project hoặc Hợp đồng.' };
+
+      const inst = contract.installments.find(
+        (i) => normalizeCodeValue(i.code) === normalizeCodeValue(input.installmentCode),
+      );
+      if (!inst) return { ok: false, message: 'Không tìm thấy đợt thanh toán tương ứng.' };
+
+      const schId = buildCollectionScheduleId(contract.id, inst.code);
+      const existing = collectionSchedules.find((s) => s.id === schId);
+      const now = new Date().toISOString();
+
+      const baseSchedule: ContractCollectionSchedule = existing ?? {
+        id: schId,
+        workspaceId: 'kna-main',
+        projectId: proj.id,
+        contractId: contract.id,
+        contractCode: contract.code,
+        entityId: contract.entityId,
+        installmentCode: inst.code,
+        installmentLabel: inst.label,
+        linkType: 'ACCEPTANCE',
+        linkedTaskIds: input.linkedTaskIds ?? [],
+        linkedMilestoneIds: [],
+        paymentConditionNote: contract.paymentTermsRule || '',
+        originalWorkDeadline: '',
+        currentWorkDeadline: '',
+        estimatedCompletionDate: '',
+        actualCompletionDate: '',
+        estimatedAcceptanceDate: '',
+        actualAcceptanceDate: '',
+        originalPaymentDueDate: inst.dueDate || '',
+        leadExpectedCollectionDate: '',
+        approvedCollectionDate: '',
+        effectiveForecastDate: inst.dueDate || '',
+        actualReceiptDate: '',
+        clientAcceptanceStatus: proj.clientAcceptanceStatus,
+        paymentEligibilityStatus: proj.paymentEligibilityStatus,
+        certaintyLevel: 'MEDIUM',
+        updatedByUid: activeV22Member.uid,
+        updatedByEmail: activeV22Member.email,
+        updatedAt: now,
+      };
+
+      const scheduleWithLinks: ContractCollectionSchedule =
+        input.linkedTaskIds !== undefined
+          ? { ...baseSchedule, linkedTaskIds: input.linkedTaskIds }
+          : baseSchedule;
+
+      // Tính đúng phần còn phải thu của đợt này (không cộng trùng phần đã thu)
+      const receivedForInst = receiptAllocations
+        .filter(
+          (r) =>
+            r.contractId === contract.id &&
+            normalizeCodeValue(r.installmentCode || '') === normalizeCodeValue(inst.code),
+        )
+        .reduce((sum, r) => sum + r.allocatedAmount, 0);
+      const remainingReceivableAmount = Math.max(0, inst.expectedAmount - receivedForInst);
+
+      const res = applyLeadCollectionDateUpdate({
+        actor: activeV22Member,
+        project: proj,
+        contract,
+        schedule: scheduleWithLinks,
+        remainingReceivableAmount,
+        memberships: projectMemberships,
+        nextLeadExpectedDate: input.nextLeadExpectedDate,
+        nextEstimatedCompletionDate: input.nextEstimatedCompletionDate,
+        nextEstimatedAcceptanceDate: input.nextEstimatedAcceptanceDate,
+        nextCertaintyLevel: input.nextCertaintyLevel,
+        nextImpactNote: input.nextImpactNote,
+        reason: input.reason,
+        forecastStartDateISO: cutoffDateISO,
+        adminRecipientUid: rootAdminUid,
+        nowISO: now,
+      });
+
+      if (!res.ok) {
+        notify('error', res.message);
+        return { ok: false, message: res.message };
+      }
+
+      if (mode === 'live') {
+        await saveLiveCollectionSchedule(res.updatedSchedule);
+        await saveLiveCollectionForecastChange(res.changeRecord);
+        await saveLiveNotification(res.adminNotification);
+        await appendLiveIamAuditLog(res.auditLog);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          collectionSchedules: [
+            res.updatedSchedule,
+            ...(prev.collectionSchedules ?? defaultDemoProjectBundle.collectionSchedules).filter(
+              (s) => s.id !== res.updatedSchedule.id,
+            ),
+          ],
+          collectionForecastChanges: [
+            res.changeRecord,
+            ...(prev.collectionForecastChanges ?? defaultDemoProjectBundle.collectionForecastChanges),
+          ],
+          v22Notifications: [res.adminNotification, ...(prev.v22Notifications ?? [])],
+          v22AuditLogs: [res.auditLog, ...(prev.v22AuditLogs ?? [])],
+        }));
+      }
+
+      await appendProjectHistory({
+        projectId: proj.id,
+        contractId: contract.id,
+        eventType: 'collection_date_updated',
+        targetId: res.updatedSchedule.id,
+        summary: res.changeRecord.impactSummary,
+      });
+
+      notify(
+        'success',
+        res.changeRecord.approvalStatus === 'PENDING_ADMIN_APPROVAL'
+          ? `Đã gửi đề xuất dời ngày thu ${contract.code} (${inst.code}) chờ Admin duyệt (Forecast 13T giữ nguyên ngày cũ cho tới khi duyệt).`
+          : `Đã cập nhật ngày dự kiến thu ${contract.code} (${inst.code}) — Dự báo 13 tuần đã tự động đồng bộ và gửi thông báo tới Admin.`,
+      );
+      return { ok: true, message: res.changeRecord.impactSummary };
+    },
+    [
+      activeV22Member,
+      projects,
+      contracts,
+      collectionSchedules,
+      receiptAllocations,
+      projectMemberships,
+      cutoffDateISO,
+      rootAdminUid,
+      mode,
+      defaultDemoProjectBundle,
+      appendProjectHistory,
+      notify,
+    ],
+  );
+
+  const reviewCollectionForecastChange = useCallback(
+    async (input: { changeId: string; decision: 'APPROVED' | 'REJECTED'; reviewNote: string }) => {
+      if (!activeV22Member) return { ok: false, message: 'Chưa xác thực người dùng.' };
+      const change = collectionForecastChanges.find((c) => c.id === input.changeId);
+      if (!change) return { ok: false, message: 'Không tìm thấy đề xuất thay đổi ngày dự báo.' };
+      const schId = buildCollectionScheduleId(change.contractId, change.installmentCode);
+      const schedule = collectionSchedules.find((s) => s.id === schId);
+      if (!schedule) return { ok: false, message: 'Không tìm thấy lịch thu tương ứng.' };
+
+      const res = reviewPendingCollectionForecastChange({
+        admin: activeV22Member,
+        schedule,
+        change,
+        decision: input.decision,
+        reviewNote: input.reviewNote,
+      });
+      if (!res.ok) {
+        notify('error', res.message);
+        return { ok: false, message: res.message };
+      }
+
+      if (mode === 'live') {
+        await saveLiveCollectionSchedule(res.updatedSchedule);
+        await saveLiveCollectionForecastChange(res.updatedChange);
+        await appendLiveIamAuditLog(res.auditLog);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          collectionSchedules: (
+            prev.collectionSchedules ?? defaultDemoProjectBundle.collectionSchedules
+          ).map((s) => (s.id === res.updatedSchedule.id ? res.updatedSchedule : s)),
+          collectionForecastChanges: (
+            prev.collectionForecastChanges ?? defaultDemoProjectBundle.collectionForecastChanges
+          ).map((c) => (c.id === res.updatedChange.id ? res.updatedChange : c)),
+          v22AuditLogs: [res.auditLog, ...(prev.v22AuditLogs ?? [])],
+        }));
+      }
+
+      await appendProjectHistory({
+        projectId: change.projectId,
+        contractId: change.contractId,
+        eventType: 'collection_date_approved',
+        targetId: schedule.id,
+        summary: `Admin ${input.decision === 'APPROVED' ? 'phê duyệt' : 'từ chối'} ngày thu ${change.contractCode} (${change.installmentCode}) → ${res.updatedSchedule.effectiveForecastDate || 'Chưa có ngày'}.`,
+      });
+
+      await pushIamNotification({
+        recipientUid: change.actorUid,
+        eventType: input.decision === 'APPROVED' ? 'approval_approved' : 'approval_rejected',
+        priority: 'medium',
+        title: `Admin ${input.decision === 'APPROVED' ? 'duyệt' : 'từ chối'} ngày thu ${change.contractCode} (${change.installmentCode})`,
+        summary: input.reviewNote.trim() || `Ngày hiệu lực Forecast 13T: ${res.updatedSchedule.effectiveForecastDate || 'Giữ nguyên'}.`,
+        targetTab: 'my_projects',
+        targetRecordId: change.projectId,
+        requiredModule: 'contracts',
+      });
+
+      notify(
+        'success',
+        input.decision === 'APPROVED'
+          ? `Đã phê duyệt ngày dự kiến thu mới cho ${change.contractCode} (${change.installmentCode}) và đồng bộ Forecast 13 tuần.`
+          : `Đã từ chối thay đổi ngày thu của ${change.contractCode} (${change.installmentCode}).`,
+      );
+      return { ok: true, message: 'Đã xử lý phê duyệt ngày dự kiến thu.' };
+    },
+    [
+      activeV22Member,
+      collectionForecastChanges,
+      collectionSchedules,
+      mode,
+      defaultDemoProjectBundle,
+      appendProjectHistory,
+      pushIamNotification,
+      notify,
+    ],
+  );
+
+  const reconcileReceiptAllocationInternal = useCallback(
+    async (input: {
+      sourceKind: 'receipt_allocation' | 'transaction';
+      sourceId: string;
+      contractId: string;
+      originalInstallmentCode: string;
+      targetInstallmentCode: string;
+      amount: number;
+      allocations?: ReconciliationAllocationSplit[];
+      maxAllocatableAmount?: number;
+      sourceSyncVersion?: number;
+      statementCode?: string;
+      reason: string;
+    }): Promise<{ ok: boolean; message: string }> => {
+      const lockKey = `${input.sourceKind}:${input.sourceId}`;
+      if (reconcilingSourceLocksRef.current.has(lockKey)) {
+        const msg = 'Giao dịch đối soát này đang được xử lý. Vui lòng không bấm trùng lặp.';
+        notify('info', msg);
+        return { ok: false, message: msg };
+      }
+      const contract = contracts.find((c) => c.id === input.contractId);
+      if (!contract) {
+        notify('error', 'Không tìm thấy hợp đồng cần đối soát.');
+        return { ok: false, message: 'Không tìm thấy hợp đồng cần đối soát.' };
+      }
+      if (!activeV22Member) {
+        const msg = 'Không xác định được tài khoản quản trị đang thao tác.';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+      reconcilingSourceLocksRef.current.add(lockKey);
+      try {
+        const res = createInternalReceiptReconciliationOverride({
+          actor: activeV22Member,
+          sourceKind: input.sourceKind,
+          sourceRecordId: input.sourceId,
+          contract,
+          originalInstallmentCode: input.originalInstallmentCode,
+          targetInstallmentCode: input.targetInstallmentCode,
+          reconciledAmount: input.amount,
+          allocations: input.allocations,
+          maxAllocatableAmount: input.maxAllocatableAmount,
+          sourceSyncVersion: input.sourceSyncVersion ?? workspace.sheetSyncVersion,
+          existingActiveOverrides: reconciliationOverrides,
+          statementCode: input.statementCode,
+          reason: input.reason,
+        });
+        if (!res.ok) {
+          notify('error', res.error);
+          return { ok: false, message: res.error };
+        }
+
+        if (mode === 'live') {
+          await saveLiveReconciliationOverride(res.override);
+          await appendLiveAuditLog(res.auditLog);
+          await appendLiveIamAuditLog(res.iamAuditLog);
+        } else {
+          setDemoState((prev) => ({
+            ...prev,
+            reconciliationOverrides: [
+              res.override,
+              ...(prev.reconciliationOverrides ?? []).filter((o) => o.id !== res.override.id),
+            ],
+            auditLogs: [res.auditLog, ...prev.auditLogs],
+            v22AuditLogs: [res.iamAuditLog, ...(prev.v22AuditLogs ?? [])],
+          }));
+        }
+
+        const splitTargets =
+          res.override.allocations && res.override.allocations.length > 1
+            ? res.override.allocations.map((s) => s.installmentCode).join(', ')
+            : res.override.targetInstallmentCode;
+        notify(
+          'success',
+          `Đã đối soát nội bộ ${input.statementCode || input.sourceId} (${input.originalInstallmentCode || 'Chưa rõ'} → ${splitTargets}) trên ${contract.code}. Dữ liệu Google Sheets gốc giữ nguyên.`,
+        );
+        return {
+          ok: true,
+          message: `Đã đối soát nội bộ sang đợt ${splitTargets} và ghi Audit Log.`,
+        };
+      } finally {
+        reconcilingSourceLocksRef.current.delete(lockKey);
+      }
+    },
+    [contracts, activeV22Member, reconciliationOverrides, workspace.sheetSyncVersion, mode, notify],
+  );
+
+  const revertReceiptReconciliationInternal = useCallback(
+    async (input: { overrideId: string; reason: string }): Promise<{ ok: boolean; message: string }> => {
+      const lockKey = `revert:${input.overrideId}`;
+      if (reconcilingSourceLocksRef.current.has(lockKey)) {
+        const msg = 'Yêu cầu hoàn tác đối soát đang được xử lý.';
+        notify('info', msg);
+        return { ok: false, message: msg };
+      }
+      if (!isSoleSystemAdmin(activeV22Member)) {
+        const msg = 'Chỉ Root Admin đang hoạt động mới được hoàn tác đối soát nội bộ.';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+      const cleanReason = input.reason.trim();
+      if (cleanReason.length < 10) {
+        const msg = 'Vui lòng nhập lý do hoàn tác đối soát tối thiểu 10 ký tự.';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+      const existing = reconciliationOverrides.find((o) => o.id === input.overrideId);
+      if (!existing || existing.status !== 'active') {
+        const msg = 'Không tìm thấy bản ghi đối soát nội bộ đang hiệu lực.';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+      reconcilingSourceLocksRef.current.add(lockKey);
+      try {
+        const now = new Date().toISOString();
+        const reverted: ReconciliationAllocationOverride = {
+          ...existing,
+          status: 'reverted',
+          revertedAt: now,
+          revertedByUid: activeV22Member!.uid,
+          revertedByEmail: activeV22Member!.email,
+          revertReason: cleanReason,
+        };
+        const auditLog: AuditLogRecord = {
+          id: `aud_rev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          action: 'revert_receipt_reconciliation',
+          targetType: 'receipt_allocation',
+          targetId: existing.id,
+          entityId: existing.entityId,
+          actorUid: activeV22Member!.uid,
+          actorEmail: activeV22Member!.email,
+          actorName: activeV22Member!.displayName,
+          reason: cleanReason,
+          summary: `Hoàn tác đối soát nội bộ ${existing.statementCode || existing.sourceRecordId} trên ${existing.contractCode} (${existing.targetInstallmentCode} → ${existing.originalInstallmentCode}).`,
+          beforeSnapshot: JSON.stringify({
+            contractCode: existing.contractCode,
+            targetInstallmentCode: existing.targetInstallmentCode,
+            allocations: existing.allocations ?? null,
+            reconciledAmount: existing.reconciledAmount,
+            status: 'active',
+          }),
+          afterSnapshot: JSON.stringify({
+            contractCode: existing.contractCode,
+            originalInstallmentCode: existing.originalInstallmentCode,
+            status: 'reverted',
+            revertedAt: now,
+          }),
+          createdAt: now,
+        };
+        const iamAuditLog: IamAuditLogRecord = {
+          eventId: `iam_rev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          serverTime: now,
+          actorUid: activeV22Member!.uid,
+          actorEmail: activeV22Member!.email,
+          actorName: activeV22Member!.displayName,
+          action: 'revert_receipt_reconciliation',
+          targetType: 'receipt_allocation',
+          targetId: existing.id,
+          workspaceId: workspace.id,
+          entityId: existing.entityId,
+          reason: cleanReason,
+          beforeSanitized: {
+            status: 'active',
+            contractCode: existing.contractCode,
+            targetInstallmentCode: existing.targetInstallmentCode,
+            reconciledAmount: existing.reconciledAmount,
+          },
+          afterSanitized: {
+            status: 'reverted',
+            contractCode: existing.contractCode,
+            originalInstallmentCode: existing.originalInstallmentCode,
+          },
+          outcome: 'success',
+        };
+
+        if (mode === 'live') {
+          await saveLiveReconciliationOverride(reverted);
+          await appendLiveAuditLog(auditLog);
+          await appendLiveIamAuditLog(iamAuditLog);
+        } else {
+          setDemoState((prev) => ({
+            ...prev,
+            reconciliationOverrides: (prev.reconciliationOverrides ?? []).map((o) =>
+              o.id === reverted.id ? reverted : o,
+            ),
+            auditLogs: [auditLog, ...prev.auditLogs],
+            v22AuditLogs: [iamAuditLog, ...(prev.v22AuditLogs ?? [])],
+          }));
+        }
+        notify('success', `Đã hoàn tác đối soát nội bộ cho ${existing.contractCode}.`);
+        return { ok: true, message: 'Đã hoàn tác đối soát nội bộ và ghi Audit Log.' };
+      } finally {
+        reconcilingSourceLocksRef.current.delete(lockKey);
+      }
+    },
+    [activeV22Member, reconciliationOverrides, mode, notify],
+  );
+
+  const [personalWorkspaceInitialSubTab, setPersonalWorkspaceInitialSubTab] = useState<
+    'profile' | 'notifications' | 'feedback' | null
+  >(null);
+
+  const openPersonalFeedbackTab = useCallback(() => {
+    setPersonalWorkspaceInitialSubTab('feedback');
+    setActiveTab('workspace');
+  }, [setActiveTab]);
+
+  const clearPersonalWorkspaceInitialSubTab = useCallback(() => {
+    setPersonalWorkspaceInitialSubTab(null);
+  }, []);
+
+  const dataIsolation = useMemo<MemberDataIsolationFlags>(
+    () => resolveMemberDataIsolation(activeV22Member),
+    [activeV22Member],
+  );
+
+  const evaluateTabAccess = useCallback(
+    (tabId: SidebarTabId): TabAccessResult =>
+      evaluateMemberTabAccess(activeV22Member, tabId, {
+        projects,
+        memberships: projectMemberships,
+        tasks: projectTasks,
+      }),
+    [activeV22Member, projects, projectMemberships, projectTasks],
+  );
+
+  // Cô lập dữ liệu chặt chẽ theo quyền ngay tại lớp Context (đồng bộ với UI, API & Firestore Rules)
+  // Khắc phục triệt để lỗi Quản lý quỹ đọc được Tiền thực nhận khách hàng / Hợp đồng / Số dư ngân hàng.
+  const assignedProjectContractIds = useMemo(() => {
+    if (!activeV22Member) return new Set<string>();
+    const activeProjectIds = new Set(
+      projectMemberships
+        .filter((m) => m.uid === activeV22Member.uid && m.active)
+        .map((m) => m.projectId),
+    );
+    return new Set(
+      projects.filter((p) => activeProjectIds.has(p.id)).map((p) => p.contractId),
+    );
+  }, [activeV22Member, projectMemberships, projects]);
+
+  const scopedContracts = useMemo(() => {
+    if (dataIsolation.canReadContractsAndReceipts) return contracts;
+    if (assignedProjectContractIds.size > 0) {
+      return contracts.filter((c) => assignedProjectContractIds.has(c.id));
+    }
+    return [];
+  }, [dataIsolation.canReadContractsAndReceipts, contracts, assignedProjectContractIds]);
+
+  const scopedReceiptAllocations = useMemo(() => {
+    if (dataIsolation.canReadContractsAndReceipts) return receiptAllocations;
+    return [];
+  }, [dataIsolation.canReadContractsAndReceipts, receiptAllocations]);
+
+  const scopedBankAccounts = useMemo(() => {
+    if (dataIsolation.canReadBankLedgers) return bankAccounts;
+    return [];
+  }, [dataIsolation.canReadBankLedgers, bankAccounts]);
+
+  const scopedTransactions = useMemo(() => {
+    if (dataIsolation.canReadBankLedgers) return transactions;
+    return [];
+  }, [dataIsolation.canReadBankLedgers, transactions]);
+
+  const scopedExpenses = useMemo(() => {
+    if (dataIsolation.canReadOperatingExpenses) return expenses;
+    if (dataIsolation.canReadCommonFund) {
+      return expenses.filter((e) => e.sourceRole === 'shared_fund');
+    }
+    return [];
+  }, [dataIsolation.canReadOperatingExpenses, dataIsolation.canReadCommonFund, expenses]);
+
+  const scopedInvestments = useMemo(() => {
+    if (dataIsolation.canReadInvestments) return investments;
+    return [];
+  }, [dataIsolation.canReadInvestments, investments]);
+
+  const scopedInvestmentCashflows = useMemo(() => {
+    if (dataIsolation.canReadInvestments) return investmentCashflows;
+    return [];
+  }, [dataIsolation.canReadInvestments, investmentCashflows]);
+
+  const scopedAllocationAnalysis = useMemo(() => {
+    if (dataIsolation.canReadContractsAndReceipts) return allocationAnalysis;
+    return analyzeReceiptAllocations({
+      transactions: [],
+      allocations: [],
+      contracts: [],
+    });
+  }, [dataIsolation.canReadContractsAndReceipts, allocationAnalysis]);
+
+  const submitTabAccessRequest = useCallback(
+    async (input: {
+      tabId: SidebarTabId;
+      requestedActions: TabGranularActionId[];
+      requestedEntities: string[];
+      reason: string;
+    }) => {
+      const tabDef = SIDEBAR_TAB_MAP[input.tabId];
+      const preferredRole: IamRoleId =
+        activeV22Member?.roles?.[0] ??
+        (input.tabId === 'common_fund'
+          ? 'FUND_MANAGER'
+          : input.tabId === 'archive'
+            ? 'ACCOUNTANT'
+            : input.tabId === 'investments' || input.tabId === 'forecast'
+              ? 'FINANCE_MANAGER'
+              : 'VIEWER');
+      const fullReason = `[Xin mở khóa tab: ${tabDef.labelVi}] ${input.reason.trim()}`;
+      return submitAccessRequest({
+        fullName: activeV22Member?.displayName || currentUser.displayName,
+        department: activeV22Member?.department || 'KNA Group',
+        title: activeV22Member?.title || 'Thành viên KNA',
+        requestedRole: preferredRole,
+        requestedEntities: input.requestedEntities,
+        requestedTabs: [input.tabId],
+        requestedActions: input.requestedActions,
+        reason: fullReason,
+      });
+    },
+    [activeV22Member, currentUser.displayName, submitAccessRequest],
+  );
+
+  const patchExpenseSheetState = useCallback(
+    async (expenseId: string, patch: Partial<ExpenseRecord>) => {
+      if (mode === 'live') {
+        const target = liveExpenses.find((e) => e.id === expenseId);
+        if (!target) return;
+        const updated: ExpenseRecord = { ...target, ...patch, updatedAt: new Date().toISOString() };
+        setLiveExpenses((prev) => prev.map((e) => (e.id === expenseId ? updated : e)));
+        try {
+          await saveLiveExpenseWithBusinessKey(updated);
+        } catch (err) {
+          console.warn('Không thể cập nhật trạng thái đồng bộ chi phí lên Firestore:', err);
+        }
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          expenses: prev.expenses.map((e) =>
+            e.id === expenseId ? { ...e, ...patch, updatedAt: new Date().toISOString() } : e,
+          ),
+        }));
+      }
+    },
+    [mode, liveExpenses],
+  );
+
+  const dispatchCommonFundServerWrite = useCallback(
+    async (record: ExpenseRecord): Promise<{ ok: boolean; message: string }> => {
+      if (!activeV22Member) {
+        return { ok: false, message: 'Không xác định được tài khoản đang thực hiện.' };
+      }
+      const idempotencyKey =
+        record.sheetWriteIdempotencyKey || `cf-idem-${record.knaRowId || record.id}`;
+      const knaRowId = record.knaRowId || generateImmutableKnaRowId('CP');
+      const targetTab = workspace.sheetTabNames?.commonFundJournal?.trim() || 'Nhật ký quỹ';
+
+      await patchExpenseSheetState(record.id, {
+        knaRowId,
+        sheetWriteIdempotencyKey: idempotencyKey,
+        sheetTargetFile: 'KNA_Quy_chi_chung',
+        sheetTargetTab: targetTab,
+        sheetWriteStatus: 'saving',
+        sheetWriteError: undefined,
+      });
+
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (mode === 'live') {
+          const idToken = await getCurrentFirebaseIdToken().catch(() => null);
+          if (idToken) headers.Authorization = `Bearer ${idToken}`;
+          const sheetsToken = getSheetsAccessToken();
+          if (sheetsToken) headers['X-Google-Sheets-Token'] = sheetsToken;
+        }
+
+        const resp = await fetch('/api/sheets/write/common-fund', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            mode,
+            actor: activeV22Member,
+            workspace,
+            payload: {
+              idempotencyKey,
+              knaRowId,
+              entryCode: record.code,
+              date: record.incurredDate || record.dueDate || referenceDateISO,
+              entityId: record.entityId,
+              category: record.category,
+              vendor: record.vendor,
+              description: record.description,
+              amount: record.plannedAmount,
+              paymentStatus: record.status === 'paid' ? 'paid' : 'pending',
+              note: record.unplannedReason || '',
+              sheetUrl: workspace.driveLinks?.shared_fund?.url || '',
+              tabName: targetTab,
+            },
+          }),
+        });
+
+        const data = (await resp.json()) as {
+          ok?: boolean;
+          status?: ExpenseRecord['sheetWriteStatus'];
+          updatedRange?: string;
+          readbackVerified?: boolean;
+          sandboxMode?: boolean;
+          attempts?: number;
+          syncedAt?: string;
+          message?: string;
+        };
+
+        const finalStatus = data.status ?? (resp.ok && data.ok ? 'synced' : 'write_error');
+        await patchExpenseSheetState(record.id, {
+          sheetWriteStatus: finalStatus,
+          sheetUpdatedRange: data.updatedRange,
+          sheetReadbackVerified: Boolean(data.readbackVerified),
+          sheetSandboxMode: Boolean(data.sandboxMode),
+          sheetWriteAttempts: data.attempts ?? (record.sheetWriteAttempts ?? 0) + 1,
+          sheetSyncedAt: data.syncedAt,
+          sheetWriteError: finalStatus === 'write_error' ? data.message : undefined,
+        });
+
+        notify(
+          finalStatus === 'synced' ? 'success' : finalStatus === 'pending_sync' ? 'info' : 'error',
+          data.message || 'Đã xử lý ghi Quỹ chung về Google Sheets.',
+        );
+        return {
+          ok: finalStatus === 'synced' || finalStatus === 'pending_sync',
+          message: data.message || 'Hoàn tất.',
+        };
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? `Lỗi kết nối khi ghi Google Sheets: ${err.message}`
+            : 'Không thể kết nối dịch vụ ghi Google Sheets.';
+        await patchExpenseSheetState(record.id, {
+          sheetWriteStatus: 'write_error',
+          sheetWriteAttempts: (record.sheetWriteAttempts ?? 0) + 1,
+          sheetWriteError: msg,
+        });
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+    },
+    [activeV22Member, mode, workspace, referenceDateISO, patchExpenseSheetState, notify],
+  );
+
+  const createCommonFundExpenseWithSheetSync = useCallback(
+    async (input: {
+      date: string;
+      entityId: string;
+      category: string;
+      vendor: string;
+      description: string;
+      amount: number;
+      paymentStatus: 'paid' | 'pending';
+      note?: string;
+    }) => {
+      if (!dataIsolation.canWriteCommonFund) {
+        const msg = 'Bạn không có quyền ghi chi tiêu Quỹ chung (KNA_Quy_chi_chung).';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+      const amount = Math.round(Number(input.amount) || 0);
+      if (amount <= 0 || !input.description.trim()) {
+        const msg = 'Vui lòng nhập đầy đủ nội dung chi và số tiền hợp lệ (> 0).';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+
+      const now = new Date().toISOString();
+      const txDate = isValidCalendarDate(input.date) ? input.date : referenceDateISO;
+      const knaRowId = generateImmutableKnaRowId('CP');
+      const idempotencyKey = `cf-idem-${knaRowId}`;
+      const code = `QCC-${txDate.replace(/-/g, '').slice(2)}-${knaRowId.slice(-4)}`;
+      const targetTab = workspace.sheetTabNames?.commonFundJournal?.trim() || 'Nhật ký quỹ';
+
+      const record: ExpenseRecord = {
+        id: buildDocIdFromKnaRowId('cp-sh', knaRowId),
+        knaRowId,
+        sourceTabName: targetTab,
+        syncStatus: 'active',
+        code,
+        entityId: input.entityId,
+        sourceRole: 'shared_fund',
+        department: 'Quỹ chi chung',
+        vendor: input.vendor.trim() || 'Chi trực tiếp Quỹ chung',
+        category: input.category.trim() || 'Chi phí văn phòng & Quỹ chung',
+        description: input.description.trim(),
+        incurredDate: txDate,
+        planType: 'unplanned',
+        recurrenceType: 'one_off',
+        costBehavior: 'variable',
+        dueDate: txDate,
+        plannedAmount: amount,
+        incurredAmount: amount,
+        actualPaidAmount: input.paymentStatus === 'paid' ? amount : 0,
+        latestPaymentDate: input.paymentStatus === 'paid' ? txDate : undefined,
+        confirmedUnpaid: input.paymentStatus === 'pending',
+        unplannedReason: input.note?.trim() || undefined,
+        status: input.paymentStatus === 'paid' ? 'paid' : 'pending',
+        version: 1,
+        updatedAt: now,
+        sheetWriteStatus: 'saving',
+        sheetWriteIdempotencyKey: idempotencyKey,
+        sheetTargetFile: 'KNA_Quy_chi_chung',
+        sheetTargetTab: targetTab,
+        sheetWriteAttempts: 0,
+      };
+
+      if (mode === 'live') {
+        await saveLiveExpenseWithBusinessKey(record);
+        setLiveExpenses((prev) => [record, ...prev]);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          expenses: [record, ...prev.expenses],
+        }));
+      }
+
+      const writeRes = await dispatchCommonFundServerWrite(record);
+      return { ok: writeRes.ok, record, message: writeRes.message };
+    },
+    [dataIsolation.canWriteCommonFund, mode, referenceDateISO, workspace, dispatchCommonFundServerWrite, notify],
+  );
+
+  const retryCommonFundSheetWrite = useCallback(
+    async (expenseId: string) => {
+      const target = expenses.find((e) => e.id === expenseId);
+      if (!target) {
+        return { ok: false, message: 'Không tìm thấy dòng chi tiêu Quỹ chung cần thử lại.' };
+      }
+      return dispatchCommonFundServerWrite(target);
+    },
+    [expenses, dispatchCommonFundServerWrite],
+  );
+
+  const patchInvestmentSheetState = useCallback(
+    async (investmentId: string, patch: Partial<InvestmentRecord>) => {
+      if (mode === 'live') {
+        const target = liveInvestments.find((i) => i.id === investmentId);
+        if (!target) return;
+        const updated: InvestmentRecord = { ...target, ...patch, updatedAt: new Date().toISOString() };
+        setLiveInvestments((prev) => prev.map((i) => (i.id === investmentId ? updated : i)));
+        try {
+          await saveLiveInvestment(updated);
+        } catch (err) {
+          console.warn('Không thể cập nhật trạng thái đồng bộ đầu tư lên Firestore:', err);
+        }
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          investments: prev.investments.map((i) =>
+            i.id === investmentId ? { ...i, ...patch, updatedAt: new Date().toISOString() } : i,
+          ),
+        }));
+      }
+    },
+    [mode, liveInvestments],
+  );
+
+  const dispatchInvestmentServerWrite = useCallback(
+    async (record: InvestmentRecord): Promise<{ ok: boolean; message: string }> => {
+      if (!activeV22Member) {
+        return { ok: false, message: 'Không xác định được tài khoản đang thực hiện.' };
+      }
+      const idempotencyKey =
+        record.sheetWriteIdempotencyKey || `inv-idem-${record.knaRowId || record.id}`;
+      const knaRowId = record.knaRowId || generateImmutableKnaRowId('DT');
+      const targetTab = workspace.sheetTabNames?.investments?.trim() || 'Đầu tư tài chính';
+
+      await patchInvestmentSheetState(record.id, {
+        knaRowId,
+        sheetWriteIdempotencyKey: idempotencyKey,
+        sheetTargetFile: 'KNA_Dau_tu',
+        sheetTargetTab: targetTab,
+        sheetWriteStatus: 'saving',
+        sheetWriteError: undefined,
+      });
+
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (mode === 'live') {
+          const idToken = await getCurrentFirebaseIdToken().catch(() => null);
+          if (idToken) headers.Authorization = `Bearer ${idToken}`;
+          const sheetsToken = getSheetsAccessToken();
+          if (sheetsToken) headers['X-Google-Sheets-Token'] = sheetsToken;
+        }
+
+        const resp = await fetch('/api/sheets/write/investment', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            mode,
+            actor: activeV22Member,
+            workspace,
+            payload: {
+              idempotencyKey,
+              knaRowId,
+              code: record.code,
+              date: record.startDate || referenceDateISO,
+              entityId: record.entityId,
+              assetClass: record.assetClass,
+              name: record.name,
+              institution: record.institution,
+              principalAmount: record.principalAmount,
+              expectedYieldPct: record.expectedYieldPct,
+              maturityDate: record.maturityDate || '',
+              note: record.note || '',
+              sheetUrl:
+                workspace.driveLinks?.investment?.url ||
+                workspace.driveLinks?.finance?.url ||
+                '',
+              tabName: targetTab,
+            },
+          }),
+        });
+
+        const data = (await resp.json()) as {
+          ok?: boolean;
+          status?: InvestmentRecord['sheetWriteStatus'];
+          updatedRange?: string;
+          readbackVerified?: boolean;
+          sandboxMode?: boolean;
+          attempts?: number;
+          syncedAt?: string;
+          message?: string;
+        };
+
+        const finalStatus = data.status ?? (resp.ok && data.ok ? 'synced' : 'write_error');
+        await patchInvestmentSheetState(record.id, {
+          sheetWriteStatus: finalStatus,
+          sheetUpdatedRange: data.updatedRange,
+          sheetReadbackVerified: Boolean(data.readbackVerified),
+          sheetSandboxMode: Boolean(data.sandboxMode),
+          sheetWriteAttempts: data.attempts ?? (record.sheetWriteAttempts ?? 0) + 1,
+          sheetSyncedAt: data.syncedAt,
+          sheetWriteError: finalStatus === 'write_error' ? data.message : undefined,
+        });
+
+        notify(
+          finalStatus === 'synced' ? 'success' : finalStatus === 'pending_sync' ? 'info' : 'error',
+          data.message || 'Đã xử lý ghi Đầu tư tài chính về KNA_Dau_tu.',
+        );
+        return {
+          ok: finalStatus === 'synced' || finalStatus === 'pending_sync',
+          message: data.message || 'Hoàn tất.',
+        };
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? `Lỗi kết nối khi ghi KNA_Dau_tu: ${err.message}`
+            : 'Không thể kết nối dịch vụ ghi KNA_Dau_tu.';
+        await patchInvestmentSheetState(record.id, {
+          sheetWriteStatus: 'write_error',
+          sheetWriteAttempts: (record.sheetWriteAttempts ?? 0) + 1,
+          sheetWriteError: msg,
+        });
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+    },
+    [activeV22Member, mode, workspace, referenceDateISO, patchInvestmentSheetState, notify],
+  );
+
+  const createInvestmentWithSheetSync = useCallback(
+    async (input: {
+      date: string;
+      entityId: string;
+      assetClass: InvestmentRecord['assetClass'];
+      name: string;
+      institution: string;
+      principalAmount: number;
+      expectedYieldPct: number;
+      maturityDate?: string;
+      note?: string;
+    }) => {
+      if (!dataIsolation.canWriteInvestments) {
+        const msg = 'Bạn không có quyền ghi giao dịch Đầu tư tài chính (KNA_Dau_tu).';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+      const principal = Math.round(Number(input.principalAmount) || 0);
+      if (principal <= 0 || !input.name.trim()) {
+        const msg = 'Vui lòng nhập tên khoản đầu tư và giá trị vốn gốc hợp lệ (> 0).';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+
+      const now = new Date().toISOString();
+      const txDate = isValidCalendarDate(input.date) ? input.date : referenceDateISO;
+      const knaRowId = generateImmutableKnaRowId('DT');
+      const idempotencyKey = `inv-idem-${knaRowId}`;
+      const code = `DT-${txDate.replace(/-/g, '').slice(2)}-${knaRowId.slice(-4)}`;
+      const targetTab = workspace.sheetTabNames?.investments?.trim() || 'Đầu tư tài chính';
+
+      const record: InvestmentRecord = {
+        id: buildDocIdFromKnaRowId('inv-sh', knaRowId),
+        knaRowId,
+        sourceTabName: targetTab,
+        syncStatus: 'active',
+        code,
+        entityId: input.entityId,
+        assetClass: input.assetClass,
+        name: input.name.trim(),
+        institution: input.institution.trim() || 'Đối tác đầu tư',
+        principalAmount: principal,
+        currentValue: principal,
+        expectedYieldPct: Number.isFinite(input.expectedYieldPct) ? input.expectedYieldPct : 0,
+        realizedIncome: 0,
+        startDate: txDate,
+        maturityDate: input.maturityDate?.trim() || '',
+        maturityAction: input.maturityDate?.trim() ? 'rollover' : 'none',
+        status: 'active',
+        note: input.note?.trim() || undefined,
+        updatedAt: now,
+        sheetWriteStatus: 'saving',
+        sheetWriteIdempotencyKey: idempotencyKey,
+        sheetTargetFile: 'KNA_Dau_tu',
+        sheetTargetTab: targetTab,
+        sheetWriteAttempts: 0,
+      };
+
+      if (mode === 'live') {
+        await saveLiveInvestment(record);
+        setLiveInvestments((prev) => [record, ...prev]);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          investments: [record, ...prev.investments],
+        }));
+      }
+
+      const writeRes = await dispatchInvestmentServerWrite(record);
+      return { ok: writeRes.ok, record, message: writeRes.message };
+    },
+    [dataIsolation.canWriteInvestments, mode, referenceDateISO, workspace, dispatchInvestmentServerWrite, notify],
+  );
+
+  const retryInvestmentSheetWrite = useCallback(
+    async (investmentId: string) => {
+      const target = investments.find((i) => i.id === investmentId);
+      if (!target) {
+        return { ok: false, message: 'Không tìm thấy khoản đầu tư cần thử lại.' };
+      }
+      return dispatchInvestmentServerWrite(target);
+    },
+    [investments, dispatchInvestmentServerWrite],
+  );
+
   const value: FinanceContextValue = {
     mode,
     setMode,
@@ -6038,15 +10113,15 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     currentUser,
     users,
     allowedEmails,
-    contracts,
-    expenses,
-    bankAccounts,
+    contracts: scopedContracts,
+    expenses: scopedExpenses,
+    bankAccounts: scopedBankAccounts,
     bankStatementCheckpoints,
-    transactions,
-    receiptAllocations,
-    allocationAnalysis,
-    investments,
-    investmentCashflows,
+    transactions: scopedTransactions,
+    receiptAllocations: scopedReceiptAllocations,
+    allocationAnalysis: scopedAllocationAnalysis,
+    investments: scopedInvestments,
+    investmentCashflows: scopedInvestmentCashflows,
     overdueAssessments,
     auditLogs,
     feedbackItems,
@@ -6135,12 +10210,76 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     updateMemberGovernance,
     submitAccessRequest,
     reviewAccessRequest,
+    dataIsolation,
+    evaluateTabAccess,
+    personalWorkspaceInitialSubTab,
+    openPersonalFeedbackTab,
+    clearPersonalWorkspaceInitialSubTab,
+    submitTabAccessRequest,
+    createCommonFundExpenseWithSheetSync,
+    retryCommonFundSheetWrite,
+    createInvestmentWithSheetSync,
+    retryInvestmentSheetWrite,
     createApprovalRequest,
     decideApprovalRequest,
     reviseApprovalRequest,
     saveApprovalPolicy,
     markNotificationRead,
     markAllNotificationsRead,
+    projects,
+    projectMemberships,
+    projectMilestones,
+    projectTasks,
+    deadlineChangeRequests,
+    collectionSchedules,
+    collectionForecastChanges,
+    projectProgressHistory,
+    contractTypeOverrides,
+    retainerPeriodExceptions,
+    retainerRenewals,
+    memberInviteRequests,
+    projectReminderSettings,
+    projectForecastInputs,
+    activeFunctionalPermissions,
+    isActiveMemberP04Only,
+    activeProjectWorkspace,
+    openProjectWorkspace,
+    closeProjectWorkspace,
+    classifyContractManually,
+    upsertRetainerPeriodException,
+    confirmRetainerRenewal,
+    assignProjectLead,
+    revokeProjectMembership,
+    toggleProjectAdminLock,
+    updateProjectForecastPolicy,
+    updateProjectReminderSettings,
+    updateProjectStatuses,
+    requestMemberInviteFromLead,
+    reviewMemberInviteRequest,
+    acceptContractLeadInvite,
+    reportMisassignedContractLead,
+    addProjectTeamMembersByLead,
+    createProjectTasksBatch,
+    getForecastChangeMinBalanceImpact,
+    createProjectTask,
+    duplicateProjectTask,
+    updateProjectTask,
+    transitionProjectTaskStatus,
+    toggleTaskChecklistItem,
+    addTaskComment,
+    submitTaskDeliverable,
+    reviewTaskDeliverable,
+    updateTaskDeadlineByLead,
+    submitDeadlineExtensionRequest,
+    decideDeadlineExtensionRequest,
+    updateProjectCollectionSchedule,
+    reviewCollectionForecastChange,
+    reconciliationOverrides,
+    activeReconciliationTarget,
+    openReconciliationModal,
+    closeReconciliationModal,
+    reconcileReceiptAllocationInternal,
+    revertReceiptReconciliationInternal,
   };
 
   return <FinanceContext.Provider value={value}>{children}</FinanceContext.Provider>;

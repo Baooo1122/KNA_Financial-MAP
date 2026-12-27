@@ -21,6 +21,7 @@ import {
 import type { LiquidityMetricCard } from './liquidityMetrics.ts';
 import { buildAssetClassLabel } from './quickEntryParser.ts';
 import type {
+  ApprovedReceivableReduction,
   BankAccountRecord,
   ContractRecord,
   ExpenseRecord,
@@ -29,6 +30,7 @@ import type {
   InvestmentRecord,
   LegalEntity,
   ReceiptAllocationAnalysis,
+  ReconciliationAllocationOverride,
   TransactionRecord,
   WorkspaceConfig,
 } from './types.ts';
@@ -851,6 +853,8 @@ export function computeExecutiveManagementReport(params: {
   investmentCashflows: InvestmentCashflowEvent[];
   allocationAnalysis: ReceiptAllocationAnalysis;
   cfoAnalytics: CfoMasterAnalyticsResult;
+  reconciliationOverrides?: ReconciliationAllocationOverride[];
+  approvedReductions?: ApprovedReceivableReduction[];
 }): ExecutiveManagementReport {
   const {
     spec,
@@ -865,6 +869,8 @@ export function computeExecutiveManagementReport(params: {
     investmentCashflows,
     allocationAnalysis,
     cfoAnalytics,
+    reconciliationOverrides,
+    approvedReductions,
   } = params;
 
   const period = resolveReportPeriodWindow(spec);
@@ -1206,6 +1212,7 @@ export function computeExecutiveManagementReport(params: {
       cutoffDateISO,
       undefined,
       allocationAnalysis,
+      { reconciliationOverrides, approvedReductions },
     );
     arTotalRemaining += summary.totalRemaining;
     for (const inst of summary.installmentStates) {
@@ -1266,8 +1273,10 @@ export function computeExecutiveManagementReport(params: {
     const entArRemaining = entContracts.reduce((sum, c) => {
       return (
         sum +
-        computeContractSummary(c, entTxs, cutoffDateISO, undefined, allocationAnalysis)
-          .totalRemaining
+        computeContractSummary(c, entTxs, cutoffDateISO, undefined, allocationAnalysis, {
+          reconciliationOverrides,
+          approvedReductions,
+        }).totalRemaining
       );
     }, 0);
     const entApRemaining = entAllExp.reduce(

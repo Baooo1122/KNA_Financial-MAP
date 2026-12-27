@@ -87,6 +87,103 @@ service cloud.firestore {
           && get(userDocPath()).data.departmentScopes.size() == 0);
     }
 
+    function hasExplicitAllowedTabs() {
+      return exists(memberDocPath())
+        && ('allowedTabs' in get(memberDocPath()).data)
+        && get(memberDocPath()).data.allowedTabs is list
+        && get(memberDocPath()).data.allowedTabs.size() > 0;
+    }
+
+    // Strict financial data isolation (V3.0):
+    // Blocks P04-only (PROJECT_ASSIGNEE / PROJECT_LEAD) AND FUND_MANAGER (Quản lý quỹ)
+    // from reading customer receipts, contracts, bank accounts, bank transactions, or aggregates
+    // unless Admin explicitly grants a core finance tab/module.
+    function hasFinancialReadAccess() {
+      return isEffectiveAdmin()
+        || (isEffectiveTeamMember()
+          && (
+            !exists(memberDocPath())
+            || (
+              get(memberDocPath()).data.status == 'ACTIVE'
+              && (
+                (hasExplicitAllowedTabs()
+                  && get(memberDocPath()).data.allowedTabs.hasAny([
+                    'dashboard', 'reports', 'forecast', 'archive'
+                  ]))
+                || (!hasExplicitAllowedTabs()
+                  && (
+                    (
+                      (!('allowedModules' in get(memberDocPath()).data)
+                        || get(memberDocPath()).data.allowedModules.size() == 0)
+                      && get(memberDocPath()).data.roles.hasAny([
+                        'ROOT_ADMIN', 'ADMINISTRATOR', 'EXECUTIVE', 'FINANCE_MANAGER', 'ACCOUNTANT'
+                      ])
+                    )
+                    || (
+                      'allowedModules' in get(memberDocPath()).data
+                      && get(memberDocPath()).data.allowedModules.hasAny([
+                        'dashboard', 'executive_summary', 'cash_flow', 'bank_transactions',
+                        'accounts_receivable', 'accounts_payable',
+                        'financial_statements', 'contracts_ar',
+                        'cashflow_forecast', 'management_report', 'accounting_ledgers'
+                      ])
+                    )
+                  ))
+              )
+            )
+          ));
+    }
+
+    // Dedicated Common Fund (Quỹ chung / Nhật ký quỹ) access — strictly isolated from customer receipts.
+    function hasCommonFundAccess() {
+      return isEffectiveAdmin()
+        || hasFinancialReadAccess()
+        || (isEffectiveTeamMember()
+          && exists(memberDocPath())
+          && get(memberDocPath()).data.status == 'ACTIVE'
+          && (
+            (hasExplicitAllowedTabs()
+              && get(memberDocPath()).data.allowedTabs.hasAny(['common_fund']))
+            || (!hasExplicitAllowedTabs()
+              && (
+                ('allowedModules' in get(memberDocPath()).data
+                  && get(memberDocPath()).data.allowedModules.hasAny([
+                    'common_fund', 'shared_fund_expenses'
+                  ]))
+                || ('FUND_MANAGER' in get(memberDocPath()).data.roles)
+              ))
+          ));
+    }
+
+    // Dedicated Investment (Đầu tư tài chính) access — isolated from customer receipts if P03-only.
+    function hasInvestmentReadAccess() {
+      return isEffectiveAdmin()
+        || hasFinancialReadAccess()
+        || (isEffectiveTeamMember()
+          && exists(memberDocPath())
+          && get(memberDocPath()).data.status == 'ACTIVE'
+          && (
+            (hasExplicitAllowedTabs()
+              && get(memberDocPath()).data.allowedTabs.hasAny(['investments']))
+            || (!hasExplicitAllowedTabs()
+              && 'allowedModules' in get(memberDocPath()).data
+              && get(memberDocPath()).data.allowedModules.hasAny(['investments_idle_cash']))
+          ));
+    }
+
+    function hasValidSheetWriteTracking(data) {
+      return (!('sheetWriteStatus' in data) || data.sheetWriteStatus in ['saving', 'synced', 'pending_sync', 'write_error'])
+        && (!('sheetWriteIdempotencyKey' in data) || (data.sheetWriteIdempotencyKey is string && data.sheetWriteIdempotencyKey.size() <= 160))
+        && (!('sheetUpdatedRange' in data) || (data.sheetUpdatedRange is string && data.sheetUpdatedRange.size() <= 160))
+        && (!('sheetTargetFile' in data) || (data.sheetTargetFile is string && data.sheetTargetFile.size() <= 100))
+        && (!('sheetTargetTab' in data) || (data.sheetTargetTab is string && data.sheetTargetTab.size() <= 120))
+        && (!('sheetWriteError' in data) || (data.sheetWriteError is string && data.sheetWriteError.size() <= 500))
+        && (!('sheetWriteAttempts' in data) || (data.sheetWriteAttempts is int && data.sheetWriteAttempts >= 0))
+        && (!('sheetSyncedAt' in data) || (data.sheetSyncedAt is string && data.sheetSyncedAt.size() <= 40))
+        && (!('sheetReadbackVerified' in data) || data.sheetReadbackVerified is bool)
+        && (!('sheetSandboxMode' in data) || data.sheetSandboxMode is bool);
+    }
+
     function hasAtomicBusinessKey(ledgerType, recordId, data) {
       let keyId = expectedBusinessKeyId(ledgerType, data.entityId, data.code);
       let keyPath = /databases/$(database)/documents/business_keys/$(keyId);
@@ -404,18 +501,18 @@ service cloud.firestore {
           && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
       }
 
-      allow read: if isEffectiveTeamMember();
+      allow read: if isEffectiveTeamMember() && hasFinancialReadAccess();
       allow create: if isValidId(contractId)
         && isValidContract(request.resource.data)
         && request.resource.data.id == contractId
-        && isEffectiveTeamMember()
+        && isEffectiveTeamMember() && hasFinancialReadAccess()
         && (('syncStatus' in request.resource.data && request.resource.data.syncStatus == 'source_removed')
           || hasAtomicBusinessKey('contract', contractId, request.resource.data));
       allow update: if isValidId(contractId)
         && isValidContract(request.resource.data)
         && request.resource.data.id == resource.data.id
         && request.resource.data.id == contractId
-        && isEffectiveTeamMember()
+        && isEffectiveTeamMember() && hasFinancialReadAccess()
         && (isEffectiveAdmin() || request.resource.data.version == resource.data.version + 1)
         && (('syncStatus' in request.resource.data && request.resource.data.syncStatus == 'source_removed')
           || hasAtomicBusinessKey('contract', contractId, request.resource.data));
@@ -433,7 +530,10 @@ service cloud.firestore {
             'recurrenceType', 'recurrenceCycle', 'recurringGroupCode',
             'costBehavior', 'calculationBasis', 'unplannedReason', 'dueDate',
             'plannedAmount', 'incurredAmount', 'confirmedUnpaid', 'actualPaidAmount',
-            'latestPaymentDate', 'status', 'version', 'updatedAt'
+            'latestPaymentDate', 'status', 'version', 'updatedAt',
+            'sheetWriteStatus', 'sheetWriteIdempotencyKey', 'sheetUpdatedRange',
+            'sheetTargetFile', 'sheetTargetTab', 'sheetWriteError',
+            'sheetWriteAttempts', 'sheetSyncedAt', 'sheetReadbackVerified', 'sheetSandboxMode'
           ])
           && isValidId(data.id)
           && data.code is string && data.code.size() >= 1 && data.code.size() <= 100
@@ -447,6 +547,7 @@ service cloud.firestore {
           && data.status in ['draft', 'pending', 'approved', 'paid', 'rejected']
           && data.version is int && data.version >= 1
           && hasValidSourceProvenance(data)
+          && hasValidSheetWriteTracking(data)
           && (!('department' in data) || (data.department is string && data.department.size() <= 64))
           && (!('category' in data) || (data.category is string && data.category.size() <= 100))
           && (!('description' in data) || (data.description is string && data.description.size() <= 240))
@@ -463,11 +564,13 @@ service cloud.firestore {
           && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
       }
 
-      allow read: if isEffectiveTeamMember();
+      allow read: if isEffectiveTeamMember()
+        && (hasFinancialReadAccess() || (hasCommonFundAccess() && resource.data.sourceRole == 'shared_fund'));
       allow create: if isValidId(expenseId)
         && isValidExpense(request.resource.data)
         && request.resource.data.id == expenseId
         && isEffectiveTeamMember()
+        && (hasFinancialReadAccess() || (hasCommonFundAccess() && request.resource.data.sourceRole == 'shared_fund'))
         && (('syncStatus' in request.resource.data && request.resource.data.syncStatus == 'source_removed')
           || hasAtomicBusinessKey('expense', expenseId, request.resource.data));
       allow update: if isValidId(expenseId)
@@ -475,6 +578,12 @@ service cloud.firestore {
         && request.resource.data.id == resource.data.id
         && request.resource.data.id == expenseId
         && isEffectiveTeamMember()
+        && (
+          hasFinancialReadAccess()
+          || (hasCommonFundAccess()
+            && resource.data.sourceRole == 'shared_fund'
+            && request.resource.data.sourceRole == 'shared_fund')
+        )
         && (isEffectiveAdmin() || request.resource.data.version == resource.data.version + 1)
         && (('syncStatus' in request.resource.data && request.resource.data.syncStatus == 'source_removed')
           || hasAtomicBusinessKey('expense', expenseId, request.resource.data));
@@ -494,11 +603,11 @@ service cloud.firestore {
           && (!('accountNumber' in data) || (data.accountNumber is string && data.accountNumber.size() <= 64));
       }
 
-      allow read: if isEffectiveTeamMember();
+      allow read: if isEffectiveTeamMember() && hasFinancialReadAccess();
       allow create, update: if isValidId(accountId)
         && isValidBankAccount(request.resource.data)
         && request.resource.data.id == accountId
-        && isEffectiveTeamMember();
+        && isEffectiveTeamMember() && hasFinancialReadAccess();
       allow delete: if isValidId(accountId) && isEffectiveAdmin();
     }
 
@@ -531,12 +640,12 @@ service cloud.firestore {
           && data.updatedAt is string && data.updatedAt.size() <= 40;
       }
 
-      allow read: if isEffectiveTeamMember();
+      allow read: if isEffectiveTeamMember() && hasFinancialReadAccess();
       allow create, update: if isValidCheckpointId(checkpointId)
         && isValidBankStatementCheckpoint(request.resource.data)
         && request.resource.data.id == checkpointId
         && request.resource.data.recordedByUid == request.auth.uid
-        && isEffectiveTeamMember();
+        && isEffectiveTeamMember() && hasFinancialReadAccess();
       allow delete: if isValidCheckpointId(checkpointId) && isEffectiveAdmin();
     }
 
@@ -608,11 +717,11 @@ service cloud.firestore {
           && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
       }
 
-      allow read: if isEffectiveTeamMember();
+      allow read: if isEffectiveTeamMember() && hasFinancialReadAccess();
       allow create: if isValidId(transactionId)
         && isValidTransaction(request.resource.data)
         && request.resource.data.id == transactionId
-        && isEffectiveTeamMember()
+        && isEffectiveTeamMember() && hasFinancialReadAccess()
         && (
           !isLockedDate(request.resource.data.date)
           || (isEffectiveAdmin() && isDateWithinActiveUnlockWindow(request.resource.data.date))
@@ -621,7 +730,7 @@ service cloud.firestore {
         && isValidTransaction(request.resource.data)
         && request.resource.data.id == resource.data.id
         && request.resource.data.id == transactionId
-        && isEffectiveTeamMember()
+        && isEffectiveTeamMember() && hasFinancialReadAccess()
         && (
           (!isLockedDate(resource.data.date) && !isLockedDate(request.resource.data.date))
           || (
@@ -660,11 +769,11 @@ service cloud.firestore {
           && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
       }
 
-      allow read: if isEffectiveTeamMember();
+      allow read: if isEffectiveTeamMember() && hasFinancialReadAccess();
       allow create, update: if isValidId(allocationId)
         && isValidReceiptAllocation(request.resource.data)
         && request.resource.data.id == allocationId
-        && isEffectiveTeamMember();
+        && isEffectiveTeamMember() && hasFinancialReadAccess();
       allow delete: if isValidId(allocationId) && isEffectiveAdmin();
     }
 
@@ -685,7 +794,10 @@ service cloud.firestore {
             'appEnrichedAt', 'appEnrichedByEmail', 'appEnrichmentNote',
             'syncReviewRequired', 'syncReviewSummary', 'syncReviewBatchId',
             'syncReviewDetectedAt', 'syncReviewedAt', 'syncReviewedByEmail',
-            'updatedAt'
+            'updatedAt',
+            'sheetWriteStatus', 'sheetWriteIdempotencyKey', 'sheetUpdatedRange',
+            'sheetTargetFile', 'sheetTargetTab', 'sheetWriteError',
+            'sheetWriteAttempts', 'sheetSyncedAt', 'sheetReadbackVerified', 'sheetSandboxMode'
           ])
           && isValidId(data.id)
           && data.code is string && data.code.size() >= 1 && data.code.size() <= 80
@@ -704,15 +816,16 @@ service cloud.firestore {
           && data.status in ['active', 'matured', 'pending']
           && hasValidSourceProvenance(data)
           && hasValidAppEnrichmentAndReview(data)
+          && hasValidSheetWriteTracking(data)
           && (!('note' in data) || (data.note is string && data.note.size() <= 400))
           && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
       }
 
-      allow read: if isEffectiveTeamMember();
+      allow read: if isEffectiveTeamMember() && hasInvestmentReadAccess();
       allow create, update: if isValidId(investmentId)
         && isValidInvestment(request.resource.data)
         && request.resource.data.id == investmentId
-        && isEffectiveTeamMember();
+        && isEffectiveTeamMember() && hasInvestmentReadAccess();
       allow delete: if isValidId(investmentId) && isEffectiveAdmin();
     }
 
@@ -747,11 +860,11 @@ service cloud.firestore {
           && data.updatedAt is string && data.updatedAt.size() <= 40;
       }
 
-      allow read: if isEffectiveTeamMember();
+      allow read: if isEffectiveTeamMember() && hasInvestmentReadAccess();
       allow create, update: if isValidId(eventId)
         && isValidInvestmentCashflow(request.resource.data)
         && request.resource.data.id == eventId
-        && isEffectiveTeamMember();
+        && isEffectiveTeamMember() && hasInvestmentReadAccess();
       allow delete: if isValidId(eventId) && isEffectiveAdmin();
     }
 
@@ -786,16 +899,17 @@ service cloud.firestore {
           && data.updatedAt is string && data.updatedAt.size() <= 40;
       }
 
-      allow read: if isEffectiveTeamMember();
+      allow read: if isEffectiveTeamMember() && hasFinancialReadAccess();
       allow create, update: if isValidAssessmentId(assessmentId)
         && isValidOverdueAssessment(request.resource.data)
         && request.resource.data.id == assessmentId
         && request.resource.data.assessedByUid == request.auth.uid
-        && isEffectiveTeamMember();
-      allow delete: if isValidAssessmentId(assessmentId) && isEffectiveTeamMember();
+        && isEffectiveTeamMember() && hasFinancialReadAccess();
+      allow delete: if isValidAssessmentId(assessmentId) && isEffectiveTeamMember() && hasFinancialReadAccess();
     }
 
     match /audit_logs/{logId} {
+      allow update, delete: if false;
       function isValidAuditLog(data) {
         return data.keys().hasAll([
             'id', 'action', 'targetType', 'targetId', 'reason', 'summary',
@@ -810,9 +924,11 @@ service cloud.firestore {
             'lock_period', 'unlock_period', 'relock_period',
             'create_adjustment_transaction', 'update_locked_transaction',
             'sync_preserved_app_enrichment', 'acknowledge_sync_review',
-            'update_investment_app_policy', 'retire_legacy_manual_investment'
+            'update_investment_app_policy', 'retire_legacy_manual_investment',
+            'reconcile_receipt_allocation', 'revert_receipt_reconciliation',
+            'approve_receivable_reduction'
           ]
-          && data.targetType in ['workspace', 'transaction', 'investment']
+          && data.targetType in ['workspace', 'transaction', 'investment', 'receipt_allocation', 'contract']
           && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
           && (!('entityId' in data) || (data.entityId is string && data.entityId.size() <= 64))
           && data.reason is string && data.reason.size() >= 10 && data.reason.size() <= 500
@@ -825,13 +941,68 @@ service cloud.firestore {
           && data.createdAt is string && data.createdAt.size() <= 40;
       }
 
-      allow read: if isEffectiveTeamMember();
+      allow read: if isEffectiveTeamMember() && hasFinancialReadAccess();
       allow create: if isValidId(logId)
         && isValidAuditLog(request.resource.data)
         && request.resource.data.id == logId
         && request.resource.data.actorUid == request.auth.uid
-        && isEffectiveTeamMember();
-      allow update, delete: if false;
+        && isEffectiveTeamMember() && hasFinancialReadAccess();
+    }
+
+    match /reconciliation_overrides/{overrideId} {
+      function isValidReconciliationOverride(data) {
+        return data.keys().hasAll([
+            'id', 'sourceKind', 'sourceRecordId', 'entityId', 'contractId', 'contractCode',
+            'originalInstallmentCode', 'targetInstallmentCode', 'reconciledAmount',
+            'reason', 'status', 'reconciledByUid', 'reconciledByEmail', 'reconciledByName', 'reconciledAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'sourceKind', 'sourceRecordId', 'statementCode', 'entityId', 'contractId', 'contractCode',
+            'originalInstallmentCode', 'targetInstallmentCode', 'reconciledAmount',
+            'allocations', 'sourceReceiptAmount', 'sourceSyncVersion',
+            'reason', 'status', 'reconciledByUid', 'reconciledByEmail', 'reconciledByName', 'reconciledAt',
+            'revertedAt', 'revertedByUid', 'revertedByEmail', 'revertReason'
+          ])
+          && isValidId(data.id)
+          && data.sourceKind in ['receipt_allocation', 'transaction']
+          && data.sourceRecordId is string && data.sourceRecordId.size() >= 1 && data.sourceRecordId.size() <= 128
+          && (!('statementCode' in data) || (data.statementCode is string && data.statementCode.size() <= 100))
+          && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 64
+          && isValidId(data.contractId)
+          && data.contractCode is string && data.contractCode.size() >= 1 && data.contractCode.size() <= 100
+          && data.originalInstallmentCode is string && data.originalInstallmentCode.size() <= 64
+          && data.targetInstallmentCode is string && data.targetInstallmentCode.size() >= 1 && data.targetInstallmentCode.size() <= 64
+          && data.reconciledAmount is number && data.reconciledAmount > 0
+          && (!('allocations' in data) || (data.allocations is list && data.allocations.size() >= 1 && data.allocations.size() <= 50))
+          && (!('sourceReceiptAmount' in data) || (data.sourceReceiptAmount is number && data.sourceReceiptAmount > 0))
+          && (!('sourceSyncVersion' in data) || (data.sourceSyncVersion is int && data.sourceSyncVersion >= 0))
+          && data.reason is string && data.reason.size() >= 10 && data.reason.size() <= 500
+          && data.status in ['active', 'reverted']
+          && isValidId(data.reconciledByUid)
+          && data.reconciledByEmail is string && data.reconciledByEmail.size() >= 3 && data.reconciledByEmail.size() <= 180
+          && data.reconciledByName is string && data.reconciledByName.size() >= 1 && data.reconciledByName.size() <= 120
+          && data.reconciledAt is string && data.reconciledAt.size() <= 40
+          && (!('revertedAt' in data) || (data.revertedAt is string && data.revertedAt.size() <= 40))
+          && (!('revertedByUid' in data) || (data.revertedByUid is string && data.revertedByUid.size() <= 128))
+          && (!('revertedByEmail' in data) || (data.revertedByEmail is string && data.revertedByEmail.size() <= 180))
+          && (!('revertReason' in data) || (data.revertReason is string && data.revertReason.size() <= 500));
+      }
+
+      allow read: if isEffectiveTeamMember() && hasFinancialReadAccess();
+      allow create: if isValidId(overrideId)
+        && isEffectiveAdmin()
+        && isValidReconciliationOverride(request.resource.data)
+        && request.resource.data.id == overrideId
+        && request.resource.data.reconciledByUid == request.auth.uid
+        && request.resource.data.status == 'active';
+      allow update: if isValidId(overrideId)
+        && isEffectiveAdmin()
+        && isValidReconciliationOverride(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.sourceRecordId == resource.data.sourceRecordId
+        && request.resource.data.contractId == resource.data.contractId
+        && request.resource.data.reconciledByUid == resource.data.reconciledByUid;
+      allow delete: if false;
     }
 
     match /feedback_items/{feedbackId} {
@@ -978,16 +1149,16 @@ service cloud.firestore {
           && data.updatedAt is string && data.updatedAt.size() <= 40;
       }
 
-      allow get: if isValidId(stateId) && isEffectiveTeamMember();
+      allow get: if isValidId(stateId) && isEffectiveTeamMember() && hasFinancialReadAccess();
       allow list: if false;
       allow create: if isValidId(stateId)
         && isValidSyncState(request.resource.data)
         && request.resource.data.id == stateId
-        && isEffectiveTeamMember();
+        && isEffectiveTeamMember() && hasFinancialReadAccess();
       allow update: if isValidId(stateId)
         && isValidSyncState(request.resource.data)
         && request.resource.data.id == stateId
-        && isEffectiveTeamMember()
+        && isEffectiveTeamMember() && hasFinancialReadAccess()
         && request.resource.data.publishedSyncVersion >= resource.data.publishedSyncVersion;
       allow delete: if false;
     }
@@ -1027,16 +1198,16 @@ service cloud.firestore {
           && data.updatedAt is string && data.updatedAt.size() <= 40;
       }
 
-      allow get: if isValidId(aggregateId) && isEffectiveTeamMember();
+      allow get: if isValidId(aggregateId) && isEffectiveTeamMember() && hasFinancialReadAccess();
       allow list: if false;
       allow create: if isValidId(aggregateId)
         && isValidReportAggregate(request.resource.data)
         && request.resource.data.id == aggregateId
-        && isEffectiveTeamMember();
+        && isEffectiveTeamMember() && hasFinancialReadAccess();
       allow update: if isValidId(aggregateId)
         && isValidReportAggregate(request.resource.data)
         && request.resource.data.id == aggregateId
-        && isEffectiveTeamMember()
+        && isEffectiveTeamMember() && hasFinancialReadAccess()
         && request.resource.data.syncVersion >= resource.data.syncVersion;
       allow delete: if isValidId(aggregateId) && isEffectiveAdmin();
     }
@@ -1076,12 +1247,12 @@ service cloud.firestore {
           && data.updatedAt is string && data.updatedAt.size() <= 40;
       }
 
-      allow get: if isValidId(docId) && isEffectiveTeamMember();
+      allow get: if isValidId(docId) && isEffectiveTeamMember() && hasFinancialReadAccess();
       allow list: if false;
       allow create, update: if isValidId(docId)
         && isValidCfoSheetExtension(request.resource.data)
         && request.resource.data.id == docId
-        && isEffectiveTeamMember();
+        && isEffectiveTeamMember() && hasFinancialReadAccess();
       allow delete: if isValidId(docId) && isEffectiveAdmin();
     }
 
@@ -1098,7 +1269,7 @@ service cloud.firestore {
           && data.keys().hasOnly([
             'uid', 'workspaceId', 'email', 'displayName', 'avatarUrl',
             'title', 'department', 'roles', 'entityScopes', 'allEntitiesAllowed',
-            'departmentScopes', 'allowedModules', 'explicitAllows', 'explicitDenies',
+            'departmentScopes', 'allowedModules', 'allowedTabs', 'explicitAllows', 'explicitDenies',
             'canExportData', 'approvalLimitVnd', 'status', 'joinedAt', 'lastLoginAt',
             'accessExpiresAt', 'invitedByUid', 'invitedByEmail', 'notes',
             'sessionRevokedAfterMs', 'updatedAt'
@@ -1116,6 +1287,7 @@ service cloud.firestore {
           && data.allEntitiesAllowed is bool
           && data.departmentScopes is list && data.departmentScopes.size() <= 20
           && (!('allowedModules' in data) || (data.allowedModules is list && data.allowedModules.size() <= 25))
+          && (!('allowedTabs' in data) || (data.allowedTabs is list && data.allowedTabs.size() <= 20))
           && data.explicitAllows is list && data.explicitAllows.size() <= 60
           && data.explicitDenies is list && data.explicitDenies.size() <= 60
           && data.canExportData is bool
@@ -1260,7 +1432,8 @@ service cloud.firestore {
           && data.keys().hasOnly([
             'id', 'displayCode', 'workspaceId', 'requesterUid', 'verifiedEmail',
             'fullName', 'department', 'title', 'requestedRole', 'reason',
-            'requestedEntityScopes', 'requestedModules', 'status', 'submittedAt',
+            'requestedEntityScopes', 'requestedModules', 'requestedTabs', 'requestedActions',
+            'status', 'submittedAt',
             'moreInfoNote', 'reviewedByUid', 'reviewedByEmail', 'reviewedAt',
             'finalGrantedRoles', 'finalEntityScopes', 'rejectionReason', 'updatedAt'
           ])
@@ -1277,6 +1450,8 @@ service cloud.firestore {
           && data.reason is string && data.reason.size() >= 10 && data.reason.size() <= 1000
           && data.requestedEntityScopes is list && data.requestedEntityScopes.size() <= 20
           && data.requestedModules is list && data.requestedModules.size() <= 25
+          && (!('requestedTabs' in data) || (data.requestedTabs is list && data.requestedTabs.size() <= 15))
+          && (!('requestedActions' in data) || (data.requestedActions is list && data.requestedActions.size() <= 15))
           && data.status in ['PENDING', 'NEED_MORE_INFORMATION', 'APPROVED', 'REJECTED', 'CANCELLED']
           && data.submittedAt is string && data.submittedAt.size() <= 40
           && (!('moreInfoNote' in data) || (data.moreInfoNote is string && data.moreInfoNote.size() <= 600))
@@ -1483,7 +1658,10 @@ service cloud.firestore {
           && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500
           && data.priority in ['high', 'medium', 'low']
           && data.read is bool
-          && data.targetTab in ['dashboard', 'archive', 'forecast', 'reports', 'approvals', 'workspace', 'admin']
+          && data.targetTab in [
+            'dashboard', 'archive', 'common_fund', 'investments', 'forecast', 'reports', 'approvals',
+            'workspace', 'admin', 'my_tasks', 'my_projects', 'project_control'
+          ]
           && (!('targetRecordId' in data) || (data.targetRecordId is string && data.targetRecordId.size() <= 128))
           && (!('requiredModule' in data) || (data.requiredModule is string && data.requiredModule.size() <= 60))
           && data.channel == 'in_app'
@@ -1540,6 +1718,235 @@ service cloud.firestore {
         && request.resource.data.actorUid == request.auth.uid;
       // Nhật ký kiểm toán bất biến — không cho phép chỉnh sửa hoặc xóa
       allow update, delete: if false;
+    }
+
+    // ==================== PROJECT MANAGEMENT, RETAINER & FORECAST SYNC ====================
+    function isActiveProjectLead(projectId) {
+      let pPath = /databases/$(database)/documents/projects/$(projectId);
+      return hasEffectiveAccess()
+        && isValidId(projectId)
+        && exists(pPath)
+        && get(pPath).data.leadUid == request.auth.uid;
+    }
+
+    function isUnlockedProjectLead(projectId) {
+      let pPath = /databases/$(database)/documents/projects/$(projectId);
+      return isActiveProjectLead(projectId)
+        && (!('isAdminLocked' in get(pPath).data) || get(pPath).data.isAdminLocked != true);
+    }
+
+    function isActiveProjectMember(projectId) {
+      let mId = projectId + '__' + request.auth.uid;
+      let mPath = /databases/$(database)/documents/project_memberships/$(mId);
+      let pPath = /databases/$(database)/documents/projects/$(projectId);
+      return isEffectiveAdmin()
+        || isActiveProjectLead(projectId)
+        || (hasEffectiveAccess()
+          && isValidId(projectId)
+          && exists(pPath)
+          && get(pPath).data.leadAcceptanceStatus == 'PENDING_LEAD_ACCEPTANCE'
+          && get(pPath).data.invitedLeadUid == request.auth.uid)
+        || (hasEffectiveAccess()
+          && isValidId(projectId)
+          && exists(mPath)
+          && (get(mPath).data.active == true || get(mPath).data.isActive == true)
+          && get(mPath).data.uid == request.auth.uid);
+    }
+
+    match /projects/{projectId} {
+      allow get: if isValidId(projectId) && isActiveProjectMember(projectId);
+      allow list: if isEffectiveAdmin() || hasEffectiveAccess();
+      allow create: if isValidId(projectId) && isEffectiveAdmin();
+      allow update: if isValidId(projectId) && (
+        isEffectiveAdmin()
+        || (isUnlockedProjectLead(projectId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'clientAcceptanceStatus', 'paymentEligibilityStatus', 'updatedAt'
+          ]))
+        || (hasEffectiveAccess()
+          && resource.data.leadAcceptanceStatus == 'PENDING_LEAD_ACCEPTANCE'
+          && resource.data.invitedLeadUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'leadUid', 'leadEmail', 'leadName', 'invitedLeadUid', 'invitedLeadEmail', 'invitedLeadName',
+            'leadAcceptanceStatus', 'leadAcceptedAt', 'leadMisassignedReason', 'leadMisassignedAt',
+            'leadMisassignedByUid', 'status', 'updatedAt'
+          ])
+          && (
+            (request.resource.data.leadAcceptanceStatus == 'ACCEPTED' && request.resource.data.leadUid == request.auth.uid)
+            || (request.resource.data.leadAcceptanceStatus == 'MISASSIGNED_REPORTED' && request.resource.data.leadUid == null)
+          ))
+      );
+      allow delete: if isValidId(projectId) && isEffectiveAdmin();
+    }
+
+    match /project_memberships/{membershipId} {
+      allow get: if isValidId(membershipId) && (
+        isEffectiveAdmin()
+        || (hasEffectiveAccess() && resource.data.uid == request.auth.uid)
+        || (hasEffectiveAccess() && isActiveProjectLead(resource.data.projectId))
+      );
+      allow list: if isEffectiveAdmin()
+        || (hasEffectiveAccess() && resource.data.uid == request.auth.uid)
+        || (hasEffectiveAccess() && isActiveProjectLead(resource.data.projectId));
+      // Lead chỉ được thêm/cập nhật chuyên viên PROJECT_ASSIGNEE (tuyệt đối không cấp quyền tài chính / hệ thống),
+      // hoặc tự tạo membership PROJECT_LEAD khi chấp nhận lời mời PENDING_LEAD_ACCEPTANCE
+      allow create, update: if isValidId(membershipId) && (
+        isEffectiveAdmin()
+        || (hasEffectiveAccess()
+          && isUnlockedProjectLead(request.resource.data.projectId)
+          && request.resource.data.role == 'PROJECT_ASSIGNEE'
+          && request.resource.data.canViewInstallmentAmounts == false
+          && request.resource.data.canViewContractTotal == false)
+        || (hasEffectiveAccess()
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.role == 'PROJECT_LEAD'
+          && request.resource.data.canViewInstallmentAmounts == false
+          && request.resource.data.canViewContractTotal == false
+          && get(/databases/$(database)/documents/projects/$(request.resource.data.projectId)).data.leadUid == request.auth.uid
+          && get(/databases/$(database)/documents/projects/$(request.resource.data.projectId)).data.leadAcceptanceStatus == 'ACCEPTED')
+      );
+      allow delete: if isValidId(membershipId) && isEffectiveAdmin();
+    }
+
+    match /project_milestones/{milestoneId} {
+      allow read: if isValidId(milestoneId) && isActiveProjectMember(resource.data.projectId);
+      allow create, update: if isValidId(milestoneId) && (
+        isEffectiveAdmin() || isUnlockedProjectLead(request.resource.data.projectId)
+      );
+      allow delete: if isValidId(milestoneId) && isEffectiveAdmin();
+    }
+
+    match /project_tasks/{taskId} {
+      allow get: if isValidId(taskId) && (
+        isEffectiveAdmin()
+        || isActiveProjectLead(resource.data.projectId)
+        || (hasEffectiveAccess() && resource.data.assigneeUid == request.auth.uid)
+      );
+      allow list: if isEffectiveAdmin()
+        || (hasEffectiveAccess() && resource.data.assigneeUid == request.auth.uid)
+        || (hasEffectiveAccess() && isActiveProjectLead(resource.data.projectId));
+      allow create: if isValidId(taskId)
+        && request.resource.data.id == taskId
+        && (isEffectiveAdmin() || isUnlockedProjectLead(request.resource.data.projectId));
+      allow update: if isValidId(taskId)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.projectId == resource.data.projectId
+        && request.resource.data.contractId == resource.data.contractId
+        && (
+          isEffectiveAdmin()
+          || isUnlockedProjectLead(resource.data.projectId)
+          || (hasEffectiveAccess()
+            && resource.data.assigneeUid == request.auth.uid
+            && request.resource.data.assigneeUid == resource.data.assigneeUid
+            && request.resource.data.deadlineDate == resource.data.deadlineDate
+            && request.resource.data.originalDeadlineDate == resource.data.originalDeadlineDate
+            && request.resource.data.weight == resource.data.weight
+            // Chuyên viên tuyệt đối không tự duyệt COMPLETED
+            && request.resource.data.status != 'COMPLETED'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'progressPct', 'brief', 'comments', 'deliverables', 'updatedAt'
+            ]))
+        );
+      allow delete: if isValidId(taskId) && isEffectiveAdmin();
+    }
+
+    match /deadline_change_requests/{requestId} {
+      allow read: if isValidId(requestId) && (
+        isEffectiveAdmin()
+        || isActiveProjectLead(resource.data.projectId)
+        || (hasEffectiveAccess() && resource.data.requestedByUid == request.auth.uid)
+      );
+      allow create: if isValidId(requestId)
+        && hasEffectiveAccess()
+        && request.resource.data.id == requestId
+        && request.resource.data.requestedByUid == request.auth.uid
+        && request.resource.data.status == 'PENDING'
+        && request.resource.data.reason is string
+        && request.resource.data.reason.size() >= 3;
+      allow update: if isValidId(requestId) && (
+        isEffectiveAdmin() || isUnlockedProjectLead(resource.data.projectId)
+      );
+      allow delete: if false;
+    }
+
+    match /contract_collection_schedules/{scheduleId} {
+      // Chuyên viên (PROJECT_ASSIGNEE) tuyệt đối KHÔNG được đọc lịch thu tiền
+      allow read: if isValidId(scheduleId) && (
+        isEffectiveAdmin() || isActiveProjectLead(resource.data.projectId)
+      );
+      allow create: if isValidId(scheduleId) && (
+        isEffectiveAdmin() || isUnlockedProjectLead(request.resource.data.projectId)
+      );
+      allow update: if isValidId(scheduleId) && (
+        isEffectiveAdmin()
+        || (isUnlockedProjectLead(resource.data.projectId)
+          // Lead không được sửa giá trị gốc, hạn gốc hợp đồng hoặc số tiền thực nhận
+          && request.resource.data.contractId == resource.data.contractId
+          && request.resource.data.installmentCode == resource.data.installmentCode
+          && request.resource.data.originalPaymentDueDate == resource.data.originalPaymentDueDate
+          && request.resource.data.installmentAmount == resource.data.installmentAmount
+          && request.resource.data.actualCollectedAmount == resource.data.actualCollectedAmount)
+      );
+      allow delete: if isValidId(scheduleId) && isEffectiveAdmin();
+    }
+
+    match /collection_forecast_changes/{changeId} {
+      // Chuyên viên (PROJECT_ASSIGNEE) tuyệt đối KHÔNG được đọc biến động dòng tiền
+      allow read: if isValidId(changeId) && (
+        isEffectiveAdmin() || isActiveProjectLead(resource.data.projectId)
+      );
+      allow create: if isValidId(changeId)
+        && request.resource.data.id == changeId
+        && request.resource.data.changedByUid == request.auth.uid
+        && request.resource.data.reason is string
+        && request.resource.data.reason.size() >= 3
+        && (isEffectiveAdmin() || isUnlockedProjectLead(request.resource.data.projectId));
+      allow update: if isValidId(changeId) && isEffectiveAdmin();
+      allow delete: if false;
+    }
+
+    match /project_progress_history/{historyId} {
+      allow read: if isValidId(historyId) && (
+        isEffectiveAdmin() || isActiveProjectMember(resource.data.projectId)
+      );
+      allow create: if isValidId(historyId)
+        && hasEffectiveAccess()
+        && request.resource.data.actorUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    match /contract_type_overrides/{contractId} {
+      allow read: if hasFinancialReadAccess();
+      allow create, update: if isValidId(contractId)
+        && isEffectiveAdmin()
+        && request.resource.data.contractClass in ['RETAINER', 'PROJECT']
+        && request.resource.data.reason is string
+        && request.resource.data.reason.size() >= 3;
+      allow delete: if isValidId(contractId) && isEffectiveAdmin();
+    }
+
+    match /retainer_period_exceptions/{exceptionId} {
+      allow read: if hasFinancialReadAccess();
+      allow create, update, delete: if isValidId(exceptionId) && isEffectiveAdmin();
+    }
+
+    match /retainer_renewals/{renewalId} {
+      allow read: if hasFinancialReadAccess();
+      allow create, update, delete: if isValidId(renewalId) && isEffectiveAdmin();
+    }
+
+    match /member_invite_requests/{requestId} {
+      allow read: if isValidId(requestId) && (
+        isEffectiveAdmin()
+        || (hasEffectiveAccess() && resource.data.requestedByUid == request.auth.uid)
+      );
+      allow create: if isValidId(requestId)
+        && hasEffectiveAccess()
+        && isActiveProjectLead(request.resource.data.projectId)
+        && request.resource.data.requestedByUid == request.auth.uid
+        && request.resource.data.status == 'PENDING';
+      allow update: if isValidId(requestId) && isEffectiveAdmin();
+      allow delete: if false;
     }
   }
 }

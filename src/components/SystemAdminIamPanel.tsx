@@ -31,6 +31,16 @@ import {
   type MemberStatus,
   type WorkspaceMemberRecord,
 } from '../domain/iamV22.ts';
+import {
+  applyTabCheckboxChange,
+  getSidebarTabsByGroup,
+  resolveEffectiveAllowedTabs,
+  SIDEBAR_GROUP_DEFINITIONS,
+  SIDEBAR_TAB_MAP,
+  TAB_GRANULAR_ACTIONS,
+  type SidebarTabId,
+  type TabGranularActionId,
+} from '../domain/tabAccessControl.ts';
 
 type IamAdminSubTab =
   | 'members'
@@ -99,6 +109,8 @@ export function SystemAdminIamPanel() {
   const [editExport, setEditExport] = useState(false);
   const [editLimitStr, setEditLimitStr] = useState('');
   const [editReason, setEditReason] = useState('');
+  const [editDraftMember, setEditDraftMember] = useState<WorkspaceMemberRecord | null>(null);
+  const [expandedTabId, setExpandedTabId] = useState<SidebarTabId | null>(null);
 
   // Root Admin Effective Permission Preview
   const [previewMemberUid, setPreviewMemberUid] = useState<string>(
@@ -151,12 +163,63 @@ export function SystemAdminIamPanel() {
 
   const openMemberEditor = (member: WorkspaceMemberRecord) => {
     setEditingMember(member);
+    setEditDraftMember({
+      ...member,
+      allowedTabs: Array.isArray(member.allowedTabs)
+        ? [...member.allowedTabs]
+        : resolveEffectiveAllowedTabs(member),
+    });
+    setExpandedTabId(null);
     setEditRoles([...member.roles]);
     setEditAllEntities(member.allEntitiesAllowed);
     setEditEntities([...member.entityScopes]);
     setEditExport(member.canExportData);
     setEditLimitStr(member.approvalLimitVnd ? String(member.approvalLimitVnd) : '');
     setEditReason('');
+  };
+
+  const handleToggleMemberTab = (tabId: SidebarTabId, granted: boolean) => {
+    if (!editDraftMember) return;
+    const patch = applyTabCheckboxChange({
+      member: { ...editDraftMember, roles: editRoles, canExportData: editExport },
+      tabId,
+      granted,
+    });
+    setEditDraftMember((prev) => (prev ? { ...prev, ...patch } : prev));
+    setEditExport(patch.canExportData);
+  };
+
+  const handleToggleMemberTabAction = (
+    tabId: SidebarTabId,
+    action: TabGranularActionId,
+    currentlyEnabled: boolean,
+  ) => {
+    if (!editDraftMember) return;
+    const tabDef = SIDEBAR_TAB_MAP[tabId];
+    const eff = evaluateEffectivePermissions({
+      ...editDraftMember,
+      roles: editRoles,
+      canExportData: editExport,
+    });
+    const currentActions = tabDef.supportedActions.filter((act) => {
+      if (act === 'export') return eff.canExportData;
+      return (
+        tabDef.mappedModules.length === 0 ||
+        tabDef.mappedModules.some((m) => (eff.allowedMap[m] ?? []).includes(act))
+      );
+    });
+    const nextActions = currentlyEnabled
+      ? currentActions.filter((a) => a !== action)
+      : Array.from(new Set<TabGranularActionId>(['view', ...currentActions, action]));
+
+    const patch = applyTabCheckboxChange({
+      member: { ...editDraftMember, roles: editRoles, canExportData: editExport },
+      tabId,
+      granted: true,
+      granularActions: nextActions.length > 0 ? nextActions : ['view'],
+    });
+    setEditDraftMember((prev) => (prev ? { ...prev, ...patch } : prev));
+    setEditExport(patch.canExportData);
   };
 
   const handleSaveMemberEdit = async (e: React.FormEvent) => {
@@ -168,12 +231,17 @@ export function SystemAdminIamPanel() {
       roles: editRoles,
       allEntitiesAllowed: editAllEntities,
       entityScopes: editAllEntities ? [] : editEntities,
+      allowedTabs: editDraftMember?.allowedTabs,
+      allowedModules: editDraftMember?.allowedModules,
+      explicitAllows: editDraftMember?.explicitAllows ?? editingMember.explicitAllows,
+      explicitDenies: editDraftMember?.explicitDenies ?? editingMember.explicitDenies,
       canExportData: editExport,
       approvalLimitVnd: limitVnd && Number.isFinite(limitVnd) ? limitVnd : null,
-      reason: editReason || 'Cập nhật phân quyền qua Quản lý thành viên V2.2',
+      reason: editReason || 'Cập nhật phân quyền theo tab sidebar (V3.0)',
     });
     if (res.ok) {
       setEditingMember(null);
+      setEditDraftMember(null);
     }
   };
 
@@ -228,13 +296,15 @@ export function SystemAdminIamPanel() {
   return (
     <section className="bg-white rounded-xl border border-[#DCE2F2] p-5 sm:p-6 space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E6EBF7] pb-4">
-        <div>
+        <div className="space-y-1.5">
           <h2 className="font-editorial text-xl font-semibold text-[#232B78] flex items-center gap-2">
             <ShieldCheck className="w-5 h-5 text-[#1577AA]" />
-            Quản trị định danh, Phân quyền &amp; Phê duyệt
+            Quản trị định danh, Phân quyền theo Tab &amp; Phê duyệt
           </h2>
-          <p className="text-xs text-[#4B5563] mt-1">
-            Root Admin: <strong className="font-mono text-[#232B78]">{ROOT_ADMIN_EMAIL}</strong> · Mặc định từ chối · Tách biệt quản trị hệ thống và phê duyệt tài chính.
+          <p className="text-xs text-[#4B5563]">
+            <strong>Root Admin · Administrator · CFO (duy nhất 1 người):</strong>{' '}
+            <strong className="font-mono text-[#232B78]">{ROOT_ADMIN_EMAIL}</strong> ·{' '}
+            <strong>CEO</strong> là tài khoản riêng của Giám đốc · Những người còn lại là <strong>Member</strong> được Admin tick cấp quyền từng tab.
           </p>
         </div>
       </div>
@@ -442,24 +512,136 @@ export function SystemAdminIamPanel() {
             </table>
           </div>
 
-          {/* Member Edit Modal */}
-          {editingMember && (
+          {/* Member Edit Modal — Checkbox-per-Sidebar-Tab RBAC */}
+          {editingMember && editDraftMember && (
             <div
               className="fixed inset-0 z-50 bg-[#1A2060]/55 flex items-center justify-center p-4"
-              onClick={() => setEditingMember(null)}
+              onClick={() => {
+                setEditingMember(null);
+                setEditDraftMember(null);
+              }}
             >
               <form
                 onSubmit={(e) => void handleSaveMemberEdit(e)}
                 onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-lg bg-white rounded-xl border border-[#DCE2F2] p-6 space-y-4 shadow-lg"
+                className="w-full max-w-2xl max-h-[90vh] overflow-y-auto bg-white rounded-xl border border-[#DCE2F2] p-6 space-y-4 shadow-lg"
               >
-                <h3 className="font-editorial text-lg font-semibold text-[#232B78]">
-                  Cập nhật phân quyền: {editingMember.displayName}
-                </h3>
-                <p className="text-[11px] font-mono text-[#6B7280]">{editingMember.email}</p>
+                <div>
+                  <h3 className="font-editorial text-lg font-semibold text-[#232B78]">
+                    Phân quyền theo Tab: {editingMember.displayName}
+                  </h3>
+                  <p className="text-[11px] font-mono text-[#6B7280] mt-0.5">
+                    {editingMember.email} · Tick để cấp quyền tab, bỏ tick để thu hồi đồng bộ UI · API · Firestore Rules
+                  </p>
+                </div>
+
+                {/* Ma trận Checkbox theo 3 nhóm & 12 Tab Sidebar */}
+                <div className="rounded-xl border border-[#DCE2F2] bg-[#F7F9FC] p-3.5 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[#232B78]">
+                      Chọn tab được phép truy cập (nhấn “Chi tiết” để mở rộng Xem / Nhập / Sửa / Duyệt / Đối soát / Xuất)
+                    </span>
+                  </div>
+                  <div className="space-y-3">
+                    {SIDEBAR_GROUP_DEFINITIONS.map((group) => {
+                      const tabs = getSidebarTabsByGroup(group.id);
+                      const effPreview = evaluateEffectivePermissions({
+                        ...editDraftMember,
+                        roles: editRoles,
+                        canExportData: editExport,
+                      });
+                      return (
+                        <div key={group.id} className="space-y-1.5">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
+                            {group.labelVi}
+                          </p>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {tabs.map((tab) => {
+                              const checked = (editDraftMember.allowedTabs ?? []).includes(tab.id);
+                              const isExpanded = expandedTabId === tab.id;
+                              const isPersonalAlways = Boolean(tab.alwaysUnlockedForActiveMember);
+                              return (
+                                <div
+                                  key={tab.id}
+                                  className={`rounded-lg border p-2.5 transition ${
+                                    checked
+                                      ? 'border-[#1577AA]/40 bg-white'
+                                      : 'border-[#E2E8F0] bg-slate-50/70'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <label className="inline-flex items-center gap-2 text-xs font-medium text-[#1E293B] cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        disabled={isPersonalAlways}
+                                        onChange={(e) =>
+                                          handleToggleMemberTab(tab.id, e.target.checked)
+                                        }
+                                        className="rounded border-slate-300 text-[#1577AA] focus:ring-[#1577AA]"
+                                      />
+                                      <span>{tab.labelVi}</span>
+                                    </label>
+                                    {checked && !isPersonalAlways && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedTabId(isExpanded ? null : tab.id)
+                                        }
+                                        className="text-[11px] font-semibold text-[#1577AA] hover:underline cursor-pointer"
+                                      >
+                                        {isExpanded ? 'Thu gọn' : 'Chi tiết'}
+                                      </button>
+                                    )}
+                                  </div>
+                                  {checked && isExpanded && (
+                                    <div className="mt-2 pt-2 border-t border-slate-100 flex flex-wrap gap-1.5">
+                                      {TAB_GRANULAR_ACTIONS.filter((a) =>
+                                        tab.supportedActions.includes(a.id),
+                                      ).map((act) => {
+                                        const actOn =
+                                          act.id === 'export'
+                                            ? editExport
+                                            : tab.mappedModules.length === 0 ||
+                                              tab.mappedModules.some((m) =>
+                                                (effPreview.allowedMap[m] ?? []).includes(act.id),
+                                              );
+                                        return (
+                                          <label
+                                            key={act.id}
+                                            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] border cursor-pointer ${
+                                              actOn
+                                                ? 'border-[#1577AA] bg-[#EDF7FD] text-[#1577AA] font-semibold'
+                                                : 'border-slate-200 bg-white text-slate-600'
+                                            }`}
+                                          >
+                                            <input
+                                              type="checkbox"
+                                              checked={actOn}
+                                              disabled={act.id === 'view'}
+                                              onChange={() =>
+                                                handleToggleMemberTabAction(tab.id, act.id, actOn)
+                                              }
+                                              className="sr-only"
+                                            />
+                                            {act.labelVi}
+                                          </label>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
 
                 <div className="space-y-1.5">
-                  <span className="font-semibold text-[#374151]">Vai trò được gán</span>
+                  <span className="font-semibold text-[#374151]">Vai trò cơ sở</span>
                   <div className="flex flex-wrap gap-1.5">
                     {ALL_ROLES.map((r) => {
                       const active = editRoles.includes(r);
@@ -868,7 +1050,15 @@ export function SystemAdminIamPanel() {
                       <td className="py-2 px-3 font-mono text-[11px]">
                         {new Date(inv.expiresAt).toLocaleString('vi-VN')}
                       </td>
-                      <td className="py-2 px-3 font-semibold uppercase">{inv.status}</td>
+                      <td className="py-2 px-3 font-semibold">
+                        {inv.status === 'pending'
+                          ? 'Chờ chấp nhận'
+                          : inv.status === 'accepted'
+                            ? 'Đã kích hoạt'
+                            : inv.status === 'expired'
+                              ? 'Hết hạn'
+                              : 'Đã thu hồi'}
+                      </td>
                       <td className="py-2 pl-3 text-right">
                         {inv.status === 'pending' && (
                           <button
@@ -910,9 +1100,29 @@ export function SystemAdminIamPanel() {
                       {reqItem.department} · {reqItem.title} · Vai trò đề xuất:{' '}
                       <strong>{IAM_ROLE_DEFINITIONS[reqItem.requestedRole]?.nameVi}</strong>
                     </p>
+                    {reqItem.requestedTabs && reqItem.requestedTabs.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 mt-1.5">
+                        {reqItem.requestedTabs.map((tId) => (
+                          <span
+                            key={tId}
+                            className="inline-flex items-center gap-1 rounded bg-[#EDF7FD] border border-[#BAE6FD] px-2 py-0.5 text-[11px] font-semibold text-[#1577AA]"
+                          >
+                            Xin mở tab: {SIDEBAR_TAB_MAP[tId as SidebarTabId]?.labelVi ?? tId}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                   <span className="px-2.5 py-0.5 rounded border border-[#DCE2F2] bg-white font-semibold">
-                    {reqItem.status}
+                    {reqItem.status === 'PENDING'
+                      ? 'Chờ xét duyệt'
+                      : reqItem.status === 'NEED_MORE_INFORMATION'
+                        ? 'Cần bổ sung'
+                        : reqItem.status === 'APPROVED'
+                          ? 'Đã duyệt'
+                          : reqItem.status === 'REJECTED'
+                            ? 'Từ chối'
+                            : 'Đã hủy'}
                   </span>
                 </div>
 
@@ -1036,8 +1246,12 @@ export function SystemAdminIamPanel() {
                       {pol.steps.map((s) => `${s.level}. ${s.label}`).join(' → ')}
                     </p>
                   </div>
-                  <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-white border border-[#DCE2F2]">
-                    {pol.status}
+                  <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-white border border-[#DCE2F2]">
+                    {pol.status === 'active'
+                      ? 'Đang áp dụng'
+                      : pol.status === 'draft_unconfigured'
+                        ? 'Chưa cấu hình hạn mức'
+                        : 'Tạm ngưng'}
                   </span>
                 </div>
                 {pol.requestGroup === 'FINANCIAL' && (

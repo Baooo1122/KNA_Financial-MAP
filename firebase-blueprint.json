@@ -156,6 +156,16 @@
         "latestPaymentDate": { "type": "string", "maxLength": 10 },
         "status": { "type": "string", "enum": ["draft", "pending", "approved", "paid", "rejected"] },
         "version": { "type": "integer" },
+        "sheetWriteStatus": { "type": "string", "enum": ["saving", "synced", "pending_sync", "write_error"] },
+        "sheetWriteIdempotencyKey": { "type": "string", "maxLength": 160 },
+        "sheetUpdatedRange": { "type": "string", "maxLength": 160 },
+        "sheetTargetFile": { "type": "string", "maxLength": 100 },
+        "sheetTargetTab": { "type": "string", "maxLength": 120 },
+        "sheetWriteError": { "type": "string", "maxLength": 500 },
+        "sheetWriteAttempts": { "type": "integer" },
+        "sheetSyncedAt": { "type": "string", "maxLength": 40 },
+        "sheetReadbackVerified": { "type": "boolean" },
+        "sheetSandboxMode": { "type": "boolean" },
         "updatedAt": { "type": "string", "maxLength": 40 }
       },
       "required": ["id", "code", "entityId", "sourceRole", "vendor", "plannedAmount", "status", "version"]
@@ -316,6 +326,16 @@
         "syncReviewDetectedAt": { "type": "string", "maxLength": 40 },
         "syncReviewedAt": { "type": "string", "maxLength": 40 },
         "syncReviewedByEmail": { "type": "string", "maxLength": 180 },
+        "sheetWriteStatus": { "type": "string", "enum": ["saving", "synced", "pending_sync", "write_error"] },
+        "sheetWriteIdempotencyKey": { "type": "string", "maxLength": 160 },
+        "sheetUpdatedRange": { "type": "string", "maxLength": 160 },
+        "sheetTargetFile": { "type": "string", "maxLength": 100 },
+        "sheetTargetTab": { "type": "string", "maxLength": 120 },
+        "sheetWriteError": { "type": "string", "maxLength": 500 },
+        "sheetWriteAttempts": { "type": "integer" },
+        "sheetSyncedAt": { "type": "string", "maxLength": 40 },
+        "sheetReadbackVerified": { "type": "boolean" },
+        "sheetSandboxMode": { "type": "boolean" },
         "updatedAt": { "type": "string", "maxLength": 40 }
       },
       "required": ["id", "code", "entityId", "assetClass", "name", "institution", "principalAmount", "currentValue", "expectedYieldPct", "realizedIncome", "startDate", "status"]
@@ -397,8 +417,8 @@
       "type": "object",
       "properties": {
         "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
-        "action": { "type": "string", "enum": ["lock_period", "unlock_period", "relock_period", "create_adjustment_transaction", "update_locked_transaction", "sync_preserved_app_enrichment", "acknowledge_sync_review", "update_investment_app_policy", "retire_legacy_manual_investment"] },
-        "targetType": { "type": "string", "enum": ["workspace", "transaction", "investment"] },
+        "action": { "type": "string", "enum": ["lock_period", "unlock_period", "relock_period", "create_adjustment_transaction", "update_locked_transaction", "sync_preserved_app_enrichment", "acknowledge_sync_review", "update_investment_app_policy", "retire_legacy_manual_investment", "reconcile_receipt_allocation", "revert_receipt_reconciliation", "approve_receivable_reduction"] },
+        "targetType": { "type": "string", "enum": ["workspace", "transaction", "investment", "receipt_allocation", "contract"] },
         "targetId": { "type": "string", "maxLength": 128 },
         "entityId": { "type": "string", "maxLength": 64 },
         "reason": { "type": "string", "minLength": 10, "maxLength": 500 },
@@ -621,6 +641,8 @@
         "entityScopes": { "type": "array" },
         "allEntitiesAllowed": { "type": "boolean" },
         "departmentScopes": { "type": "array" },
+        "allowedModules": { "type": "array" },
+        "allowedTabs": { "type": "array" },
         "explicitAllows": { "type": "array" },
         "explicitDenies": { "type": "array" },
         "canExportData": { "type": "boolean" },
@@ -670,6 +692,8 @@
         "department": { "type": "string", "maxLength": 120 },
         "title": { "type": "string", "maxLength": 120 },
         "requestedRole": { "type": "string", "enum": ["EXECUTIVE", "FINANCE_MANAGER", "ACCOUNTANT", "FUND_MANAGER", "VIEWER"] },
+        "requestedTabs": { "type": "array" },
+        "requestedActions": { "type": "array" },
         "reason": { "type": "string", "maxLength": 1000 },
         "status": { "type": "string", "enum": ["PENDING", "NEED_MORE_INFORMATION", "APPROVED", "REJECTED", "CANCELLED"] },
         "submittedAt": { "type": "string", "maxLength": 40 },
@@ -754,6 +778,204 @@
         "outcome": { "type": "string", "enum": ["success", "denied", "conflict"] }
       },
       "required": ["eventId", "serverTime", "actorUid", "actorEmail", "action", "targetType", "targetId", "workspaceId", "entityId", "outcome"]
+    },
+    "ProjectRecord": {
+      "title": "ProjectRecord",
+      "description": "Dự án triển khai gắn với một hợp đồng loại PROJECT, lưu Lead phụ trách, trạng thái triển khai, nghiệm thu và chính sách đồng bộ dự báo.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "contractId": { "type": "string", "maxLength": 128 },
+        "contractCode": { "type": "string", "maxLength": 100 },
+        "entityId": { "type": "string", "maxLength": 64 },
+        "counterparty": { "type": "string", "maxLength": 160 },
+        "title": { "type": "string", "maxLength": 240 },
+        "leadUid": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["NOT_STARTED", "IN_PROGRESS", "ON_HOLD", "PENDING_CLIENT_ACCEPTANCE", "ACCEPTED", "CLOSED"] },
+        "isAdminLocked": { "type": "boolean" },
+        "collectionForecastPolicy": { "type": "string", "enum": ["DIRECT_UPDATE_WITH_NOTIFICATION", "ADMIN_APPROVAL_REQUIRED"] }
+      },
+      "required": ["id", "contractId", "contractCode", "entityId", "status", "collectionForecastPolicy"]
+    },
+    "ProjectMembership": {
+      "title": "ProjectMembership",
+      "description": "Phân vai độc lập theo từng dự án (PROJECT_LEAD / PROJECT_ASSIGNEE) và tùy chọn bảo mật hiển thị giá trị tài chính cho Lead.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "contractId": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["PROJECT_LEAD", "PROJECT_ASSIGNEE"] },
+        "canViewInstallmentAmounts": { "type": "boolean" },
+        "canViewContractTotal": { "type": "boolean" },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["id", "projectId", "contractId", "uid", "role", "isActive"]
+    },
+    "ProjectMilestone": {
+      "title": "ProjectMilestone",
+      "description": "Mốc bàn giao của dự án liên kết đợt thanh toán hợp đồng.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "linkedInstallmentCode": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "projectId", "title"]
+    },
+    "ProjectTask": {
+      "title": "ProjectTask",
+      "description": "Công việc trong dự án với brief 6 phần, 12 trạng thái vòng đời và chống chuyên viên tự duyệt hoàn thành.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "taskCode": { "type": "string", "maxLength": 64 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "contractId": { "type": "string", "maxLength": 128 },
+        "assigneeUid": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "maxLength": 40 },
+        "deadlineDate": { "type": "string", "maxLength": 10 },
+        "progressPct": { "type": "number" }
+      },
+      "required": ["id", "taskCode", "projectId", "contractId", "assigneeUid", "status", "deadlineDate"]
+    },
+    "DeadlineChangeRequest": {
+      "title": "DeadlineChangeRequest",
+      "description": "Đề xuất gia hạn deadline từ chuyên viên gửi Lead phê duyệt (Chấp thuận / Từ chối / Đề xuất mốc khác / Yêu cầu thêm thông tin).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "taskId": { "type": "string", "maxLength": 128 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "requestedByUid": { "type": "string", "maxLength": 128 },
+        "proposedDeadline": { "type": "string", "maxLength": 10 },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED", "COUNTER_PROPOSED", "MORE_INFO_REQUIRED"] }
+      },
+      "required": ["id", "taskId", "projectId", "requestedByUid", "proposedDeadline", "status"]
+    },
+    "ContractCollectionSchedule": {
+      "title": "ContractCollectionSchedule",
+      "description": "Kế hoạch thu tiền đợt hợp đồng Project do Lead cập nhật ngày dự kiến thu, đồng bộ vào Dự báo 13 tuần và tách bạch hoàn toàn với hạn gốc HĐ.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 180 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "contractId": { "type": "string", "maxLength": 128 },
+        "installmentCode": { "type": "string", "maxLength": 64 },
+        "originalPaymentDueDate": { "type": "string", "maxLength": 10 },
+        "leadExpectedCollectionDate": { "type": "string", "maxLength": 10 },
+        "effectiveForecastDate": { "type": "string", "maxLength": 10 }
+      },
+      "required": ["id", "projectId", "contractId", "installmentCode"]
+    },
+    "CollectionForecastChange": {
+      "title": "CollectionForecastChange",
+      "description": "Nhật ký kiểm toán bất biến cho mọi lần thay đổi ngày dự kiến thu và tác động lên dòng tiền 13 tuần.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "scheduleId": { "type": "string", "maxLength": 180 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "newExpectedDate": { "type": "string", "maxLength": 10 },
+        "reason": { "type": "string", "maxLength": 600 },
+        "approvalStatus": { "type": "string", "enum": ["AUTO_APPLIED", "PENDING_ADMIN_APPROVAL", "APPROVED", "REJECTED"] }
+      },
+      "required": ["id", "scheduleId", "projectId", "newExpectedDate", "reason", "approvalStatus"]
+    },
+    "ProjectProgressHistory": {
+      "title": "ProjectProgressHistory",
+      "description": "Nhật ký hoạt động bất biến (append-only) của dự án và công việc.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "eventType": { "type": "string", "maxLength": 64 },
+        "summary": { "type": "string", "maxLength": 500 }
+      },
+      "required": ["id", "projectId", "actorUid", "eventType", "summary"]
+    },
+    "ContractTypeOverride": {
+      "title": "ContractTypeOverride",
+      "description": "Phân loại chuẩn hóa RETAINER / PROJECT do Admin xác minh (không làm đổi mã hợp đồng hay dữ liệu lịch sử).",
+      "type": "object",
+      "properties": {
+        "contractId": { "type": "string", "maxLength": 128 },
+        "contractClass": { "type": "string", "enum": ["RETAINER", "PROJECT"] },
+        "reason": { "type": "string", "maxLength": 500 }
+      },
+      "required": ["contractId", "contractClass", "reason"]
+    },
+    "RetainerPeriodException": {
+      "title": "RetainerPeriodException",
+      "description": "Ngoại lệ kỳ thu của hợp đồng tư vấn thường xuyên (tạm ngưng, giảm giá, bù kỳ, đổi ngày, chấm dứt sớm).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "contractId": { "type": "string", "maxLength": 128 },
+        "periodMonthKey": { "type": "string", "maxLength": 7 },
+        "exceptionType": { "type": "string", "enum": ["SUSPENDED", "DISCOUNTED", "COMPENSATED", "DATE_ADJUSTED", "EARLY_TERMINATED"] }
+      },
+      "required": ["id", "contractId", "periodMonthKey", "exceptionType"]
+    },
+    "RetainerRenewal": {
+      "title": "RetainerRenewal",
+      "description": "Xác nhận gia hạn hợp đồng tư vấn thường xuyên do Admin ghi nhận.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "contractId": { "type": "string", "maxLength": 128 },
+        "newEndDate": { "type": "string", "maxLength": 10 }
+      },
+      "required": ["id", "contractId", "newEndDate"]
+    },
+    "MemberInviteRequest": {
+      "title": "MemberInviteRequest",
+      "description": "Đề nghị Admin mời thành viên mới vào dự án do Project Lead gửi lên.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "requestedEmail": { "type": "string", "maxLength": 180 },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] }
+      },
+      "required": ["id", "projectId", "requestedEmail", "status"]
+    },
+    "ReconciliationOverride": {
+      "title": "ReconciliationOverride",
+      "description": "Quyết định đối soát/phân bổ nội bộ do Admin xác nhận cho chứng từ sai mã đợt (không ghi đè Google Sheets nguồn), kèm lý do và nhật ký kiểm toán bất biến.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "sourceKind": { "type": "string", "enum": ["receipt_allocation", "transaction"] },
+        "sourceRecordId": { "type": "string", "maxLength": 128 },
+        "statementCode": { "type": "string", "maxLength": 100 },
+        "entityId": { "type": "string", "maxLength": 64 },
+        "contractId": { "type": "string", "maxLength": 128 },
+        "contractCode": { "type": "string", "maxLength": 100 },
+        "originalInstallmentCode": { "type": "string", "maxLength": 64 },
+        "targetInstallmentCode": { "type": "string", "maxLength": 64 },
+        "reconciledAmount": { "type": "number" },
+        "allocations": {
+          "type": "array",
+          "description": "Danh sách phân bổ nhiều đợt từ cùng một chứng từ sao kê."
+        },
+        "sourceReceiptAmount": { "type": "number" },
+        "sourceSyncVersion": { "type": "integer" },
+        "reason": { "type": "string", "minLength": 10, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["active", "reverted"] },
+        "reconciledByUid": { "type": "string", "maxLength": 128 },
+        "reconciledByEmail": { "type": "string", "maxLength": 180 },
+        "reconciledByName": { "type": "string", "maxLength": 120 },
+        "reconciledAt": { "type": "string", "maxLength": 40 },
+        "revertedAt": { "type": "string", "maxLength": 40 },
+        "revertedByUid": { "type": "string", "maxLength": 128 },
+        "revertedByEmail": { "type": "string", "maxLength": 180 },
+        "revertReason": { "type": "string", "maxLength": 500 }
+      },
+      "required": ["id", "sourceKind", "sourceRecordId", "entityId", "contractId", "contractCode", "originalInstallmentCode", "targetInstallmentCode", "reconciledAmount", "reason", "status", "reconciledByUid", "reconciledByEmail", "reconciledByName", "reconciledAt"]
     }
   },
   "firestore": {
@@ -868,6 +1090,58 @@
     "/iam_audit_logs/{eventId}": {
       "schema": { "$ref": "#/entities/IamAuditLog" },
       "description": "Nhật ký kiểm toán quản trị & phân quyền V2.2 bất biến."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/ProjectRecord" },
+      "description": "Danh mục dự án gắn với hợp đồng loại PROJECT."
+    },
+    "/project_memberships/{membershipId}": {
+      "schema": { "$ref": "#/entities/ProjectMembership" },
+      "description": "Phân vai độc lập PROJECT_LEAD / PROJECT_ASSIGNEE trên từng dự án."
+    },
+    "/project_milestones/{milestoneId}": {
+      "schema": { "$ref": "#/entities/ProjectMilestone" },
+      "description": "Các mốc bàn giao gắn với đợt thanh toán dự án."
+    },
+    "/project_tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/ProjectTask" },
+      "description": "Công việc trong dự án (brief 6 phần, 12 trạng thái vòng đời)."
+    },
+    "/deadline_change_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/DeadlineChangeRequest" },
+      "description": "Đề xuất gia hạn deadline từ chuyên viên gửi Lead duyệt."
+    },
+    "/contract_collection_schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/ContractCollectionSchedule" },
+      "description": "Kế hoạch thu tiền dự kiến của Lead dự án đồng bộ Dự báo 13 tuần."
+    },
+    "/collection_forecast_changes/{changeId}": {
+      "schema": { "$ref": "#/entities/CollectionForecastChange" },
+      "description": "Nhật ký biến động ngày dự kiến thu và tác động dòng tiền 13 tuần."
+    },
+    "/project_progress_history/{historyId}": {
+      "schema": { "$ref": "#/entities/ProjectProgressHistory" },
+      "description": "Nhật ký hoạt động bất biến của dự án."
+    },
+    "/contract_type_overrides/{contractId}": {
+      "schema": { "$ref": "#/entities/ContractTypeOverride" },
+      "description": "Phân loại RETAINER / PROJECT được Admin xác minh."
+    },
+    "/retainer_period_exceptions/{exceptionId}": {
+      "schema": { "$ref": "#/entities/RetainerPeriodException" },
+      "description": "Ngoại lệ kỳ thu của hợp đồng tư vấn thường xuyên."
+    },
+    "/retainer_renewals/{renewalId}": {
+      "schema": { "$ref": "#/entities/RetainerRenewal" },
+      "description": "Lịch sử xác nhận gia hạn hợp đồng tư vấn thường xuyên."
+    },
+    "/member_invite_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/MemberInviteRequest" },
+      "description": "Đề nghị Admin mời thành viên vào dự án từ Project Lead."
+    },
+    "/reconciliation_overrides/{overrideId}": {
+      "schema": { "$ref": "#/entities/ReconciliationOverride" },
+      "description": "Lớp đối soát và phân bổ nội bộ (chỉ Admin tạo/hoàn tác) cho chứng từ sai mã đợt; không bao giờ ghi đè Google Sheets gốc."
     }
   }
 }

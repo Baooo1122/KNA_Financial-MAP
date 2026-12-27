@@ -30,6 +30,7 @@ import { DataCompletenessBanner } from '../components/DataCompletenessBanner.tsx
 import { InfoTooltip } from '../components/InfoTooltip.tsx';
 import { KnaEntityGlyph } from '../components/KnaBrandAssets.tsx';
 import { ReportScopeBar } from '../components/ReportScopeBar.tsx';
+import { SheetSyncStatusBadge } from '../components/SheetSyncStatusBadge.tsx';
 import { TablePagination } from '../components/TablePagination.tsx';
 import { Button, KNA_CHART_SERIES_PALETTE, PageHeader } from '../design-system/index.ts';
 import { useFinance } from '../context/FinanceContext.tsx';
@@ -106,6 +107,10 @@ export default function InvestmentsView() {
     removeInvestmentCashflow,
     setActiveTab,
     openQuickEntry,
+    mode,
+    dataIsolation,
+    createInvestmentWithSheetSync,
+    retryInvestmentSheetWrite,
   } = useFinance();
 
   const [classFilter, setClassFilter] = useState<'ALL' | InvestmentAssetClass>('ALL');
@@ -113,6 +118,23 @@ export default function InvestmentsView() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [acknowledgingId, setAcknowledgingId] = useState<string | null>(null);
+  const [retryingInvId, setRetryingInvId] = useState<string | null>(null);
+
+  // Modal ghi nhận trực tiếp giao dịch đầu tư -> KNA_Dau_tu (dịch vụ server riêng)
+  const [showWriteInvModal, setShowWriteInvModal] = useState(false);
+  const [wInvDate, setWInvDate] = useState(referenceDateISO);
+  const [wInvEntityId, setWInvEntityId] = useState(
+    entityFilter !== 'ALL' ? entityFilter : workspace.entities[0]?.id ?? 'KNA-HOLDINGS',
+  );
+  const [wInvAssetClass, setWInvAssetClass] = useState<InvestmentAssetClass>('term_deposit');
+  const [wInvName, setWInvName] = useState('');
+  const [wInvInstitution, setWInvInstitution] = useState('');
+  const [wInvAmountStr, setWInvAmountStr] = useState('');
+  const [wInvYieldStr, setWInvYieldStr] = useState('6.5');
+  const [wInvMaturityDate, setWInvMaturityDate] = useState('');
+  const [wInvNote, setWInvNote] = useState('');
+  const [wInvError, setWInvError] = useState<string | null>(null);
+  const [wInvSaving, setWInvSaving] = useState(false);
 
   // Modal chỉ sửa PHẦN BỔ SUNG VẬN HÀNH TRÊN WEB (không tạo nguồn cạnh tranh với Google Sheet)
   const [editingPolicyInv, setEditingPolicyInv] = useState<InvestmentRecord | null>(null);
@@ -160,7 +182,10 @@ export default function InvestmentsView() {
         tabKey: 'investments',
         tabName: investmentTabName,
         tabGids: workspace.sheetTabGids,
-        fallbackDriveUrl: workspace.driveLinks.finance.url || KNA_DEFAULT_DRIVE_FOLDER,
+        fallbackDriveUrl:
+          workspace.driveLinks.investment?.url ||
+          workspace.driveLinks.finance.url ||
+          KNA_DEFAULT_DRIVE_FOLDER,
         userRole: currentUser.role,
       }),
     [
@@ -168,6 +193,7 @@ export default function InvestmentsView() {
       workspace.masterSheetUrl,
       investmentTabName,
       workspace.sheetTabGids,
+      workspace.driveLinks.investment?.url,
       workspace.driveLinks.finance.url,
       currentUser.role,
     ],
@@ -430,13 +456,26 @@ export default function InvestmentsView() {
               {investmentSourceLink.label}
             </Button>
           )}
+          {dataIsolation.canWriteInvestments && (
+            <Button
+              variant="primary"
+              size="md"
+              leftIcon={<Plus className="w-3.5 h-3.5" />}
+              onClick={() => {
+                setWInvError(null);
+                setShowWriteInvModal(true);
+              }}
+            >
+              Ghi KNA_Dau_tu
+            </Button>
+          )}
           <Button
             variant="accent"
             size="md"
             leftIcon={<MessageSquareText className="w-3.5 h-3.5" />}
             onClick={() => openQuickEntry('investment')}
           >
-            Nhập đầu tư
+            Nhập nhanh
           </Button>
           </>
         }
@@ -796,6 +835,32 @@ export default function InvestmentsView() {
                           Đã gỡ khỏi nguồn Sheet
                         </p>
                       )}
+                      {inv.sheetWriteStatus && (
+                        <div className="mt-1.5 font-sans">
+                          <SheetSyncStatusBadge
+                            status={inv.sheetWriteStatus}
+                            updatedRange={inv.sheetUpdatedRange}
+                            errorMessage={inv.sheetWriteError}
+                            sandboxMode={inv.sheetSandboxMode}
+                            readbackVerified={inv.sheetReadbackVerified}
+                            attempts={inv.sheetWriteAttempts}
+                            retrying={retryingInvId === inv.id}
+                            onRetry={
+                              inv.sheetWriteStatus === 'write_error' ||
+                              inv.sheetWriteStatus === 'pending_sync'
+                                ? async () => {
+                                    setRetryingInvId(inv.id);
+                                    try {
+                                      await retryInvestmentSheetWrite(inv.id);
+                                    } finally {
+                                      setRetryingInvId(null);
+                                    }
+                                  }
+                                : undefined
+                            }
+                          />
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3 align-top text-right whitespace-nowrap text-xs">
                       <div className="flex flex-col items-end gap-1.5">
@@ -858,6 +923,208 @@ export default function InvestmentsView() {
           }}
         />
       </section>
+
+      {/* Modal ghi nhận giao dịch đầu tư trực tiếp -> KNA_Dau_tu */}
+      {showWriteInvModal && (
+        <div
+          className="fixed inset-0 z-50 bg-[#1A2060]/55 flex items-center justify-center p-4"
+          onClick={() => setShowWriteInvModal(false)}
+        >
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setWInvError(null);
+              const amount = Number(wInvAmountStr.replace(/[^\d]/g, '')) || 0;
+              if (!wInvName.trim() || amount <= 0) {
+                setWInvError('Vui lòng nhập tên khoản đầu tư và giá trị vốn gốc hợp lệ (> 0).');
+                return;
+              }
+              setWInvSaving(true);
+              try {
+                const res = await createInvestmentWithSheetSync({
+                  date: wInvDate,
+                  entityId: wInvEntityId,
+                  assetClass: wInvAssetClass,
+                  name: wInvName.trim(),
+                  institution: wInvInstitution.trim(),
+                  principalAmount: amount,
+                  expectedYieldPct: Number(wInvYieldStr) || 0,
+                  maturityDate: wInvMaturityDate,
+                  note: wInvNote.trim(),
+                });
+                if (res.ok) {
+                  setShowWriteInvModal(false);
+                  setWInvName('');
+                  setWInvInstitution('');
+                  setWInvAmountStr('');
+                  setWInvMaturityDate('');
+                  setWInvNote('');
+                } else {
+                  setWInvError(res.message);
+                }
+              } finally {
+                setWInvSaving(false);
+              }
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg bg-white rounded-xl border border-[#DCE2F2] p-6 space-y-4 shadow-xl text-xs"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-editorial text-lg font-semibold text-[#232B78]">
+                  Ghi giao dịch đầu tư → KNA_Dau_tu
+                </h3>
+                <p className="text-[11px] text-[#64748B] mt-0.5">
+                  Nhập 1 lần gắn mã bất biến · Tự động ghi qua dịch vụ máy chủ có đối chiếu ngược ({mode === 'demo' ? 'Sandbox Demo' : 'Chế độ Live bảo vệ'}).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowWriteInvModal(false)}
+                className="p-1 rounded text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block space-y-1">
+                <span className="font-semibold text-[#374151]">Ngày giao dịch *</span>
+                <input
+                  type="date"
+                  required
+                  value={wInvDate}
+                  onChange={(e) => setWInvDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-[7px] border border-[#DCE2F2]"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="font-semibold text-[#374151]">Pháp nhân *</span>
+                <select
+                  value={wInvEntityId}
+                  onChange={(e) => setWInvEntityId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-[7px] border border-[#DCE2F2] bg-white"
+                >
+                  {workspace.entities.map((ent) => (
+                    <option key={ent.id} value={ent.id}>
+                      {ent.shortName}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block space-y-1">
+                <span className="font-semibold text-[#374151]">Nhóm tài sản</span>
+                <select
+                  value={wInvAssetClass}
+                  onChange={(e) => setWInvAssetClass(e.target.value as InvestmentAssetClass)}
+                  className="w-full px-3 py-2 rounded-[7px] border border-[#DCE2F2] bg-white"
+                >
+                  <option value="term_deposit">Tiền gửi kỳ hạn</option>
+                  <option value="bond">Trái phiếu</option>
+                  <option value="equity_fund">Cổ phiếu / Quỹ mở</option>
+                  <option value="capital_project">Góp vốn dự án</option>
+                </select>
+              </label>
+              <label className="block space-y-1">
+                <span className="font-semibold text-[#374151]">Tổ chức / Đối tác</span>
+                <input
+                  type="text"
+                  value={wInvInstitution}
+                  onChange={(e) => setWInvInstitution(e.target.value)}
+                  placeholder="VD: Vietcombank / SSI"
+                  className="w-full px-3 py-2 rounded-[7px] border border-[#DCE2F2]"
+                />
+              </label>
+            </div>
+
+            <label className="block space-y-1">
+              <span className="font-semibold text-[#374151]">Tên khoản đầu tư / Mã chứng khoán *</span>
+              <input
+                type="text"
+                required
+                value={wInvName}
+                onChange={(e) => setWInvName(e.target.value)}
+                placeholder="VD: Tiền gửi kỳ hạn 3 tháng VCB hoặc FPT"
+                className="w-full px-3 py-2 rounded-[7px] border border-[#DCE2F2]"
+              />
+            </label>
+
+            <div className="grid grid-cols-3 gap-3">
+              <label className="block space-y-1">
+                <span className="font-semibold text-[#374151]">Vốn gốc (VNĐ) *</span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  required
+                  value={wInvAmountStr}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/[^\d]/g, '');
+                    setWInvAmountStr(digits ? Number(digits).toLocaleString('vi-VN') : '');
+                  }}
+                  placeholder="500.000.000"
+                  className="w-full px-3 py-2 rounded-[7px] border border-[#DCE2F2] font-mono font-semibold"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="font-semibold text-[#374151]">Lợi suất (%/năm)</span>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={wInvYieldStr}
+                  onChange={(e) => setWInvYieldStr(e.target.value)}
+                  className="w-full px-3 py-2 rounded-[7px] border border-[#DCE2F2] font-mono"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="font-semibold text-[#374151]">Ngày đáo hạn</span>
+                <input
+                  type="date"
+                  value={wInvMaturityDate}
+                  onChange={(e) => setWInvMaturityDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-[7px] border border-[#DCE2F2]"
+                />
+              </label>
+            </div>
+
+            <label className="block space-y-1">
+              <span className="font-semibold text-[#374151]">Ghi chú</span>
+              <input
+                type="text"
+                value={wInvNote}
+                onChange={(e) => setWInvNote(e.target.value)}
+                placeholder="Số hợp đồng tiền gửi / mã lệnh..."
+                className="w-full px-3 py-2 rounded-[7px] border border-[#DCE2F2]"
+              />
+            </label>
+
+            {wInvError && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-700 font-medium">
+                {wInvError}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-[#E6EBF7]">
+              <button
+                type="button"
+                onClick={() => setShowWriteInvModal(false)}
+                className="px-4 py-2 rounded-[7px] border border-[#DCE2F2] cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={wInvSaving}
+                className="px-4 py-2 rounded-[7px] bg-[#232B78] text-white font-semibold disabled:opacity-50 cursor-pointer"
+              >
+                {wInvSaving ? 'Đang ghi KNA_Dau_tu...' : 'Lưu & Ghi KNA_Dau_tu'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Lịch dòng tiền đầu tư dự kiến (kết nối vào Dự báo 13 tuần) */}
       <section className="bg-white rounded-xl border border-[#DCE2F2] overflow-hidden">

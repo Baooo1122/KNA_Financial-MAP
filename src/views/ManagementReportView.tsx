@@ -98,6 +98,7 @@ export default function ManagementReportView() {
     investments,
     investmentCashflows,
     allocationAnalysis,
+    reconciliationOverrides,
     cfoAnalytics,
     entityFilter,
     cutoffDateISO,
@@ -147,6 +148,7 @@ export default function ManagementReportView() {
         investmentCashflows,
         allocationAnalysis,
         cfoAnalytics,
+        reconciliationOverrides,
       }),
     [
       granularity,
@@ -164,6 +166,7 @@ export default function ManagementReportView() {
       investmentCashflows,
       allocationAnalysis,
       cfoAnalytics,
+      reconciliationOverrides,
     ],
   );
 

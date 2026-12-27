@@ -58,6 +58,7 @@ import type {
   OverdueReceivableAssessment,
   PaginatedLedgerCollection,
   ReceiptAllocationRecord,
+  ReconciliationAllocationOverride,
   ReportAggregateSnapshot,
   SheetTabGidMap,
   SyncBatchRecord,
@@ -87,6 +88,20 @@ import {
   isDesignatedRootAdminEmail,
   sanitizeAuditPayload,
 } from '../domain/iamV22.ts';
+import type {
+  CollectionForecastChange,
+  ContractCollectionSchedule,
+  ContractTypeOverrideRecord,
+  DeadlineChangeRequest,
+  MemberInviteRequestByLead,
+  ProjectMembership,
+  ProjectMilestone,
+  ProjectProgressHistory,
+  ProjectRecord,
+  ProjectTask,
+  RetainerPeriodException,
+  RetainerRenewalRecord,
+} from '../domain/projectManagement.ts';
 import type { SheetTabSnapshots } from './googleSheetsSync.ts';
 import { db, handleFirestoreError, OperationType } from './firebase.ts';
 
@@ -262,6 +277,7 @@ export const LIVE_METADATA_LIMITS = {
   feedback_items: 300,
   sync_batches: 50,
   allowed_emails: 50,
+  reconciliation_overrides: 500,
 } as const;
 
 export const LEDGER_COLLECTION_LABELS: Record<PaginatedLedgerCollection, string> = {
@@ -279,15 +295,19 @@ export const LEDGER_COLLECTION_LABELS: Record<PaginatedLedgerCollection, string>
 export async function fetchCollectionPaginated<T>(
   colName: PaginatedLedgerCollection,
   pageSize = FIRESTORE_PAGE_SIZE,
+  options?: { sourceRoleFilter?: 'shared_fund' },
 ): Promise<{
   items: T[];
   completeness: CollectionCompletenessEntry;
 }> {
   const label = LEDGER_COLLECTION_LABELS[colName];
   const colRef = collection(db, colName);
+  const roleFilter = options?.sourceRoleFilter
+    ? where('sourceRole', '==', options.sourceRoleFilter)
+    : null;
   let serverCount: number | null = null;
   try {
-    const countSnap = await getCountFromServer(colRef);
+    const countSnap = await getCountFromServer(roleFilter ? query(colRef, roleFilter) : colRef);
     serverCount = countSnap.data().count;
   } catch (err) {
     console.warn(`Không thể đếm tổng bản ghi máy chủ cho ${colName}:`, err);
@@ -299,9 +319,13 @@ export async function fetchCollectionPaginated<T>(
 
   try {
     while (pagesFetched < FIRESTORE_MAX_PAGES_GUARD) {
-      const q: Query<DocumentData> = lastDoc
-        ? query(colRef, orderBy(documentId()), startAfter(lastDoc), limit(pageSize))
-        : query(colRef, orderBy(documentId()), limit(pageSize));
+      const q: Query<DocumentData> = roleFilter
+        ? lastDoc
+          ? query(colRef, roleFilter, orderBy(documentId()), startAfter(lastDoc), limit(pageSize))
+          : query(colRef, roleFilter, orderBy(documentId()), limit(pageSize))
+        : lastDoc
+          ? query(colRef, orderBy(documentId()), startAfter(lastDoc), limit(pageSize))
+          : query(colRef, orderBy(documentId()), limit(pageSize));
       const snap: QuerySnapshot<DocumentData> = await getDocs(q);
       pagesFetched += 1;
       for (const d of snap.docs) {
@@ -371,17 +395,66 @@ export interface PaginatedLedgersLoadResult {
   completeness: Record<PaginatedLedgerCollection, CollectionCompletenessEntry>;
 }
 
+export interface LedgerCollectionReadScope {
+  contracts?: boolean;
+  expenses?: boolean;
+  expensesOnlySharedFund?: boolean;
+  transactions?: boolean;
+  receipt_allocations?: boolean;
+  investments?: boolean;
+}
+
+function makeSkippedCollectionResult<T>(
+  colName: PaginatedLedgerCollection,
+): { items: T[]; completeness: CollectionCompletenessEntry } {
+  return {
+    items: [],
+    completeness: {
+      collection: colName,
+      label: LEDGER_COLLECTION_LABELS[colName],
+      serverCount: 0,
+      loadedCount: 0,
+      pagesFetched: 0,
+      isLoading: false,
+      isComplete: true,
+    },
+  };
+}
+
 /**
- * Tải đồng thời và ĐẦY ĐỦ 100% toàn bộ 5 bảng sổ cái tài chính qua phân trang con trỏ + kiểm đếm máy chủ.
+ * Tải đồng thời và ĐẦY ĐỦ 100% các bảng sổ cái tài chính được phép theo phạm vi quyền (scope)
+ * qua phân trang con trỏ + kiểm đếm máy chủ. Không bao giờ truy vấn collection ngoài quyền!
  */
-export async function fetchAllLiveLedgersPaginated(): Promise<PaginatedLedgersLoadResult> {
+export async function fetchAllLiveLedgersPaginated(
+  scope?: LedgerCollectionReadScope,
+): Promise<PaginatedLedgersLoadResult> {
+  const allowContracts = scope ? Boolean(scope.contracts) : true;
+  const allowExpenses = scope ? Boolean(scope.expenses) : true;
+  const allowTransactions = scope ? Boolean(scope.transactions) : true;
+  const allowReceipts = scope ? Boolean(scope.receipt_allocations) : true;
+  const allowInvestments = scope ? Boolean(scope.investments) : true;
+
   const [contractsRes, expensesRes, transactionsRes, allocationsRes, investmentsRes] =
     await Promise.all([
-      fetchCollectionPaginated<ContractRecord>('contracts'),
-      fetchCollectionPaginated<ExpenseRecord>('expenses'),
-      fetchCollectionPaginated<TransactionRecord>('transactions'),
-      fetchCollectionPaginated<ReceiptAllocationRecord>('receipt_allocations'),
-      fetchCollectionPaginated<InvestmentRecord>('investments'),
+      allowContracts
+        ? fetchCollectionPaginated<ContractRecord>('contracts')
+        : Promise.resolve(makeSkippedCollectionResult<ContractRecord>('contracts')),
+      allowExpenses
+        ? fetchCollectionPaginated<ExpenseRecord>(
+            'expenses',
+            FIRESTORE_PAGE_SIZE,
+            scope?.expensesOnlySharedFund ? { sourceRoleFilter: 'shared_fund' } : undefined,
+          )
+        : Promise.resolve(makeSkippedCollectionResult<ExpenseRecord>('expenses')),
+      allowTransactions
+        ? fetchCollectionPaginated<TransactionRecord>('transactions')
+        : Promise.resolve(makeSkippedCollectionResult<TransactionRecord>('transactions')),
+      allowReceipts
+        ? fetchCollectionPaginated<ReceiptAllocationRecord>('receipt_allocations')
+        : Promise.resolve(makeSkippedCollectionResult<ReceiptAllocationRecord>('receipt_allocations')),
+      allowInvestments
+        ? fetchCollectionPaginated<InvestmentRecord>('investments')
+        : Promise.resolve(makeSkippedCollectionResult<InvestmentRecord>('investments')),
     ]);
 
   return {
@@ -511,6 +584,7 @@ export interface LiveRealtimeCallbacks {
   onAllowedEmails: (items: AllowedEmailRecord[]) => void;
   onDashboardLayout: (layout: UserDashboardLayout | null) => void;
   onCfoExtensions?: (bundle: CfoSheetExtensionBundle | null) => void;
+  onReconciliationOverrides?: (items: ReconciliationAllocationOverride[]) => void;
   onPermissionDenied?: (path: string, message: string) => void;
   onError: (message: string) => void;
 }
@@ -519,12 +593,16 @@ export interface LiveRealtimeCallbacks {
  * Chỉ mở onSnapshot nhẹ cho cấu hình workspace, bản chụp tổng hợp KPI (`report_aggregates/kna-main`),
  * trạng thái điều phối đồng bộ (`sync_state/live_sheet`) và các bảng siêu dữ liệu nhỏ.
  * 5 sổ cái tài chính lớn được tải đủ 100% qua phân trang con trỏ khi phiên bản công bố thay đổi.
+ * Khi `options.financialReadAllowed === false` (ví dụ thành viên chỉ có quyền P04 dự án),
+ * trình duyệt TUYỆT ĐỐI KHÔNG mở listener tới bất kỳ collection tài chính nào.
  */
 export function subscribeLiveWorkspaceStreams(
   user: UserProfile,
   callbacks: LiveRealtimeCallbacks,
+  options?: { financialReadAllowed?: boolean },
 ): () => void {
   const unsubs: Unsubscribe[] = [];
+  const financialReadAllowed = options?.financialReadAllowed !== false;
 
   const handleErr = (path: string) => (err: Error) => {
     const code = (err as { code?: string })?.code || '';
@@ -549,92 +627,140 @@ export function subscribeLiveWorkspaceStreams(
     ),
   );
 
-  unsubs.push(
-    onSnapshot(
-      doc(db, 'report_aggregates', 'kna-main'),
-      (snap) => {
-        callbacks.onReportAggregate(snap.exists() ? (snap.data() as ReportAggregateSnapshot) : null);
-      },
-      handleErr('report_aggregates/kna-main'),
-    ),
-  );
-
-  unsubs.push(
-    onSnapshot(
-      doc(db, 'sync_state', 'live_sheet'),
-      (snap) => {
-        callbacks.onSyncState?.(snap.exists() ? (snap.data() as SyncStateRecord) : null);
-      },
-      handleErr('sync_state/live_sheet'),
-    ),
-  );
-
-  unsubs.push(
-    onSnapshot(
-      query(collection(db, 'bank_accounts'), limit(LIVE_METADATA_LIMITS.bank_accounts)),
-      (snap) => callbacks.onBankAccounts(snap.docs.map((d) => d.data() as BankAccountRecord)),
-      handleErr('bank_accounts'),
-    ),
-  );
-
-  unsubs.push(
-    onSnapshot(
-      query(
-        collection(db, 'bank_statement_checkpoints'),
-        limit(LIVE_METADATA_LIMITS.bank_statement_checkpoints),
+  if (financialReadAllowed) {
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'report_aggregates', 'kna-main'),
+        (snap) => {
+          callbacks.onReportAggregate(
+            snap.exists() ? (snap.data() as ReportAggregateSnapshot) : null,
+          );
+        },
+        handleErr('report_aggregates/kna-main'),
       ),
-      (snap) =>
-        callbacks.onBankStatementCheckpoints?.(
-          snap.docs.map((d) => d.data() as BankStatementCheckpoint),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'sync_state', 'live_sheet'),
+        (snap) => {
+          callbacks.onSyncState?.(snap.exists() ? (snap.data() as SyncStateRecord) : null);
+        },
+        handleErr('sync_state/live_sheet'),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'bank_accounts'), limit(LIVE_METADATA_LIMITS.bank_accounts)),
+        (snap) => callbacks.onBankAccounts(snap.docs.map((d) => d.data() as BankAccountRecord)),
+        handleErr('bank_accounts'),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'bank_statement_checkpoints'),
+          limit(LIVE_METADATA_LIMITS.bank_statement_checkpoints),
         ),
-      handleErr('bank_statement_checkpoints'),
-    ),
-  );
-
-  unsubs.push(
-    onSnapshot(
-      query(
-        collection(db, 'overdue_assessments'),
-        limit(LIVE_METADATA_LIMITS.overdue_assessments),
+        (snap) =>
+          callbacks.onBankStatementCheckpoints?.(
+            snap.docs.map((d) => d.data() as BankStatementCheckpoint),
+          ),
+        handleErr('bank_statement_checkpoints'),
       ),
-      (snap) => {
-        const items = snap.docs
-          .map((d) => d.data() as OverdueReceivableAssessment)
-          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-        callbacks.onOverdueAssessments?.(items);
-      },
-      handleErr('overdue_assessments'),
-    ),
-  );
+    );
 
-  unsubs.push(
-    onSnapshot(
-      query(
-        collection(db, 'investment_cashflows'),
-        limit(LIVE_METADATA_LIMITS.investment_cashflows),
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'overdue_assessments'),
+          limit(LIVE_METADATA_LIMITS.overdue_assessments),
+        ),
+        (snap) => {
+          const items = snap.docs
+            .map((d) => d.data() as OverdueReceivableAssessment)
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+          callbacks.onOverdueAssessments?.(items);
+        },
+        handleErr('overdue_assessments'),
       ),
-      (snap) => {
-        const items = snap.docs
-          .map((d) => d.data() as InvestmentCashflowEvent)
-          .sort((a, b) => a.scheduledDate.localeCompare(b.scheduledDate));
-        callbacks.onInvestmentCashflows?.(items);
-      },
-      handleErr('investment_cashflows'),
-    ),
-  );
+    );
 
-  unsubs.push(
-    onSnapshot(
-      query(collection(db, 'audit_logs'), limit(LIVE_METADATA_LIMITS.audit_logs)),
-      (snap) => {
-        const items = snap.docs
-          .map((d) => d.data() as AuditLogRecord)
-          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-        callbacks.onAuditLogs?.(items);
-      },
-      handleErr('audit_logs'),
-    ),
-  );
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'investment_cashflows'),
+          limit(LIVE_METADATA_LIMITS.investment_cashflows),
+        ),
+        (snap) => {
+          const items = snap.docs
+            .map((d) => d.data() as InvestmentCashflowEvent)
+            .sort((a, b) => a.scheduledDate.localeCompare(b.scheduledDate));
+          callbacks.onInvestmentCashflows?.(items);
+        },
+        handleErr('investment_cashflows'),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'audit_logs'), limit(LIVE_METADATA_LIMITS.audit_logs)),
+        (snap) => {
+          const items = snap.docs
+            .map((d) => d.data() as AuditLogRecord)
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+          callbacks.onAuditLogs?.(items);
+        },
+        handleErr('audit_logs'),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'sync_batches'), limit(LIVE_METADATA_LIMITS.sync_batches)),
+        (snap) => {
+          const items = snap.docs
+            .map((d) => d.data() as SyncBatchRecord)
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+          callbacks.onSyncBatches(items);
+        },
+        handleErr('sync_batches'),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'reconciliation_overrides'),
+          limit(LIVE_METADATA_LIMITS.reconciliation_overrides),
+        ),
+        (snap) => {
+          const items = snap.docs
+            .map((d) => d.data() as ReconciliationAllocationOverride)
+            .sort((a, b) => b.reconciledAt.localeCompare(a.reconciledAt));
+          callbacks.onReconciliationOverrides?.(items);
+        },
+        (err) => {
+          console.warn('Firestore stream warning on reconciliation_overrides:', err);
+        },
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'cfo_sheet_extensions', 'kna-main'),
+        (snap) => {
+          callbacks.onCfoExtensions?.(snap.exists() ? (snap.data() as CfoSheetExtensionBundle) : null);
+        },
+        (err) => {
+          // Không làm gián đoạn luồng chính nếu tài liệu mở rộng chưa được khởi tạo
+          console.warn('Firestore stream warning on cfo_sheet_extensions/kna-main:', err);
+        },
+      ),
+    );
+  }
 
   unsubs.push(
     onSnapshot(
@@ -646,19 +772,6 @@ export function subscribeLiveWorkspaceStreams(
         callbacks.onFeedback(items);
       },
       handleErr('feedback_items'),
-    ),
-  );
-
-  unsubs.push(
-    onSnapshot(
-      query(collection(db, 'sync_batches'), limit(LIVE_METADATA_LIMITS.sync_batches)),
-      (snap) => {
-        const items = snap.docs
-          .map((d) => d.data() as SyncBatchRecord)
-          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-        callbacks.onSyncBatches(items);
-      },
-      handleErr('sync_batches'),
     ),
   );
 
@@ -681,19 +794,6 @@ export function subscribeLiveWorkspaceStreams(
       ),
     );
   }
-
-  unsubs.push(
-    onSnapshot(
-      doc(db, 'cfo_sheet_extensions', 'kna-main'),
-      (snap) => {
-        callbacks.onCfoExtensions?.(snap.exists() ? (snap.data() as CfoSheetExtensionBundle) : null);
-      },
-      (err) => {
-        // Không làm gián đoạn luồng chính nếu tài liệu mở rộng chưa được khởi tạo
-        console.warn('Firestore stream warning on cfo_sheet_extensions/kna-main:', err);
-      },
-    ),
-  );
 
   return () => {
     for (const u of unsubs) u();
@@ -2056,6 +2156,298 @@ export async function appendLiveIamAuditLog(entry: IamAuditLogRecord): Promise<v
     handleFirestoreError(error, OperationType.WRITE, `iam_audit_logs/${entry.eventId}`);
   }
 }
+
+// ============================================================================
+// PROJECT MANAGEMENT, CONTRACT CLASSIFICATION & COLLECTION SCHEDULE STREAMS
+// ============================================================================
+
+export interface LiveProjectStreamsCallbacks {
+  onProjects: (items: ProjectRecord[]) => void;
+  onMemberships: (items: ProjectMembership[]) => void;
+  onMilestones: (items: ProjectMilestone[]) => void;
+  onTasks: (items: ProjectTask[]) => void;
+  onDeadlineRequests: (items: DeadlineChangeRequest[]) => void;
+  onCollectionSchedules: (items: ContractCollectionSchedule[]) => void;
+  onForecastChanges: (items: CollectionForecastChange[]) => void;
+  onProgressHistory: (items: ProjectProgressHistory[]) => void;
+  onTypeOverrides: (items: ContractTypeOverrideRecord[]) => void;
+  onRetainerExceptions: (items: RetainerPeriodException[]) => void;
+  onRetainerRenewals: (items: RetainerRenewalRecord[]) => void;
+  onMemberInviteRequests: (items: MemberInviteRequestByLead[]) => void;
+}
+
+export function subscribeLiveProjectStreams(
+  params: {
+    uid: string;
+    isAdmin: boolean;
+    includeFinancialCollections?: boolean;
+    includeCollectionSchedules?: boolean;
+  },
+  callbacks: LiveProjectStreamsCallbacks,
+): () => void {
+  const unsubs: Unsubscribe[] = [];
+  const warnErr = (col: string) => (err: Error) => {
+    console.warn(`Firestore project stream warning on ${col}:`, err.message);
+  };
+  const allowFinancialCollections = params.includeFinancialCollections ?? params.isAdmin;
+  const allowCollectionSchedules = params.includeCollectionSchedules ?? true;
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'projects'), limit(500)),
+      (snap) => callbacks.onProjects(snap.docs.map((d) => d.data() as ProjectRecord)),
+      warnErr('projects'),
+    ),
+  );
+
+  const memQuery = params.isAdmin
+    ? query(collection(db, 'project_memberships'), limit(1000))
+    : query(collection(db, 'project_memberships'), where('uid', '==', params.uid), limit(200));
+
+  unsubs.push(
+    onSnapshot(
+      memQuery,
+      (snap) => callbacks.onMemberships(snap.docs.map((d) => d.data() as ProjectMembership)),
+      warnErr('project_memberships'),
+    ),
+  );
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'project_milestones'), limit(1000)),
+      (snap) => callbacks.onMilestones(snap.docs.map((d) => d.data() as ProjectMilestone)),
+      warnErr('project_milestones'),
+    ),
+  );
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'project_tasks'), limit(2000)),
+      (snap) => callbacks.onTasks(snap.docs.map((d) => d.data() as ProjectTask)),
+      warnErr('project_tasks'),
+    ),
+  );
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'deadline_change_requests'), limit(500)),
+      (snap) =>
+        callbacks.onDeadlineRequests(
+          snap.docs
+            .map((d) => d.data() as DeadlineChangeRequest)
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+        ),
+      warnErr('deadline_change_requests'),
+    ),
+  );
+
+  if (allowCollectionSchedules) {
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'contract_collection_schedules'), limit(1000)),
+        (snap) =>
+          callbacks.onCollectionSchedules(snap.docs.map((d) => d.data() as ContractCollectionSchedule)),
+        warnErr('contract_collection_schedules'),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'collection_forecast_changes'), limit(500)),
+        (snap) =>
+          callbacks.onForecastChanges(
+            snap.docs
+              .map((d) => d.data() as CollectionForecastChange)
+              .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+          ),
+        warnErr('collection_forecast_changes'),
+      ),
+    );
+  } else {
+    callbacks.onCollectionSchedules([]);
+    callbacks.onForecastChanges([]);
+  }
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'project_progress_history'), limit(500)),
+      (snap) =>
+        callbacks.onProgressHistory(
+          snap.docs
+            .map((d) => d.data() as ProjectProgressHistory)
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+        ),
+      warnErr('project_progress_history'),
+    ),
+  );
+
+  if (allowFinancialCollections) {
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'contract_type_overrides'), limit(500)),
+        (snap) =>
+          callbacks.onTypeOverrides(snap.docs.map((d) => d.data() as ContractTypeOverrideRecord)),
+        warnErr('contract_type_overrides'),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'retainer_period_exceptions'), limit(500)),
+        (snap) =>
+          callbacks.onRetainerExceptions(snap.docs.map((d) => d.data() as RetainerPeriodException)),
+        warnErr('retainer_period_exceptions'),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'retainer_renewals'), limit(500)),
+        (snap) => callbacks.onRetainerRenewals(snap.docs.map((d) => d.data() as RetainerRenewalRecord)),
+        warnErr('retainer_renewals'),
+      ),
+    );
+  } else {
+    callbacks.onTypeOverrides([]);
+    callbacks.onRetainerExceptions([]);
+    callbacks.onRetainerRenewals([]);
+  }
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'member_invite_requests'), limit(200)),
+      (snap) =>
+        callbacks.onMemberInviteRequests(
+          snap.docs
+            .map((d) => d.data() as MemberInviteRequestByLead)
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+        ),
+      warnErr('member_invite_requests'),
+    ),
+  );
+
+  return () => {
+    for (const u of unsubs) u();
+  };
+}
+
+export async function saveLiveProject(record: ProjectRecord): Promise<void> {
+  try {
+    await setDoc(doc(db, 'projects', record.id), stripUndefined(record));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `projects/${record.id}`);
+  }
+}
+
+export async function saveLiveProjectMembership(record: ProjectMembership): Promise<void> {
+  try {
+    await setDoc(doc(db, 'project_memberships', record.id), stripUndefined(record));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `project_memberships/${record.id}`);
+  }
+}
+
+export async function saveLiveProjectMilestone(record: ProjectMilestone): Promise<void> {
+  try {
+    await setDoc(doc(db, 'project_milestones', record.id), stripUndefined(record));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `project_milestones/${record.id}`);
+  }
+}
+
+export async function saveLiveProjectTask(record: ProjectTask): Promise<void> {
+  try {
+    await setDoc(doc(db, 'project_tasks', record.id), stripUndefined(record));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `project_tasks/${record.id}`);
+  }
+}
+
+export async function saveLiveDeadlineChangeRequest(record: DeadlineChangeRequest): Promise<void> {
+  try {
+    await setDoc(doc(db, 'deadline_change_requests', record.id), stripUndefined(record));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `deadline_change_requests/${record.id}`);
+  }
+}
+
+export async function saveLiveCollectionSchedule(record: ContractCollectionSchedule): Promise<void> {
+  try {
+    await setDoc(doc(db, 'contract_collection_schedules', record.id), stripUndefined(record));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `contract_collection_schedules/${record.id}`);
+  }
+}
+
+export async function saveLiveCollectionForecastChange(
+  record: CollectionForecastChange,
+): Promise<void> {
+  try {
+    await setDoc(doc(db, 'collection_forecast_changes', record.id), stripUndefined(record));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `collection_forecast_changes/${record.id}`);
+  }
+}
+
+export async function appendLiveProjectProgressHistory(
+  record: ProjectProgressHistory,
+): Promise<void> {
+  try {
+    await setDoc(doc(db, 'project_progress_history', record.id), stripUndefined(record));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `project_progress_history/${record.id}`);
+  }
+}
+
+export async function saveLiveContractTypeOverride(
+  record: ContractTypeOverrideRecord,
+): Promise<void> {
+  try {
+    await setDoc(doc(db, 'contract_type_overrides', record.contractId), stripUndefined(record));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `contract_type_overrides/${record.contractId}`);
+  }
+}
+
+export async function saveLiveRetainerPeriodException(
+  record: RetainerPeriodException,
+): Promise<void> {
+  try {
+    await setDoc(doc(db, 'retainer_period_exceptions', record.id), stripUndefined(record));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `retainer_period_exceptions/${record.id}`);
+  }
+}
+
+export async function saveLiveRetainerRenewal(record: RetainerRenewalRecord): Promise<void> {
+  try {
+    await setDoc(doc(db, 'retainer_renewals', record.contractId), stripUndefined(record));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `retainer_renewals/${record.contractId}`);
+  }
+}
+
+export async function saveLiveMemberInviteRequest(
+  record: MemberInviteRequestByLead,
+): Promise<void> {
+  try {
+    await setDoc(doc(db, 'member_invite_requests', record.id), stripUndefined(record));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `member_invite_requests/${record.id}`);
+  }
+}
+
+export async function saveLiveReconciliationOverride(
+  record: ReconciliationAllocationOverride,
+): Promise<void> {
+  try {
+    await setDoc(doc(db, 'reconciliation_overrides', record.id), stripUndefined(record));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `reconciliation_overrides/${record.id}`);
+  }
+}
+
+
 
 
 

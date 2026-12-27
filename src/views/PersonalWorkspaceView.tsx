@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bell,
   Briefcase,
@@ -6,6 +6,7 @@ import {
   ClipboardList,
   Clock,
   KeyRound,
+  MessageSquarePlus,
   ShieldCheck,
   UserCircle2,
 } from 'lucide-react';
@@ -16,6 +17,7 @@ import {
   IAM_MODULES,
   IAM_ROLE_DEFINITIONS,
 } from '../domain/iamV22.ts';
+import FeedbackView from './FeedbackView.tsx';
 
 type WorkspaceSubTab =
   | 'profile'
@@ -23,7 +25,31 @@ type WorkspaceSubTab =
   | 'my_tasks'
   | 'my_requests'
   | 'pending_approvals'
-  | 'notifications';
+  | 'notifications'
+  | 'feedback';
+
+const MEMBER_STATUS_VI: Record<string, string> = {
+  ACTIVE: 'Đang hoạt động',
+  INVITED: 'Đã gửi lời mời',
+  PENDING: 'Chờ duyệt',
+  SUSPENDED: 'Tạm khóa',
+  REVOKED: 'Đã thu hồi quyền',
+  EXPIRED: 'Hết hạn truy cập',
+  REJECTED: 'Đã từ chối',
+};
+
+const APPROVAL_STATUS_VI: Record<string, string> = {
+  DRAFT: 'Nháp',
+  SUBMITTED: 'Đã gửi',
+  PENDING_APPROVAL: 'Chờ phê duyệt',
+  NEED_MORE_INFORMATION: 'Cần bổ sung thông tin',
+  APPROVED: 'Đã phê duyệt',
+  REJECTED: 'Từ chối',
+  CANCELLED: 'Đã hủy',
+  EXPIRED: 'Hết hạn',
+  IMPLEMENTED: 'Đã triển khai',
+  CLOSED: 'Đã đóng',
+};
 
 export default function PersonalWorkspaceView() {
   const {
@@ -36,9 +62,20 @@ export default function PersonalWorkspaceView() {
     markNotificationRead,
     markAllNotificationsRead,
     setActiveTab,
+    personalWorkspaceInitialSubTab,
+    clearPersonalWorkspaceInitialSubTab,
   } = useFinance();
 
-  const [subTab, setSubTab] = useState<WorkspaceSubTab>('profile');
+  const [subTab, setSubTab] = useState<WorkspaceSubTab>(
+    personalWorkspaceInitialSubTab ?? 'profile',
+  );
+
+  useEffect(() => {
+    if (personalWorkspaceInitialSubTab) {
+      setSubTab(personalWorkspaceInitialSubTab);
+      clearPersonalWorkspaceInitialSubTab();
+    }
+  }, [personalWorkspaceInitialSubTab, clearPersonalWorkspaceInitialSubTab]);
 
   const myProposals = useMemo(
     () => v22ApprovalRequests.filter((r) => r.requesterUid === activeV22Member?.uid),
@@ -84,8 +121,8 @@ export default function PersonalWorkspaceView() {
         id: 'task-feedback',
         title: `${openFeedback.length} phản hồi dữ liệu bạn đã gửi đang mở`,
         detail: openFeedback[0].title,
-        actionLabel: 'Xem Gửi phản hồi',
-        onGo: () => setActiveTab('feedback'),
+        actionLabel: 'Mở Phản hồi',
+        onGo: () => setSubTab('feedback'),
       });
     }
     return items;
@@ -136,6 +173,12 @@ export default function PersonalWorkspaceView() {
             count: v22Notifications.filter((n) => !n.read).length,
             icon: <Bell className="w-3.5 h-3.5" />,
           },
+          {
+            id: 'feedback',
+            label: 'Phản hồi',
+            count: feedbackItems.filter((f) => f.status === 'open').length,
+            icon: <MessageSquarePlus className="w-3.5 h-3.5" />,
+          },
         ]}
       />
 
@@ -154,7 +197,7 @@ export default function PersonalWorkspaceView() {
             <p>
               <span className="text-[#6B7280]">Trạng thái thành viên:</span>{' '}
               <span className="px-2 py-0.5 rounded bg-[#ECFDF5] text-[#047857] font-semibold">
-                {activeV22Member.status}
+                {MEMBER_STATUS_VI[activeV22Member.status] ?? activeV22Member.status}
               </span>
             </p>
             <p>
@@ -288,7 +331,7 @@ export default function PersonalWorkspaceView() {
                     {reqItem.title}
                   </p>
                   <p className="text-[11px] text-[#6B7280] mt-0.5">
-                    Trạng thái: <strong>{reqItem.status}</strong> · Cập nhật:{' '}
+                    Trạng thái: <strong>{APPROVAL_STATUS_VI[reqItem.status] ?? reqItem.status}</strong> · Cập nhật:{' '}
                     {new Date(reqItem.updatedAt).toLocaleString('vi-VN')}
                   </p>
                 </div>
@@ -390,6 +433,8 @@ export default function PersonalWorkspaceView() {
           )}
         </div>
       )}
+
+      {subTab === 'feedback' && <FeedbackView />}
     </div>
   );
 }

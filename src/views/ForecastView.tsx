@@ -109,7 +109,17 @@ export default function ForecastView() {
     pendingOverdueAssessmentKey,
     clearPendingOverdueAssessmentKey,
     cfoAnalytics,
+    projectForecastInputs,
+    collectionForecastChanges,
+    projects,
+    openProjectWorkspace,
+    openReconciliationModal,
+    activeV22Member,
+    reconciliationOverrides,
   } = useFinance();
+
+  const isRootAdmin =
+    Boolean(activeV22Member?.roles.includes('ROOT_ADMIN')) && activeV22Member?.status === 'ACTIVE';
 
   const isSingleEntity = entityFilter !== 'ALL';
   const selectedEntity = workspace.entities.find((e) => e.id === entityFilter);
@@ -190,6 +200,8 @@ export default function ForecastView() {
         investmentCashflows,
         overdueAssessments,
         referenceDateISO: cutoffDateISO,
+        projectCollectionSchedules: projectForecastInputs,
+        reconciliationOverrides,
         scenario: {
           preset: 'base',
         },
@@ -208,6 +220,8 @@ export default function ForecastView() {
       investments,
       investmentCashflows,
       overdueAssessments,
+      projectForecastInputs,
+      reconciliationOverrides,
     ],
   );
 
@@ -233,6 +247,8 @@ export default function ForecastView() {
       investmentCashflows,
       overdueAssessments,
       referenceDateISO: cutoffDateISO,
+      projectCollectionSchedules: projectForecastInputs,
+      reconciliationOverrides,
       scenario: {
         preset: scenarioPreset,
         ...(customOverduePct !== null ? { overdueCollectionPct: customOverduePct } : {}),
@@ -255,6 +271,8 @@ export default function ForecastView() {
     investments,
     investmentCashflows,
     overdueAssessments,
+    projectForecastInputs,
+    reconciliationOverrides,
     scenarioPreset,
     customOverduePct,
     expenseShiftWeeks,
@@ -1007,6 +1025,37 @@ export default function ForecastView() {
               </span>
             </div>
           )}
+
+          {overdueClassified.pendingReconciliationTotal > 0 && (
+            <div className="p-2.5 rounded-lg bg-[#FFFBEB] border border-[#D97706]/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-[#92400E]">
+                <strong>
+                  Chờ đối soát mã đợt ({overdueClassified.pendingReconciliationCount} mục — tạm giữ ngoài dòng tiền 13 tuần để không dự báo trùng):
+                </strong>
+              </span>
+              <div className="flex items-center gap-3">
+                <span className="font-mono tabular-nums font-semibold text-[#92400E]">
+                  {formatVND(overdueClassified.pendingReconciliationTotal)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const firstPending = overdueClassified.items.find(
+                      (itemRow) => itemRow.pendingReconciliationAmount > 0,
+                    );
+                    if (isRootAdmin && firstPending) {
+                      openReconciliationModal({ contractId: firstPending.detail.contractId });
+                    } else {
+                      openArchiveView({ subTab: 'contracts', onlyNeedsAttention: true });
+                    }
+                  }}
+                  className="text-[#232B78] font-medium hover:underline cursor-pointer"
+                >
+                  Đối soát ngay
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {overdueClassified.items.length === 0 ? (
@@ -1130,13 +1179,20 @@ export default function ForecastView() {
                           {formatVND(row.remainingAmount, true)}
                         </td>
                         <td className="px-3 py-3 max-w-[300px]">
-                          {assessed && meta ? (
+                          {item.isPendingReconciliation ? (
+                            <div className="space-y-1">
+                              <span className="inline-block px-2 py-0.5 rounded border border-[#D97706]/40 bg-[#FFFBEB] text-[#92400E] text-[11px] font-medium">
+                                Chờ đối soát mã đợt
+                              </span>
+                              <p className="text-[11px] text-[#92400E]">{item.assumptionLabel}</p>
+                            </div>
+                          ) : assessed && meta ? (
                             <div className="space-y-1">
                               <span
                                 className={`inline-block px-2 py-0.5 rounded border text-[11px] font-medium ${meta.badgeClass}`}
                               >
                                 {assessed.outcome === 'discounted_settlement'
-                                  ? `Giảm nợ ${assessed.discountPct}% → Thu ${100 - assessed.discountPct}%`
+                                  ? `Phương án thu hồi ${100 - assessed.discountPct}% (dự báo giảm ${assessed.discountPct}%)`
                                   : meta.shortLabel}
                               </span>
                               <p className="text-[11px] text-[#475569]">
@@ -1168,10 +1224,32 @@ export default function ForecastView() {
                         <td className="px-3 py-3 text-right">
                           {row.excludedByAssumptionAmount === 0 &&
                           row.assessedLossOrDiscountAmount === 0 &&
-                          row.outside13WOrMissingDateAmount === 0 ? (
+                          row.outside13WOrMissingDateAmount === 0 &&
+                          row.pendingReconciliationAmount === 0 ? (
                             <span className="font-mono tabular-nums text-[#64748B]">0 ₫</span>
                           ) : (
                             <div className="space-y-1">
+                              {row.pendingReconciliationAmount > 0 && (
+                                <div>
+                                  <span className="font-mono tabular-nums font-semibold text-[#92400E]">
+                                    {formatVND(row.pendingReconciliationAmount, true)}
+                                  </span>
+                                  <span className="block text-[11px] text-[#92400E]">
+                                    Tạm giữ chờ đối soát
+                                  </span>
+                                  {isRootAdmin && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        openReconciliationModal({ contractId: item.contractId })
+                                      }
+                                      className="mt-1 inline-flex items-center px-2 py-0.5 rounded bg-[#232B78] hover:bg-[#1B2261] text-white text-[10px] font-semibold cursor-pointer"
+                                    >
+                                      Đối soát
+                                    </button>
+                                  )}
+                                </div>
+                              )}
                               {row.excludedByAssumptionAmount > 0 && (
                                 <div>
                                   <span className="font-mono tabular-nums font-semibold text-[#7C3F12]">
@@ -1531,6 +1609,164 @@ export default function ForecastView() {
           </div>
         )}
       </section>
+
+      {/* Phải thu dài hạn (> 13 tuần) — bảo toàn toàn bộ công nợ lùi ra ngoài cửa sổ 13 tuần */}
+      {(scenarioForecast.longTermReceivables.length > 0 || collectionForecastChanges.length > 0) && (
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+          <section className="bg-white rounded-xl border border-[#DCE2F2] overflow-hidden">
+            <div className="px-4 sm:px-5 py-4 border-b border-[#E6EBF7] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-[#232B78]">
+                  Phải thu dài hạn (ngoài cửa sổ 13 tuần)
+                </h2>
+                <p className="text-xs text-[#475569] mt-0.5">
+                  Các đợt hợp đồng có ngày thu dự kiến sau tuần 13 vẫn được bảo toàn nguyên vẹn công nợ.
+                </p>
+              </div>
+              <div className="px-3 py-1.5 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] text-right font-mono tabular-nums">
+                <span className="font-sans text-[11px] text-[#475569] block">Tổng dài hạn (&gt; 13T)</span>
+                <span className="text-sm font-semibold text-[#232B78]">
+                  {formatVND(scenarioForecast.longTermReceivableTotal)}
+                </span>
+              </div>
+            </div>
+            {scenarioForecast.longTermReceivables.length === 0 ? (
+              <p className="px-5 py-5 text-xs text-[#475569]">
+                Không có đợt phải thu nào nằm sau cửa sổ 13 tuần hiện tại.
+              </p>
+            ) : (
+              <div className="divide-y divide-[#E6EBF7] text-xs max-h-72 overflow-y-auto">
+                {scenarioForecast.longTermReceivables.map((item) => {
+                  const linkedProject = projects.find((p) => p.contractId === item.contractId);
+                  return (
+                    <div
+                      key={item.id}
+                      className="px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2 hover:bg-[#F7F9FC]/60"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono font-semibold text-[#232B78]">
+                            {item.contractCode} · {item.installmentCode}
+                          </span>
+                          {item.source === 'project_schedule' && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#EDF7FD] text-[#1577AA] text-[10px] font-medium">
+                              Lead cập nhật
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[#111827] mt-0.5 truncate">{item.counterparty}</p>
+                        <p className="text-[#475569] font-mono text-[11px] mt-0.5">
+                          Dự kiến thu: {formatDateVN(item.expectedDate)}
+                          {item.originalDueDate && item.originalDueDate !== item.expectedDate
+                            ? ` (Hạn gốc: ${formatDateVN(item.originalDueDate)})`
+                            : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="font-mono tabular-nums font-semibold text-[#232B78]">
+                          {formatVND(item.remainingAmount)}
+                        </span>
+                        {linkedProject && (
+                          <button
+                            type="button"
+                            onClick={() => openProjectWorkspace(linkedProject.id, 'collection_plan')}
+                            className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] border border-[#DCE2F2] bg-white hover:bg-[#EDF7FD] text-xs font-medium text-[#1577AA] cursor-pointer"
+                          >
+                            Mở Project
+                            <ArrowUpRight className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          <section className="bg-white rounded-xl border border-[#DCE2F2] overflow-hidden">
+            <div className="px-4 sm:px-5 py-4 border-b border-[#E6EBF7] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-[#232B78]">
+                  Biến động ngày dự kiến thu từ Project
+                </h2>
+                <p className="text-xs text-[#475569] mt-0.5">
+                  Đồng bộ trực tiếp từ Kế hoạch thu tiền của Lead dự án vào Dự báo 13 tuần (không đổi hạn gốc HĐ).
+                </p>
+              </div>
+              <span className="text-xs font-mono tabular-nums text-[#475569]">
+                {collectionForecastChanges.length} cập nhật
+              </span>
+            </div>
+            {collectionForecastChanges.length === 0 ? (
+              <p className="px-5 py-5 text-xs text-[#475569]">
+                Chưa có thay đổi ngày dự kiến thu nào từ các hợp đồng Project.
+              </p>
+            ) : (
+              <div className="divide-y divide-[#E6EBF7] text-xs max-h-72 overflow-y-auto">
+                {collectionForecastChanges.slice(0, 8).map((chg) => (
+                  <div
+                    key={chg.id}
+                    className="px-4 sm:px-5 py-3 flex flex-wrap items-start justify-between gap-2 hover:bg-[#F7F9FC]/60"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono font-semibold text-[#232B78]">
+                          {chg.contractCode} · {chg.installmentCode}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                            chg.approvalStatus === 'PENDING_ADMIN_APPROVAL'
+                              ? 'bg-[#FFFBEB] text-[#B45309] border border-[#D97706]/30'
+                              : chg.approvalStatus === 'REJECTED'
+                                ? 'bg-[#FEF2F2] text-[#B91C1C] border border-[#DC2626]/30'
+                                : 'bg-[#EDF7FD] text-[#1577AA] border border-[#1577AA]/25'
+                          }`}
+                        >
+                          {chg.approvalStatus === 'PENDING_ADMIN_APPROVAL'
+                            ? 'Chờ Admin duyệt'
+                            : chg.approvalStatus === 'REJECTED'
+                              ? 'Đã từ chối'
+                              : 'Đã áp dụng vào dự báo'}
+                        </span>
+                      </div>
+                      <p className="font-mono text-[11px] text-[#334155]">
+                        {chg.previousEffectiveDate ? formatDateVN(chg.previousEffectiveDate) : 'Chưa có'} →{' '}
+                        <strong className="text-[#232B78]">{formatDateVN(chg.proposedNewDate)}</strong>
+                        {chg.deltaDays !== null && (
+                          <span
+                            className={`ml-1.5 font-semibold ${
+                              chg.deltaDays > 0 ? 'text-[#B91C1C]' : 'text-[#15803D]'
+                            }`}
+                          >
+                            ({chg.deltaDays > 0 ? `+${chg.deltaDays}` : chg.deltaDays} ngày)
+                          </span>
+                        )}
+                      </p>
+                      <p className="text-[#475569] line-clamp-1">
+                        {chg.actorName}: {chg.reason}
+                      </p>
+                    </div>
+                    <div className="flex flex-col items-end gap-1 shrink-0">
+                      <span className="font-mono tabular-nums font-semibold text-[#232B78]">
+                        {formatVND(chg.remainingReceivableAmount)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openProjectWorkspace(chg.projectId, 'collection_plan')}
+                        className="text-[11px] font-semibold text-[#1577AA] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                      >
+                        Mở Project
+                        <ArrowUpRight className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
 
       {/* Lịch sử Dự báo đã chốt vs Thực tế (từ tab "Lịch sử dự báo" — File Hợp đồng) */}
       <section className="bg-white rounded-xl border border-[#DCE2F2] overflow-hidden">

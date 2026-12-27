@@ -8,7 +8,22 @@ export type UserRole =
 
 export type LedgerCategory = 'contract' | 'expense';
 
-export type SheetSourceKey = 'accounting' | 'shared_fund' | 'department' | 'finance';
+export type SheetSourceKey = 'accounting' | 'shared_fund' | 'department' | 'finance' | 'investment';
+
+export type SheetWriteStatus = 'saving' | 'synced' | 'pending_sync' | 'write_error';
+
+export interface SheetWriteTrackingFields {
+  sheetWriteStatus?: SheetWriteStatus;
+  sheetWriteIdempotencyKey?: string;
+  sheetUpdatedRange?: string;
+  sheetTargetFile?: 'KNA_Quy_chi_chung' | 'KNA_Dau_tu';
+  sheetTargetTab?: string;
+  sheetWriteError?: string;
+  sheetWriteAttempts?: number;
+  sheetSyncedAt?: string;
+  sheetReadbackVerified?: boolean;
+  sheetSandboxMode?: boolean;
+}
 
 export type ContractType = 'recurring' | 'project';
 
@@ -167,6 +182,7 @@ export interface SheetTabMapping {
   expenses: string;
   transactions: string;
   investments: string;
+  commonFundJournal?: string;
 }
 
 export interface SheetTabGidMap {
@@ -208,7 +224,9 @@ export interface WorkspaceConfig {
   sheetTabNames?: SheetTabMapping;
   sheetTabGids?: SheetTabGidMap;
   entities: LegalEntity[];
-  driveLinks: Record<SheetSourceKey, DriveSourceConfig>;
+  driveLinks: Record<'accounting' | 'shared_fund' | 'department' | 'finance', DriveSourceConfig> & {
+    investment?: DriveSourceConfig;
+  };
   updatedAt: string;
 }
 
@@ -291,7 +309,7 @@ export interface ContractRecord extends SourceProvenanceFields {
   updatedAt: string;
 }
 
-export interface ExpenseRecord extends SourceProvenanceFields {
+export interface ExpenseRecord extends SourceProvenanceFields, SheetWriteTrackingFields {
   id: string;
   code: string;
   entityId: string;
@@ -460,7 +478,10 @@ export interface ReceiptAllocationAnalysis {
 
 export type InvestmentMaturityAction = 'rollover' | 'withdraw' | 'none';
 
-export interface InvestmentRecord extends SourceProvenanceFields, AppEnrichmentAndReviewFields {
+export interface InvestmentRecord
+  extends SourceProvenanceFields,
+    AppEnrichmentAndReviewFields,
+    SheetWriteTrackingFields {
   id: string;
   code: string;
   entityId: string;
@@ -537,12 +558,15 @@ export type AuditLogAction =
   | 'sync_preserved_app_enrichment'
   | 'acknowledge_sync_review'
   | 'update_investment_app_policy'
-  | 'retire_legacy_manual_investment';
+  | 'retire_legacy_manual_investment'
+  | 'reconcile_receipt_allocation'
+  | 'revert_receipt_reconciliation'
+  | 'approve_receivable_reduction';
 
 export interface AuditLogRecord {
   id: string;
   action: AuditLogAction;
-  targetType: 'workspace' | 'transaction' | 'investment';
+  targetType: 'workspace' | 'transaction' | 'investment' | 'receipt_allocation' | 'contract';
   targetId: string;
   entityId?: string;
   reason: string;
@@ -857,6 +881,100 @@ export interface BusinessKeyRecord {
   updatedAt: string;
 }
 
+export type UnifiedPaymentStatus =
+  | 'upcoming' // Chưa đến hạn
+  | 'unpaid' // Chưa thu
+  | 'partial' // Thu một phần
+  | 'paid' // Đã thu đủ
+  | 'overpaid' // Thu thừa
+  | 'overdue_unpaid' // Quá hạn chưa thu
+  | 'overdue_partial' // Quá hạn còn thiếu
+  | 'pending_reconciliation' // Chờ đối soát
+  | 'pending_allocation' // Chờ phân bổ
+  | 'reduction_settled'; // Đã xử lý giảm trừ
+
+export type UnifiedPaymentStatusTone = 'success' | 'info' | 'warning' | 'danger' | 'neutral';
+
+/**
+ * Lớp đối soát & phân bổ lại nội bộ do Admin xác nhận trên Finance Hub.
+ * Tuyệt đối KHÔNG ghi đè dữ liệu gốc trên Google Sheets; giữ nguyên mã đợt gốc (VD: DOT-99) để kiểm toán.
+ */
+export interface ReconciliationAllocationSplit {
+  installmentCode: string;
+  amount: number;
+}
+
+export type PendingReconciliationBasis =
+  | 'expected_due_date_match'
+  | 'overdue_open_installment'
+  | 'contract_wide_ambiguous';
+
+export interface InstallmentReconciliationContext {
+  code: 'PENDING_RECONCILIATION_INVALID_INSTALLMENT';
+  unallocatedAmount: number;
+  invalidInstallmentCodes: string[];
+  statementCodes: string[];
+  basis: PendingReconciliationBasis;
+}
+
+export interface ReconciliationConflictWarning {
+  overrideId: string;
+  sourceRecordId: string;
+  statementCode?: string;
+  contractId: string;
+  contractCode: string;
+  conflictType: 'sheet_source_already_fixed' | 'source_amount_reduced';
+  sheetInstallmentCode: string;
+  overrideTargetCodes: string[];
+  sheetAmount: number;
+  overrideAmount: number;
+  message: string;
+}
+
+export interface ReconciliationAllocationOverride {
+  id: string; // Deterministic `recon__${sourceRecordId}`
+  sourceKind: 'receipt_allocation' | 'transaction';
+  sourceRecordId: string;
+  statementCode?: string;
+  entityId: string;
+  contractId: string;
+  contractCode: string;
+  originalInstallmentCode: string;
+  targetInstallmentCode: string;
+  reconciledAmount: number;
+  allocations?: ReconciliationAllocationSplit[]; // Hỗ trợ phân bổ 1 giao dịch cho nhiều đợt
+  sourceReceiptAmount?: number; // Số tiền gốc của giao dịch tại thời điểm đối soát (phát hiện xung đột sync)
+  sourceSyncVersion?: number;
+  reason: string;
+  reconciledByUid: string;
+  reconciledByEmail: string;
+  reconciledByName: string;
+  reconciledAt: string;
+  status: 'active' | 'reverted';
+  revertedAt?: string;
+  revertedByUid?: string;
+  revertedByEmail?: string;
+  revertReason?: string;
+}
+
+/**
+ * Quyết định giảm trừ công nợ chính thức đã được phê duyệt (tách biệt hoàn toàn khỏi kịch bản thu hồi 95% của dự báo).
+ */
+export interface ApprovedReceivableReduction {
+  id: string;
+  entityId: string;
+  contractId: string;
+  contractCode: string;
+  installmentCode: string;
+  approvedReductionAmount: number;
+  reason: string;
+  decisionRef?: string;
+  approvedByUid: string;
+  approvedByEmail: string;
+  approvedAt: string;
+  status: 'active' | 'reverted';
+}
+
 export interface ComputedInstallmentState {
   code: string;
   label: string;
@@ -864,17 +982,31 @@ export interface ComputedInstallmentState {
   expectedAmount: number;
   pendingDueDate?: string;
   directReceived: number;
-  overpaymentOffset: number; // Cấn trừ thu dư từ đợt khác trong cùng HĐ
+  overpaymentOffset: number; // Cấn trừ thu dư từ đợt hợp lệ khác trong cùng HĐ
+  approvedReductionAmount: number; // Chỉ > 0 khi có quyết định giảm trừ chính thức đã phê duyệt
   totalApplied: number;
   remaining: number;
   isOverdue: boolean;
+  isPaid: boolean; // True DUY NHẤT khi remaining === 0 và tiền hợp lệ + giảm trừ duyệt >= expectedAmount
+  validReceiptDate: string; // Ngày thực nhận mới nhất từ chứng từ hợp lệ của chính đợt này ('' nếu chưa có)
+  hasPendingReconciliation: boolean; // True khi HĐ có khoản thu sai mã đợt chưa phân bổ cản trở chốt trạng thái đợt
+  reconciliationNote?: string; // Chuỗi trung tính không chứa số tiền (dùng formatReconciliationNoticeForAudience cho nội dung theo quyền)
+  reconciliationContext?: InstallmentReconciliationContext;
+  unifiedStatus: UnifiedPaymentStatus;
+  unifiedStatusLabel: string;
+  unifiedStatusTone: UnifiedPaymentStatusTone;
   status: 'paid' | 'partial' | 'overdue' | 'unscheduled' | 'upcoming';
 }
 
 export interface UnmatchedInstallmentWarning {
   transactionId: string;
+  allocationId?: string;
+  sourceKind?: 'receipt_allocation' | 'transaction';
+  statementCode?: string;
   date: string;
+  expectedDueDate?: string;
   amount: number;
+  originalReceiptAmount?: number;
   installmentCode: string;
   description: string;
 }
@@ -883,14 +1015,25 @@ export interface ComputedContractSummary {
   contract: ContractRecord;
   installmentStates: ComputedInstallmentState[];
   totalDirectReceived: number;
+  allocatedToValidInstallments: number; // Tổng đã phân bổ vào các đợt hợp lệ trong lịch
+  invalidInstallmentAmount: number; // Khoản thu khớp HĐ nhưng sai mã đợt (VD: DOT-99) — chờ đối soát/phân bổ
+  unallocatedContractAmount: number; // Tổng tiền khớp HĐ chưa phân bổ đợt hợp lệ
+  approvedReductionTotal: number; // Tổng giảm trừ công nợ đã phê duyệt chính thức
   totalAppliedToSchedule: number;
-  totalRemaining: number;
+  totalInstallmentUnpaid: number; // Tổng remaining của từng đợt theo lịch
+  totalRemaining: number; // Công nợ ròng toàn HĐ = max(0, giá trị HĐ - tổng đã thu hợp lệ HĐ - giảm trừ duyệt)
   contractOverpayment: number; // Thu dư vượt toàn bộ giá trị hợp đồng
   hasUnscheduledBalance: boolean;
+  hasPendingReconciliation: boolean;
+  pendingReconciliationBasis?: PendingReconciliationBasis;
   isOverdue: boolean;
   nextOpenDueDate: string;
+  unifiedStatus: UnifiedPaymentStatus;
+  unifiedStatusLabel: string;
+  unifiedStatusTone: UnifiedPaymentStatusTone;
   status: 'completed' | 'overdue' | 'missing_date' | 'in_progress';
   unmatchedWarnings: UnmatchedInstallmentWarning[];
+  reconciliationConflicts: ReconciliationConflictWarning[];
 }
 
 export interface ComputedExpenseMetrics {
@@ -1010,13 +1153,71 @@ export interface AccountCutoffBalance {
 
 export interface UnscheduledForecastItem {
   id: string;
-  kind: 'receivable_missing_date' | 'overdue_missing_expected_date' | 'contract_unallocated_gap' | 'expense_missing_date';
+  kind:
+    | 'receivable_missing_date'
+    | 'overdue_missing_expected_date'
+    | 'contract_unallocated_gap'
+    | 'pending_reconciliation'
+    | 'expense_missing_date';
   entityId: string;
   code: string;
   subCode?: string;
   party: string;
   amount: number;
   reason: string;
+}
+
+export interface PendingReconciliationForecastItem {
+  id: string;
+  contractId: string;
+  contractCode: string;
+  entityId: string;
+  counterparty: string;
+  installmentCode: string;
+  originalDueDate: string;
+  installmentRemainingAmount: number; // Số phải thu gốc của đợt chưa phân bổ (VD: 180tr)
+  unallocatedContractCash: number; // Tiền thực đã vào HĐ nhưng sai mã đợt (VD: 45tr DOT-99)
+  netRemainingAfterUnallocatedCash: number; // Phần ròng còn lại không cộng trùng tiền đã vào NH (VD: 135tr)
+  warningCodes: string[]; // VD: ['DOT-99']
+  reason: string;
+}
+
+export interface ForecastInstallmentLineItem {
+  id: string;
+  contractId: string;
+  contractCode: string;
+  entityId: string;
+  counterparty: string;
+  installmentCode: string;
+  originalDueDate: string;
+  forecastDate: string;
+  weekIndex: number | null; // 1..13 if in 13-week window, null if long-term/unscheduled/pending
+  placement: 'in_13w_operating' | 'in_13w_overdue' | 'long_term' | 'unscheduled' | 'pending_reconciliation' | 'written_off';
+  contractualRemainingAmount: number; // Công nợ hợp đồng còn lại
+  projectedCashAmount: number; // Số tiền đưa vào dòng tiền theo kịch bản (VD: 95% của 135tr = 128,25tr)
+  assumedRecoveryPct: number;
+  unifiedStatus: UnifiedPaymentStatus;
+  source: 'project_schedule' | 'overdue_assessment' | 'contract_installment';
+}
+
+export interface ProjectForecastScheduleInput {
+  contractId: string;
+  installmentCode: string;
+  effectiveForecastDate: string; // YYYY-MM-DD or ''
+  originalPaymentDueDate?: string;
+}
+
+export interface LongTermReceivableItem {
+  id: string;
+  contractId: string;
+  contractCode: string;
+  entityId: string;
+  counterparty: string;
+  installmentCode: string;
+  expectedDate: string; // YYYY-MM-DD (> endOfWeek13)
+  originalDueDate: string;
+  remainingAmount: number;
+  source: 'project_schedule' | 'contract_installment';
 }
 
 export interface OverdueForecastItemDetail {
@@ -1029,14 +1230,17 @@ export interface OverdueForecastItemDetail {
   installmentCode: string;
   originalDueDate: string;
   remainingAmount: number;
+  contractualRemainingAmount?: number;
   assessment?: OverdueReceivableAssessment;
-  effectiveOutcome: OverdueOutcomeType | 'unassessed';
+  effectiveOutcome: OverdueOutcomeType | 'unassessed' | 'pending_reconciliation';
   assumedRecoveryPct: number; // 0..100
   projectedCashAmount: number;
   projectedLossOrDiscountAmount: number;
   projectedDate: string; // '' if excluded or unscheduled
   assumptionLabel: string;
   includedIn13Week: boolean;
+  isPendingReconciliation?: boolean;
+  unallocatedContractCash?: number;
 }
 
 export interface InvestmentForecastItemDetail {

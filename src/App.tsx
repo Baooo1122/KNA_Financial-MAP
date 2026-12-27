@@ -3,15 +3,18 @@ import {
   Activity,
   AlertTriangle,
   BookOpen,
+  Briefcase,
   Calendar,
+  CheckSquare,
   ChevronDown,
   ClipboardCheck,
   FileBarChart2,
   FlaskConical,
+  FolderKanban,
   LayoutDashboard,
+  Lock,
   LogOut,
   Menu,
-  MessageSquarePlus,
   MessageSquareText,
   RefreshCw,
   RotateCcw,
@@ -19,12 +22,16 @@ import {
   ShieldAlert,
   TrendingUp,
   UserCircle2,
+  Wallet,
   X,
 } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { ProjectWorkspaceDrawer } from './components/ProjectWorkspaceDrawer.tsx';
+import { ReceiptReconciliationModal } from './components/ReceiptReconciliationModal.tsx';
 import { QuickEntryChatDrawer } from './components/QuickEntryChatDrawer.tsx';
 import { NotificationBell } from './components/NotificationBell.tsx';
 import { AccessRequestGate } from './components/AccessRequestGate.tsx';
+import { LockedTabAccessCard } from './components/LockedTabAccessCard.tsx';
 import {
   BRAND_LOGO_PATHS,
   KCapitalSignature,
@@ -34,54 +41,61 @@ import {
 import {
   DashboardSkeleton,
   LiveUnconfiguredGuide,
-  RestrictedAccessCard,
 } from './components/SystemStateBlocks.tsx';
 import { FinanceProvider, useFinance, type MainTabId } from './context/FinanceContext.tsx';
 import { formatDateVN } from './domain/engine.ts';
+import { filterEntitiesForMember } from './domain/iamV22.ts';
 import {
-  filterEntitiesForMember,
-  type IamModuleId,
-} from './domain/iamV22.ts';
+  getSidebarTabsByGroup,
+  SIDEBAR_GROUP_DEFINITIONS,
+  type SidebarTabId,
+} from './domain/tabAccessControl.ts';
 import { useAccessibleDialog } from './hooks/useAccessibleDialog.ts';
 import { Button, Card, ModalDialog } from './design-system/index.ts';
 
 const DashboardView = lazy(() => import('./views/DashboardView.tsx'));
 const ArchiveView = lazy(() => import('./views/ArchiveView.tsx'));
+const CommonFundView = lazy(() =>
+  import('./views/CommonFundView.tsx').then((m) => ({ default: m.CommonFundView })),
+);
 const InvestmentsView = lazy(() => import('./views/InvestmentsView.tsx'));
 const ForecastView = lazy(() => import('./views/ForecastView.tsx'));
 const ManagementReportView = lazy(() => import('./views/ManagementReportView.tsx'));
 const ApprovalCenterView = lazy(() => import('./views/ApprovalCenterView.tsx'));
 const PersonalWorkspaceView = lazy(() => import('./views/PersonalWorkspaceView.tsx'));
-const FeedbackView = lazy(() => import('./views/FeedbackView.tsx'));
 const AdminView = lazy(() => import('./views/AdminView.tsx'));
+const MyTasksView = lazy(() => import('./views/MyTasksView.tsx'));
+const MyProjectsView = lazy(() => import('./views/MyProjectsView.tsx'));
+const ProjectControlCenterView = lazy(() => import('./views/ProjectControlCenterView.tsx'));
 
-interface NavItem {
-  id: Exclude<MainTabId, 'admin'>;
-  label: string;
-  icon: React.ComponentType<{ className?: string }>;
-  requiredModule: IamModuleId | null;
-}
-
-const PRIMARY_NAV: NavItem[] = [
-  { id: 'dashboard', label: 'Tổng quan tài chính', icon: LayoutDashboard, requiredModule: 'executive_dashboard' },
-  { id: 'archive', label: 'Sổ sách & Đối chiếu', icon: BookOpen, requiredModule: 'bank_transactions' },
-  { id: 'investments', label: 'Đầu tư tài chính', icon: TrendingUp, requiredModule: 'investment_portfolio' },
-  { id: 'forecast', label: 'Dự báo dòng tiền', icon: Activity, requiredModule: 'forecast' },
-  { id: 'reports', label: 'Báo cáo quản trị', icon: FileBarChart2, requiredModule: 'management_reports' },
-  { id: 'approvals', label: 'Phê duyệt', icon: ClipboardCheck, requiredModule: 'approval_center' },
-  { id: 'workspace', label: 'Cá nhân', icon: UserCircle2, requiredModule: null },
-  { id: 'feedback', label: 'Phản hồi', icon: MessageSquarePlus, requiredModule: null },
-];
+const SIDEBAR_TAB_ICONS: Record<SidebarTabId, React.ComponentType<{ className?: string }>> = {
+  dashboard: LayoutDashboard,
+  reports: FileBarChart2,
+  forecast: Activity,
+  investments: TrendingUp,
+  archive: BookOpen,
+  common_fund: Wallet,
+  project_control: FolderKanban,
+  my_projects: Briefcase,
+  my_tasks: CheckSquare,
+  approvals: ClipboardCheck,
+  workspace: UserCircle2,
+  admin: Settings,
+};
 
 const TAB_TITLES: Record<MainTabId, string> = {
   dashboard: 'Tổng quan tài chính',
-  archive: 'Sổ sách & Đối chiếu',
-  investments: 'Đầu tư tài chính',
-  forecast: 'Dự báo dòng tiền',
   reports: 'Báo cáo quản trị',
+  forecast: 'Dự báo dòng tiền',
+  investments: 'Đầu tư tài chính',
+  archive: 'Sổ sách & Đối chiếu',
+  common_fund: 'Quỹ chung',
+  project_control: 'Tiến độ & Dòng tiền',
+  my_projects: 'Hợp đồng tôi phụ trách',
+  my_tasks: 'Công việc của tôi',
   approvals: 'Phê duyệt',
-  workspace: 'Không gian cá nhân',
-  feedback: 'Phản hồi & Hỗ trợ',
+  workspace: 'Cá nhân',
+  feedback: 'Cá nhân · Phản hồi',
   admin: 'Quản trị hệ thống',
 };
 
@@ -159,6 +173,10 @@ function AppShell() {
     effectivePermissions,
     v22ApprovalRequests,
     canPerformModuleAction,
+    projectTasks,
+    isActiveMemberP04Only,
+    evaluateTabAccess,
+    openPersonalFeedbackTab,
   } = useFinance();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -225,27 +243,18 @@ function AppShell() {
     }).length;
   }, [activeV22Member, v22ApprovalRequests]);
 
-  const visibleNavItems = useMemo(() => {
-    return PRIMARY_NAV.filter((item) => {
-      if (!activeV22Member) return item.id === 'workspace';
-      if (item.id === 'archive') {
-        return (
-          canPerformModuleAction('bank_transactions', 'view') ||
-          canPerformModuleAction('common_fund', 'view') ||
-          canPerformModuleAction('contracts', 'view') ||
-          canPerformModuleAction('accounts_receivable', 'view')
-        );
-      }
-      if (!item.requiredModule) return true;
-      return canPerformModuleAction(item.requiredModule, 'view');
-    });
-  }, [activeV22Member, canPerformModuleAction]);
+  const myPendingTaskCount = useMemo(() => {
+    if (!activeV22Member) return 0;
+    return projectTasks.filter(
+      (t) =>
+        t.assigneeUid === activeV22Member.uid &&
+        !t.archived &&
+        t.status !== 'COMPLETED' &&
+        t.status !== 'CANCELLED',
+    ).length;
+  }, [activeV22Member, projectTasks]);
 
-  const canAccessAdminArea = Boolean(
-    currentUser.role === 'admin' ||
-      canPerformModuleAction('user_management', 'view') ||
-      canPerformModuleAction('system_settings', 'view'),
-  );
+  const canAccessAdminArea = evaluateTabAccess('admin').allowed;
 
   const canRefreshSync = Boolean(
     mode === 'demo' ||
@@ -260,19 +269,41 @@ function AppShell() {
     [effectivePermissions, workspace.entities],
   );
 
+  // Chuyển hướng tab cũ 'feedback' vào sub-tab Phản hồi trong Cá nhân
   useEffect(() => {
-    if (mode === 'live' && !isLiveAuthorized) return;
-    if (activeTab === 'admin' && !canAccessAdminArea) {
-      setActiveTab(visibleNavItems[0]?.id ?? 'workspace');
-      return;
+    if (activeTab === 'feedback') {
+      openPersonalFeedbackTab();
     }
-    if (activeTab !== 'admin' && visibleNavItems.length > 0 && !visibleNavItems.some((i) => i.id === activeTab)) {
-      setActiveTab(canAccessAdminArea ? 'admin' : visibleNavItems[0].id);
-    }
-  }, [mode, isLiveAuthorized, activeTab, canAccessAdminArea, visibleNavItems, setActiveTab]);
+  }, [activeTab, openPersonalFeedbackTab]);
+
+  // Khi chuyển tài khoản (Demo hoặc đăng nhập mới), tự động chọn tab mở đầu tiên phù hợp với vai trò
+  const prevMemberUidRef = useRef<string | null>(null);
+  useEffect(() => {
+    const uid = activeV22Member?.uid ?? null;
+    if (!uid || prevMemberUidRef.current === uid) return;
+    prevMemberUidRef.current = uid;
+    const preferredOrder: SidebarTabId[] = [
+      'dashboard',
+      'common_fund',
+      'archive',
+      'investments',
+      'my_projects',
+      'my_tasks',
+      'approvals',
+      'workspace',
+    ];
+    const currentId: SidebarTabId = activeTab === 'feedback' ? 'workspace' : (activeTab as SidebarTabId);
+    if (evaluateTabAccess(currentId).allowed) return;
+    const firstAllowed = preferredOrder.find((id) => evaluateTabAccess(id).allowed) ?? 'workspace';
+    setActiveTab(firstAllowed);
+  }, [activeV22Member?.uid, activeTab, evaluateTabAccess, setActiveTab]);
 
   const handleSelectTab = (tab: MainTabId) => {
-    setActiveTab(tab);
+    if (tab === 'feedback') {
+      openPersonalFeedbackTab();
+    } else {
+      setActiveTab(tab);
+    }
     setMobileMenuOpen(false);
   };
 
@@ -384,67 +415,89 @@ function AppShell() {
         </div>
       )}
 
-      {/* Điều hướng thích ứng theo vai trò */}
-      <nav aria-label="Điều hướng chính" className="flex-1 px-3 py-4 space-y-0.5 overflow-y-auto">
-        {visibleNavItems.map((item) => {
-          const Icon = item.icon;
-          const active = activeTab === item.id;
+      {/* Điều hướng 3 nhóm rõ ràng (ĐIỀU HÀNH · VẬN HÀNH · CÁ NHÂN & HỆ THỐNG), không cắt chữ, hiển thị ổ khóa cho tab chưa cấp quyền */}
+      <nav aria-label="Điều hướng chính" className="flex-1 px-3 py-3.5 space-y-4 overflow-y-auto">
+        {SIDEBAR_GROUP_DEFINITIONS.map((group) => {
+          const items = getSidebarTabsByGroup(group.id);
           return (
-            <button
-              key={item.id}
-              type="button"
-              aria-current={active ? 'page' : undefined}
-              onClick={() => handleSelectTab(item.id)}
-              className={`w-full min-h-[42px] flex items-center justify-between gap-2.5 px-3 py-2 rounded-[7px] text-sm font-medium transition-colors text-left cursor-pointer ${
-                active
-                  ? 'bg-[#1577AA] text-white'
-                  : 'text-[#D6DDF5] hover:bg-white/10 hover:text-white'
-              }`}
-            >
-              <span className="flex items-center gap-2.5 min-w-0">
-                <Icon className="w-4 h-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
-              </span>
-              {item.id === 'approvals' && pendingApprovalForMeCount > 0 && (
-                <span
-                  className={`px-1.5 py-0.5 rounded-md text-[11px] font-semibold font-mono tabular-nums shrink-0 ${
-                    active ? 'bg-white/20 text-white' : 'bg-[#DF8B42] text-white'
-                  }`}
-                >
-                  {pendingApprovalForMeCount}
-                </span>
-              )}
-              {item.id === 'feedback' && openFeedbackCount > 0 && (
-                <span
-                  className={`text-xs font-mono tabular-nums shrink-0 ${
-                    active ? 'text-white' : 'text-[#F5B97F]'
-                  }`}
-                >
-                  {openFeedbackCount}
-                </span>
-              )}
-            </button>
+            <div key={group.id} className="space-y-0.5">
+              <div className="px-3 pb-1 text-[10px] font-bold tracking-[0.09em] uppercase text-[#93A5DF]">
+                {group.labelVi}
+              </div>
+              {items.map((tab) => {
+                const Icon = SIDEBAR_TAB_ICONS[tab.id];
+                const active =
+                  activeTab === tab.id || (tab.id === 'workspace' && activeTab === 'feedback');
+                const access = evaluateTabAccess(tab.id);
+                const locked = access.locked;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-current={active ? 'page' : undefined}
+                    title={locked ? `${tab.labelVi} (Chưa cấp quyền — nhấn để gửi yêu cầu)` : tab.labelVi}
+                    onClick={() => handleSelectTab(tab.id)}
+                    className={`w-full min-h-[40px] flex items-center justify-between gap-2 px-3 py-2 rounded-[7px] text-[13px] font-medium transition-colors text-left cursor-pointer ${
+                      active
+                        ? locked
+                          ? 'bg-white/15 text-white ring-1 ring-amber-300/60'
+                          : 'bg-[#1577AA] text-white'
+                        : locked
+                          ? 'text-[#9BAAD9] hover:bg-white/8 hover:text-[#E2E8FA]'
+                          : 'text-[#DCE3F9] hover:bg-white/10 hover:text-white'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className={`w-4 h-4 shrink-0 ${locked ? 'opacity-70' : ''}`} />
+                      <span className="leading-snug whitespace-nowrap">{tab.labelVi}</span>
+                    </span>
+
+                    <span className="flex items-center gap-1.5 shrink-0">
+                      {!locked && tab.id === 'my_tasks' && myPendingTaskCount > 0 && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded-md text-[11px] font-semibold font-mono tabular-nums ${
+                            active ? 'bg-white/20 text-white' : 'bg-[#1D95D1] text-white'
+                          }`}
+                        >
+                          {myPendingTaskCount}
+                        </span>
+                      )}
+                      {!locked && tab.id === 'approvals' && pendingApprovalForMeCount > 0 && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded-md text-[11px] font-semibold font-mono tabular-nums ${
+                            active ? 'bg-white/20 text-white' : 'bg-[#DF8B42] text-white'
+                          }`}
+                        >
+                          {pendingApprovalForMeCount}
+                        </span>
+                      )}
+                      {!locked && tab.id === 'workspace' && openFeedbackCount > 0 && (
+                        <span
+                          className={`text-[11px] font-mono tabular-nums ${
+                            active ? 'text-white' : 'text-[#F5B97F]'
+                          }`}
+                          title={`${openFeedbackCount} phản hồi đang mở`}
+                        >
+                          {openFeedbackCount}
+                        </span>
+                      )}
+                      {locked && (
+                        <Lock
+                          className="w-3.5 h-3.5 text-amber-300/90 shrink-0"
+                          aria-label="Chưa được cấp quyền"
+                        />
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           );
         })}
       </nav>
 
-      {/* Chân thanh điều hướng: Quản trị, Nguồn dữ liệu & K Capital */}
+      {/* Chân thanh điều hướng: Nguồn dữ liệu & K Capital */}
       <div className="p-3.5 border-t border-white/12 bg-[#1A2060]/90 space-y-2.5">
-        {canAccessAdminArea && (
-          <button
-            type="button"
-            aria-current={activeTab === 'admin' ? 'page' : undefined}
-            onClick={() => handleSelectTab('admin')}
-            className={`w-full min-h-[40px] flex items-center gap-2.5 px-3 py-2 rounded-[7px] text-xs font-medium transition-colors cursor-pointer ${
-              activeTab === 'admin'
-                ? 'bg-[#1577AA] text-white'
-                : 'text-[#D6DDF5] hover:bg-white/10 hover:text-white'
-            }`}
-          >
-            <Settings className="w-4 h-4 shrink-0" />
-            <span className="truncate">Quản trị hệ thống</span>
-          </button>
-        )}
 
         <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#14194E]" role="group" aria-label="Nguồn dữ liệu">
           <button
@@ -584,7 +637,11 @@ function AppShell() {
       activeTab !== 'admin' &&
       activeTab !== 'feedback' &&
       activeTab !== 'approvals' &&
-      activeTab !== 'workspace'
+      activeTab !== 'workspace' &&
+      activeTab !== 'common_fund' &&
+      activeTab !== 'my_tasks' &&
+      activeTab !== 'my_projects' &&
+      activeTab !== 'project_control'
     ) {
       return (
         <LiveUnconfiguredGuide
@@ -595,28 +652,27 @@ function AppShell() {
       );
     }
 
-    if (activeTab === 'admin' && !canAccessAdminArea) {
-      return (
-        <RestrictedAccessCard
-          title="Không có quyền truy cập khu vực quản trị"
-          description="Tài khoản hiện tại không được cấp quyền quản trị hệ thống hoặc nguồn dữ liệu."
-          actionLabel="Về không gian cá nhân"
-          onAction={() => setActiveTab('workspace')}
-        />
-      );
+    const effectiveTabId: SidebarTabId =
+      activeTab === 'feedback' ? 'workspace' : (activeTab as SidebarTabId);
+    const activeTabAccess = evaluateTabAccess(effectiveTabId);
+    if (activeTabAccess.locked) {
+      return <LockedTabAccessCard tabId={effectiveTabId} />;
     }
 
     return (
       <Suspense fallback={<DashboardSkeleton />}>
-        {activeTab === 'dashboard' && <DashboardView />}
-        {activeTab === 'archive' && <ArchiveView />}
-        {activeTab === 'investments' && <InvestmentsView />}
-        {activeTab === 'forecast' && <ForecastView />}
-        {activeTab === 'reports' && <ManagementReportView />}
-        {activeTab === 'approvals' && <ApprovalCenterView />}
-        {activeTab === 'workspace' && <PersonalWorkspaceView />}
-        {activeTab === 'feedback' && <FeedbackView />}
-        {activeTab === 'admin' && <AdminView />}
+        {effectiveTabId === 'dashboard' && <DashboardView />}
+        {effectiveTabId === 'reports' && <ManagementReportView />}
+        {effectiveTabId === 'forecast' && <ForecastView />}
+        {effectiveTabId === 'investments' && <InvestmentsView />}
+        {effectiveTabId === 'archive' && <ArchiveView />}
+        {effectiveTabId === 'common_fund' && <CommonFundView />}
+        {effectiveTabId === 'project_control' && <ProjectControlCenterView />}
+        {effectiveTabId === 'my_projects' && <MyProjectsView />}
+        {effectiveTabId === 'my_tasks' && <MyTasksView />}
+        {effectiveTabId === 'approvals' && <ApprovalCenterView />}
+        {effectiveTabId === 'workspace' && <PersonalWorkspaceView />}
+        {effectiveTabId === 'admin' && <AdminView />}
       </Suspense>
     );
   };
@@ -627,8 +683,8 @@ function AppShell() {
         Chuyển đến nội dung chính
       </a>
 
-      {/* Desktop Sidebar (256px) */}
-      <aside className="hidden lg:block print:hidden w-64 shrink-0 sticky top-0 h-screen border-r border-[#1A2060]">
+      {/* Desktop Sidebar (288px — không cắt chữ menu) */}
+      <aside className="hidden lg:block print:hidden w-72 shrink-0 sticky top-0 h-screen border-r border-[#1A2060]">
         {renderSidebarContent(false)}
       </aside>
 
@@ -727,25 +783,27 @@ function AppShell() {
               )}
             </div>
 
-            {/* Right: Global Filters (Pháp nhân + Ngày chốt) + Compact Updated Time + Actions */}
+            {/* Right: Global Filters (ẩn với tài khoản chỉ có quyền P04 để không lộ thông tin tài chính) + Actions */}
             <div className="flex items-center gap-2 shrink-0">
-              <select
-                aria-label="Pháp nhân"
-                value={entityFilter}
-                onChange={(e) => setEntityFilter(e.target.value)}
-                className="h-9 px-2 sm:px-2.5 text-xs font-medium bg-[#F7F9FC] border border-[#DCE2F2] rounded-[7px] text-[#232B78] focus:outline-none focus:border-[#1D95D1] max-w-[128px] sm:max-w-[168px] truncate"
-              >
-                {effectivePermissions.allEntitiesAllowed && (
-                  <option value="ALL">Tất cả pháp nhân</option>
-                )}
-                {allowedEntitiesForHeader.map((ent) => (
-                  <option key={ent.id} value={ent.id}>
-                    {ent.shortName}
-                  </option>
-                ))}
-              </select>
+              {!isActiveMemberP04Only && (
+                <select
+                  aria-label="Pháp nhân"
+                  value={entityFilter}
+                  onChange={(e) => setEntityFilter(e.target.value)}
+                  className="h-9 px-2 sm:px-2.5 text-xs font-medium bg-[#F7F9FC] border border-[#DCE2F2] rounded-[7px] text-[#232B78] focus:outline-none focus:border-[#1D95D1] max-w-[128px] sm:max-w-[168px] truncate"
+                >
+                  {effectivePermissions.allEntitiesAllowed && (
+                    <option value="ALL">Tất cả pháp nhân</option>
+                  )}
+                  {allowedEntitiesForHeader.map((ent) => (
+                    <option key={ent.id} value={ent.id}>
+                      {ent.shortName}
+                    </option>
+                  ))}
+                </select>
+              )}
 
-              {(mode === 'demo' || isLiveAuthorized) && (
+              {!isActiveMemberP04Only && (mode === 'demo' || isLiveAuthorized) && (
                 <div className="hidden md:flex items-center gap-1.5 bg-[#F7F9FC] border border-[#DCE2F2] rounded-[7px] px-2 h-9">
                   <Calendar className="w-3.5 h-3.5 text-[#64748B] shrink-0" aria-hidden="true" />
                   <input
@@ -771,7 +829,7 @@ function AppShell() {
               )}
 
               {/* Trạng thái cập nhật ngắn gọn + nút làm mới nhỏ */}
-              {(mode === 'demo' || isLiveAuthorized) && (
+              {!isActiveMemberP04Only && (mode === 'demo' || isLiveAuthorized) && (
                 <div className="hidden xl:flex items-center gap-1.5 pl-1 text-[11px] text-[#64748B] whitespace-nowrap">
                   <span className="font-mono tabular-nums">
                     Cập nhật: {lastUpdatedText}
@@ -795,7 +853,7 @@ function AppShell() {
               )}
 
               {/* Nút làm mới gọn trên màn hình nhỏ hơn xl */}
-              {(mode === 'demo' || isLiveAuthorized) && canRefreshSync && (
+              {!isActiveMemberP04Only && (mode === 'demo' || isLiveAuthorized) && canRefreshSync && (
                 <button
                   type="button"
                   disabled={isSyncingSheet || (mode === 'live' && !isLiveAuthorized)}
@@ -815,7 +873,8 @@ function AppShell() {
                 <NotificationBell />
               )}
 
-              {(mode === 'demo' || isLiveAuthorized) &&
+              {!isActiveMemberP04Only &&
+                (mode === 'demo' || isLiveAuthorized) &&
                 (canPerformModuleAction('bank_transactions', 'create') ||
                   canPerformModuleAction('investment_portfolio', 'create') ||
                   canPerformModuleAction('common_fund', 'create')) && (
@@ -960,6 +1019,8 @@ function AppShell() {
       )}
 
       <QuickEntryChatDrawer />
+      <ProjectWorkspaceDrawer />
+      <ReceiptReconciliationModal />
     </div>
   );
 }

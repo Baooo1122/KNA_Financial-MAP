@@ -131,6 +131,7 @@ export const DEMO_WORKSPACE: WorkspaceConfig = {
     expenses: 'Chi phí',
     transactions: 'Giao dịch thu chi',
     investments: 'Đầu tư tài chính',
+    commonFundJournal: 'Nhật ký quỹ',
   },
   entities: [
     {
@@ -157,22 +158,27 @@ export const DEMO_WORKSPACE: WorkspaceConfig = {
   ],
   driveLinks: {
     accounting: {
-      label: 'Google Drive — Bộ sổ KNA (Thu chi & Sao kê)',
+      label: 'KNA_Ke_toan — Sổ Kế toán, Thu chi & Sao kê',
       url: KNA_DEFAULT_DRIVE_FOLDER,
       lastSyncedAt: '2026-12-11T08:45:00+07:00',
     },
     shared_fund: {
-      label: 'Google Drive — Tab Chi phí & Quỹ chung',
+      label: 'KNA_Quy_chi_chung — Quỹ chung & Nhật ký quỹ',
       url: KNA_DEFAULT_DRIVE_FOLDER,
       lastSyncedAt: '2026-12-10T17:20:00+07:00',
     },
     department: {
-      label: 'Google Drive — Danh mục hợp đồng dịch vụ',
+      label: 'KNA_hop_dong — Danh mục hợp đồng & Dự án',
       url: KNA_DEFAULT_DRIVE_FOLDER,
       lastSyncedAt: '2026-12-11T08:15:00+07:00',
     },
     finance: {
-      label: 'Google Drive — Dự báo 13 tuần & Đầu tư',
+      label: 'Google Drive — Dự báo 13 tuần & Nguồn cũ',
+      url: KNA_DEFAULT_DRIVE_FOLDER,
+      lastSyncedAt: '2026-12-11T08:45:00+07:00',
+    },
+    investment: {
+      label: 'KNA_Dau_tu — Sổ Đầu tư tài chính',
       url: KNA_DEFAULT_DRIVE_FOLDER,
       lastSyncedAt: '2026-12-11T08:45:00+07:00',
     },

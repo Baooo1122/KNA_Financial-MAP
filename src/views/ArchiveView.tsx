@@ -11,6 +11,7 @@ import {
   Search,
   X,
 } from 'lucide-react';
+import { ContractClassificationView } from '../components/ContractClassificationView.tsx';
 import { DataCompletenessBanner } from '../components/DataCompletenessBanner.tsx';
 import { ReportScopeBar } from '../components/ReportScopeBar.tsx';
 import { ReturnContextBar } from '../components/ReturnContextBar.tsx';
@@ -38,6 +39,10 @@ import {
   safeExternalUrl,
 } from '../domain/engine.ts';
 import { paginateRows } from '../domain/reportAggregation.ts';
+import {
+  formatReconciliationNoticeForAudience,
+  isSoleSystemAdmin,
+} from '../domain/projectManagement.ts';
 import type {
   AccountMonthlyReconciliation,
   AllocationResolutionStatus,
@@ -129,6 +134,9 @@ export default function ArchiveView() {
     transactions,
     receiptAllocations,
     allocationAnalysis,
+    reconciliationOverrides,
+    openReconciliationModal,
+    activeV22Member,
     syncBatches,
     suspectedDuplicates,
     reportAggregate,
@@ -149,6 +157,7 @@ export default function ArchiveView() {
     setActiveTab,
     openQuickEntry,
     isSyncingSheet,
+    dataIsolation,
   } = useFinance();
 
   const [subTab, setSubTab] = useState<ArchiveSubTab>('contracts');
@@ -251,7 +260,14 @@ export default function ArchiveView() {
       .filter((c) => showRemovedRecords || isActiveRecord(c))
       .filter((c) => entityFilter === 'ALL' || c.entityId === entityFilter)
       .map((c) =>
-        computeContractSummary(c, transactions, referenceDateISO, receiptAllocations, allocationAnalysis),
+        computeContractSummary(
+          c,
+          transactions,
+          referenceDateISO,
+          receiptAllocations,
+          allocationAnalysis,
+          { reconciliationOverrides },
+        ),
       )
       .filter((s) => {
         if (onlyNeedsAttention) {
@@ -269,6 +285,7 @@ export default function ArchiveView() {
     transactions,
     receiptAllocations,
     allocationAnalysis,
+    reconciliationOverrides,
     referenceDateISO,
     onlyNeedsAttention,
     queryNorm,
@@ -278,9 +295,24 @@ export default function ArchiveView() {
     if (!selectedContractId) return null;
     const found = contracts.find((c) => c.id === selectedContractId);
     return found
-      ? computeContractSummary(found, transactions, referenceDateISO, receiptAllocations, allocationAnalysis)
+      ? computeContractSummary(
+          found,
+          transactions,
+          referenceDateISO,
+          receiptAllocations,
+          allocationAnalysis,
+          { reconciliationOverrides },
+        )
       : null;
-  }, [selectedContractId, contracts, transactions, receiptAllocations, allocationAnalysis, referenceDateISO]);
+  }, [
+    selectedContractId,
+    contracts,
+    transactions,
+    receiptAllocations,
+    allocationAnalysis,
+    reconciliationOverrides,
+    referenceDateISO,
+  ]);
 
   // 2. Tiền thực nhận (Phân bổ N–N gắn giao dịch gốc)
   const filteredResolvedAllocations = useMemo(() => {
@@ -753,14 +785,22 @@ export default function ArchiveView() {
         >
           {(
             [
-              { id: 'contracts', label: `Danh mục hợp đồng (${contractRows.length})` },
-              {
-                id: 'receipts',
-                label: `Tiền thực nhận (${filteredResolvedAllocations.length}${receiptAlertCount > 0 ? ` · ${receiptAlertCount} cảnh báo` : ''})`,
-              },
-              { id: 'expenses', label: `Chi phí (${expenseRows.length})` },
-              { id: 'reconciliation', label: 'Giao dịch & Đối chiếu tháng' },
-            ] as Array<{ id: ArchiveSubTab; label: string }>
+              ...(dataIsolation.canReadContractsAndReceipts
+                ? [
+                    { id: 'contracts' as ArchiveSubTab, label: `Danh mục hợp đồng (${contractRows.length})` },
+                    {
+                      id: 'receipts' as ArchiveSubTab,
+                      label: `Tiền thực nhận (${filteredResolvedAllocations.length}${receiptAlertCount > 0 ? ` · ${receiptAlertCount} cảnh báo` : ''})`,
+                    },
+                  ]
+                : []),
+              ...(dataIsolation.canReadOperatingExpenses
+                ? [{ id: 'expenses' as ArchiveSubTab, label: `Chi phí (${expenseRows.length})` }]
+                : []),
+              ...(dataIsolation.canReadBankLedgers
+                ? [{ id: 'reconciliation' as ArchiveSubTab, label: 'Giao dịch & Đối chiếu tháng' }]
+                : []),
+            ]
           ).map((t) => (
             <button
               key={t.id}
@@ -852,219 +892,14 @@ export default function ArchiveView() {
         </div>
       )}
 
-      {/* TAB 1: DANH MỤC HỢP ĐỒNG — Thẻ tóm tắt trên Mobile (md:hidden) + Bảng trên Desktop (hidden md:block), dùng chung paginatedContracts */}
+      {/* TAB 1: DANH MỤC HỢP ĐỒNG — Phân loại Tất cả / Tư vấn thường xuyên / Project & Workspace */}
       {subTab === 'contracts' && (
-        <div className="bg-white rounded-xl border border-[#DCE2F2] overflow-hidden">
-          {/* Chế độ thẻ tóm tắt trên màn hình nhỏ (P3.4) */}
-          <div className="md:hidden divide-y divide-[#E6EBF7]">
-            {contractRows.length === 0 ? (
-              <p className="px-4 py-10 text-center text-sm text-[#475569]">
-                Không tìm thấy hợp đồng khớp điều kiện lọc. Thử bỏ từ khóa hoặc đồng bộ lại Google Sheet.
-              </p>
-            ) : (
-              paginatedContracts.items.map((row) => {
-                const { contract } = row;
-                const statusText =
-                  row.status === 'completed'
-                    ? 'Hoàn tất'
-                    : row.status === 'overdue'
-                      ? 'Quá hạn thu'
-                      : row.status === 'missing_date'
-                        ? 'Thiếu ngày dự báo'
-                        : 'Đang theo dõi';
-                const statusBadge =
-                  row.status === 'completed'
-                    ? 'bg-[#EDF7FD] text-[#1577AA] border-[#1577AA]/25'
-                    : row.status === 'overdue'
-                      ? 'bg-[#FEF2F2] text-[#B91C1C] border-[#DC2626]/30'
-                      : row.status === 'missing_date'
-                        ? 'bg-[#FEF6EE] text-[#7C3F12] border-[#DF8B42]'
-                        : 'bg-[#F7F9FC] text-[#232B78] border-[#DCE2F2]';
-                const isRemoved = !isActiveRecord(contract);
-
-                return (
-                  <div
-                    key={contract.id}
-                    className={`p-4 space-y-2.5 ${isRemoved ? 'bg-[#F9FAFB] opacity-80' : ''}`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono text-sm font-semibold text-[#232B78]">
-                            {contract.code}
-                          </span>
-                          <span className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${statusBadge}`}>
-                            {statusText}
-                          </span>
-                        </div>
-                        <p className="text-sm font-medium text-[#111827] mt-1">{contract.counterparty}</p>
-                        <p className="text-xs text-[#475569] mt-0.5">
-                          {entityShortName(contract.entityId)} ·{' '}
-                          {contract.contractType === 'recurring' ? 'Tư vấn thường xuyên' : 'Theo dự án'} ·{' '}
-                          {contract.installments.length} đợt
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedContractId(contract.id)}
-                        className="min-h-[40px] px-3 py-1.5 rounded-[7px] border border-[#232B78]/25 bg-[#F7F9FC] hover:bg-[#232B78] hover:text-white text-xs font-semibold text-[#232B78] shrink-0 cursor-pointer"
-                      >
-                        Xem chi tiết
-                      </button>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2 text-xs font-mono tabular-nums">
-                      <div className="p-2 rounded bg-[#F7F9FC]">
-                        <span className="font-sans text-[11px] text-[#475569] block">Còn phải thu</span>
-                        <span className="font-semibold text-[#111827]">{formatVND(row.totalRemaining)}</span>
-                      </div>
-                      <div className="p-2 rounded bg-[#F7F9FC]">
-                        <span className="font-sans text-[11px] text-[#475569] block">Kỳ thu tiếp theo</span>
-                        <span className="font-semibold text-[#232B78]">
-                          {row.nextOpenDueDate ? formatDateVN(row.nextOpenDueDate) : 'Chưa có kỳ thu tiếp theo'}
-                        </span>
-                      </div>
-                    </div>
-
-                    {row.unmatchedWarnings.length > 0 && (
-                      <p className="text-xs text-[#B91C1C]">
-                        Sai mã đợt ({row.unmatchedWarnings.length} dòng)
-                      </p>
-                    )}
-                    {isRemoved && (
-                      <p className="text-xs font-medium text-[#7C3F12]">Đã gỡ khỏi nguồn Sheet</p>
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </div>
-
-          {/* Chế độ bảng chi tiết trên màn hình rộng (hidden md:block) */}
-          <div className="hidden md:block overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="bg-[#F7F9FC] border-b border-[#DCE2F2] text-xs text-[#334155]">
-                  <th className="px-4 py-3 text-left font-medium sticky left-0 bg-[#F7F9FC] z-10">
-                    Mã HĐ &amp; Pháp nhân
-                  </th>
-                  <th className="px-4 py-3 text-left font-medium">Khách hàng &amp; Loại</th>
-                  <th className="px-4 py-3 text-left font-medium">Phụ trách &amp; Thời hạn</th>
-                  <th className="px-4 py-3 text-right font-medium">Tổng theo lịch</th>
-                  <th className="px-4 py-3 text-right font-medium">Đã thu</th>
-                  <th className="px-4 py-3 text-right font-medium">Còn phải thu</th>
-                  <th className="px-4 py-3 text-left font-medium">Trạng thái &amp; Kỳ thu tiếp theo</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E6EBF7]">
-                {contractRows.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="px-4 py-10 text-center text-sm text-[#475569]">
-                      Không tìm thấy hợp đồng khớp điều kiện lọc. Thử bỏ từ khóa hoặc đồng bộ lại Google Sheet.
-                    </td>
-                  </tr>
-                ) : (
-                  paginatedContracts.items.map((row) => {
-                    const { contract } = row;
-                    const statusText =
-                      row.status === 'completed'
-                        ? 'Hoàn tất'
-                        : row.status === 'overdue'
-                          ? 'Quá hạn thu'
-                          : row.status === 'missing_date'
-                            ? 'Thiếu ngày dự báo'
-                            : 'Đang theo dõi';
-                    const statusColor =
-                      row.status === 'completed'
-                        ? 'text-[#1577AA]'
-                        : row.status === 'overdue'
-                          ? 'text-[#B91C1C]'
-                          : row.status === 'missing_date'
-                            ? 'text-[#7C3F12]'
-                            : 'text-[#232B78]';
-
-                    const isRemoved = !isActiveRecord(contract);
-                    return (
-                      <tr
-                        key={contract.id}
-                        onClick={() => setSelectedContractId(contract.id)}
-                        className={`hover:bg-[#EDF7FD]/45 cursor-pointer transition-colors ${isRemoved ? 'bg-[#F9FAFB] opacity-75' : ''}`}
-                      >
-                        <td className="px-4 py-3 align-top sticky left-0 bg-white/95">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSelectedContractId(contract.id);
-                            }}
-                            aria-label={`Xem chi tiết hợp đồng ${contract.code} — ${contract.counterparty}`}
-                            className="font-mono font-semibold text-[#232B78] hover:text-[#1577AA] hover:underline text-left cursor-pointer"
-                          >
-                            {contract.code}
-                          </button>
-                          <p className="text-xs text-[#475569] mt-0.5">{entityShortName(contract.entityId)}</p>
-                          {isRemoved && (
-                            <p className="text-[11px] font-medium text-[#7C3F12] mt-0.5">
-                              Đã gỡ khỏi nguồn Sheet
-                            </p>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 align-top max-w-xs">
-                          <p className="font-medium text-[#111827] truncate">{contract.counterparty}</p>
-                          <p className="text-xs text-[#475569] mt-0.5">
-                            {contract.contractType === 'recurring' ? 'Tư vấn thường xuyên' : 'Theo dự án'}
-                            {' · '}
-                            {contract.installments.length} đợt
-                          </p>
-                        </td>
-                        <td className="px-4 py-3 align-top text-xs text-[#475569]">
-                          <p className="text-[#111827]">{contract.owner || 'Chưa gắn phụ trách'}</p>
-                          <p className="mt-0.5">{contract.termLabel || contract.paymentTermsRule || '—'}</p>
-                        </td>
-                        <td className="px-4 py-3 align-top text-right font-mono tabular-nums text-[#232B78]">
-                          {formatVND(contract.totalValue)}
-                        </td>
-                        <td className="px-4 py-3 align-top text-right font-mono tabular-nums text-[#1577AA]">
-                          <p>{formatVND(row.totalDirectReceived)}</p>
-                          {row.contractOverpayment > 0 && (
-                            <p className="text-xs text-[#232B78]">Dư: +{formatVND(row.contractOverpayment, true)}</p>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 align-top text-right font-mono tabular-nums font-semibold text-[#111827]">
-                          {formatVND(row.totalRemaining)}
-                        </td>
-                        <td className="px-4 py-3 align-top text-xs">
-                          <p className={`font-semibold ${statusColor}`}>{statusText}</p>
-                          <p className="text-[#475569] mt-0.5 font-mono tabular-nums">
-                            {row.nextOpenDueDate ? `Hạn kế: ${formatDateVN(row.nextOpenDueDate)}` : 'Chưa có kỳ thu tiếp theo'}
-                          </p>
-                          {row.unmatchedWarnings.length > 0 && (
-                            <p className="text-[#B91C1C] mt-0.5">
-                              Sai mã đợt ({row.unmatchedWarnings.length} dòng)
-                            </p>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-          <TablePagination
-            page={paginatedContracts.page}
-            pageSize={paginatedContracts.pageSize}
-            totalItems={paginatedContracts.totalItems}
-            totalPages={paginatedContracts.totalPages}
-            startIndex={paginatedContracts.startIndex}
-            endIndex={paginatedContracts.endIndex}
-            onPageChange={setPage}
-            onPageSizeChange={(size) => {
-              setPageSize(size);
-              setPage(1);
-            }}
-          />
-        </div>
+        <ContractClassificationView
+          searchTerm={searchTerm}
+          onlyNeedsAttention={onlyNeedsAttention}
+          showRemovedRecords={showRemovedRecords}
+          onOpenLegacyContractDetail={(contractId) => setSelectedContractId(contractId)}
+        />
       )}
 
       {/* TAB 2: TIỀN THỰC NHẬN (PHÂN BỔ GIAO DỊCH N–N, CHỈ MỘT SỔ TIỀN THỰC) */}
@@ -1259,12 +1094,18 @@ export default function ArchiveView() {
                     <th className="px-4 py-3 text-left font-medium">Mã đợt & Lệch ngày</th>
                     <th className="px-4 py-3 text-right font-medium">Ghi nhận / Khai báo</th>
                     <th className="px-4 py-3 text-left font-medium">Trạng thái đối chiếu</th>
+                    {isSoleSystemAdmin(activeV22Member) && (
+                      <th className="px-4 py-3 text-right font-medium">Thao tác</th>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E6EBF7]">
                   {filteredResolvedAllocations.length === 0 && removedReceiptAllocations.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="px-4 py-10 text-center text-sm text-[#6B7280]">
+                      <td
+                        colSpan={isSoleSystemAdmin(activeV22Member) ? 6 : 5}
+                        className="px-4 py-10 text-center text-sm text-[#6B7280]"
+                      >
                         Chưa có dòng Tiền thực nhận khớp bộ lọc.
                       </td>
                     </tr>
@@ -1272,6 +1113,12 @@ export default function ArchiveView() {
                     <>
                       {paginatedReceipts.items.map((r) => {
                         const meta = getAllocationStatusMeta(r.status);
+                        const isRootAdminUser = isSoleSystemAdmin(activeV22Member);
+                        const activeOverrideForRow = reconciliationOverrides.find(
+                          (o) => o.status === 'active' && o.sourceRecordId === r.allocation.id,
+                        );
+                        const hasSheetFixedConflict =
+                          Boolean(activeOverrideForRow) && r.status !== 'invalid_installment';
                         return (
                           <tr key={r.allocation.id} className="hover:bg-[#EDF7FD]/45 transition-colors">
                             <td className="px-4 py-3 align-top font-mono tabular-nums text-xs text-[#232B78]">
@@ -1304,6 +1151,16 @@ export default function ArchiveView() {
                               <p className="font-mono font-semibold text-[#232B78]">
                                 {r.allocation.installmentCode || 'Chưa gắn đợt'}
                               </p>
+                              {activeOverrideForRow && !hasSheetFixedConflict && (
+                                <p className="text-[11px] font-semibold text-[#15803D] mt-0.5">
+                                  Đã đối soát nội bộ →{' '}
+                                  {activeOverrideForRow.allocations && activeOverrideForRow.allocations.length > 1
+                                    ? activeOverrideForRow.allocations
+                                        .map((s) => s.installmentCode)
+                                        .join(', ')
+                                    : activeOverrideForRow.targetInstallmentCode}
+                                </p>
+                              )}
                               <p className="font-mono tabular-nums text-[#6B7280] mt-0.5">
                                 Dự báo: {formatDateVN(r.expectedDueDate)}
                               </p>
@@ -1341,7 +1198,17 @@ export default function ArchiveView() {
                               )}
                             </td>
                             <td className="px-4 py-3 align-top text-xs max-w-xs">
-                              <p className={`font-semibold ${meta.toneClass}`}>{meta.label}</p>
+                              {activeOverrideForRow && !hasSheetFixedConflict ? (
+                                <p className="font-semibold text-[#15803D]">
+                                  Đã đối soát nội bộ (Google Sheets giữ nguyên)
+                                </p>
+                              ) : hasSheetFixedConflict ? (
+                                <p className="font-semibold text-[#B45309]">
+                                  Xung đột: Sheets đã sửa mã đợt (ưu tiên Sheets)
+                                </p>
+                              ) : (
+                                <p className={`font-semibold ${meta.toneClass}`}>{meta.label}</p>
+                              )}
                               {r.reasonMessage && (
                                 <p className="text-[#4B5563] mt-0.5 leading-snug">{r.reasonMessage}</p>
                               )}
@@ -1356,6 +1223,47 @@ export default function ArchiveView() {
                                 </p>
                               )}
                             </td>
+                            {isRootAdminUser && (
+                              <td className="px-4 py-3 align-top text-right whitespace-nowrap">
+                                {r.matchedContract &&
+                                r.status === 'invalid_installment' &&
+                                !activeOverrideForRow ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openReconciliationModal({
+                                        contractId: r.matchedContract!.id,
+                                        sourceKind: 'receipt_allocation',
+                                        sourceRecordId: r.allocation.id,
+                                        statementCode:
+                                          r.matchedTransaction?.statementCode ||
+                                          r.allocation.statementCode,
+                                      })
+                                    }
+                                    className="px-3 py-1.5 rounded-lg bg-[#232B78] hover:bg-[#1B2261] text-white text-xs font-semibold cursor-pointer"
+                                  >
+                                    Đối soát
+                                  </button>
+                                ) : r.matchedContract && activeOverrideForRow ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openReconciliationModal({
+                                        contractId: r.matchedContract!.id,
+                                        sourceKind: 'receipt_allocation',
+                                        sourceRecordId: r.allocation.id,
+                                        statementCode: activeOverrideForRow.statementCode,
+                                      })
+                                    }
+                                    className="px-2.5 py-1 rounded-lg border border-[#DCE2F2] bg-white hover:bg-[#F8FAFC] text-[#232B78] text-xs font-medium cursor-pointer"
+                                  >
+                                    {hasSheetFixedConflict ? 'Xử lý xung đột' : 'Xem / Hoàn tác'}
+                                  </button>
+                                ) : (
+                                  <span className="text-xs text-[#94A3B8]">—</span>
+                                )}
+                              </td>
+                            )}
                           </tr>
                         );
                       })}
@@ -1381,6 +1289,9 @@ export default function ArchiveView() {
                           <td className="px-4 py-3 font-medium text-[#92400E]">
                             Đã gỡ khỏi nguồn Sheet (vô hiệu)
                           </td>
+                          {isSoleSystemAdmin(activeV22Member) && (
+                            <td className="px-4 py-3 text-right text-xs text-[#94A3B8]">—</td>
+                          )}
                         </tr>
                       ))}
                     </>
@@ -2526,15 +2437,95 @@ export default function ArchiveView() {
               )}
 
               {selectedContractSummary.unmatchedWarnings.length > 0 && (
-                <div className="p-3 rounded-lg bg-[#FEF2F2] border border-[#DC2626]/30 text-xs text-[#991B1B] space-y-1">
-                  <p className="font-semibold">Cảnh báo mã đợt ngoài lịch trên Tiền thực nhận:</p>
-                  {selectedContractSummary.unmatchedWarnings.map((w) => (
-                    <p key={w.transactionId}>
-                      • {formatDateVN(w.date)} — Mã <strong>{w.installmentCode}</strong> ({formatVND(w.amount)})
+                <div className="p-3 rounded-lg bg-[#FEF2F2] border border-[#DC2626]/30 text-xs text-[#991B1B] space-y-2.5">
+                  <div>
+                    <p className="font-semibold">
+                      Cảnh báo mã đợt ngoài lịch trên Tiền thực nhận (đang chờ đối soát):
                     </p>
-                  ))}
+                    <p className="text-[11px] text-[#7F1D1D] mt-0.5">
+                      Hệ thống không tự đoán hoặc tự trừ vào đợt khi sai mã đợt. Admin có thể đối soát nội bộ để ghi nhận vào đợt đúng (giữ nguyên dữ liệu Google Sheets gốc &amp; lưu Audit Log).
+                    </p>
+                  </div>
+                  {selectedContractSummary.unmatchedWarnings.map((w) => {
+                    const warnKey = w.allocationId || w.transactionId;
+                    const canAdminReconcile = isSoleSystemAdmin(activeV22Member);
+                    return (
+                      <div
+                        key={warnKey}
+                        className="p-2.5 rounded-md bg-white/80 border border-[#DC2626]/20 space-y-2"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-[#991B1B]">
+                            • {formatDateVN(w.date)} —{' '}
+                            {w.statementCode ? (
+                              <span className="font-mono font-semibold mr-1">{w.statementCode}</span>
+                            ) : null}
+                            Mã sai <strong>{w.installmentCode}</strong> ({formatVND(w.amount)})
+                          </p>
+                          {canAdminReconcile && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openReconciliationModal({
+                                  contractId: selectedContractSummary.contract.id,
+                                  sourceKind:
+                                    w.sourceKind || (w.allocationId ? 'receipt_allocation' : 'transaction'),
+                                  sourceRecordId: w.allocationId || w.transactionId,
+                                  statementCode: w.statementCode,
+                                })
+                              }
+                              className="px-2.5 py-1 rounded bg-[#232B78] hover:bg-[#1B2260] text-white text-[11px] font-medium cursor-pointer"
+                            >
+                              Đối soát &amp; Phân bổ nội bộ
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
+
+              {(() => {
+                const activeContractOverrides = reconciliationOverrides.filter(
+                  (o) => o.status === 'active' && o.contractId === selectedContractSummary.contract.id,
+                );
+                if (activeContractOverrides.length === 0) return null;
+                const canAdminRevert = isSoleSystemAdmin(activeV22Member);
+                return (
+                  <div className="p-3 rounded-lg bg-[#EDF7FD] border border-[#1D95D1]/30 text-xs text-[#1E3A5F] space-y-1.5">
+                    <p className="font-semibold">
+                      Đối soát nội bộ đang áp dụng ({activeContractOverrides.length}):
+                    </p>
+                    {activeContractOverrides.map((ov) => (
+                      <div key={ov.id} className="flex flex-wrap items-center justify-between gap-2">
+                        <p>
+                          • {ov.statementCode || ov.sourceRecordId}:{' '}
+                          <span className="font-mono line-through text-[#64748B]">{ov.originalInstallmentCode}</span> →{' '}
+                          <strong className="font-mono text-[#15803D]">{ov.targetInstallmentCode}</strong> (
+                          {formatVND(ov.reconciledAmount)}) — {ov.reason}
+                        </p>
+                        {canAdminRevert && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openReconciliationModal({
+                                contractId: selectedContractSummary.contract.id,
+                                sourceKind: ov.sourceKind,
+                                sourceRecordId: ov.sourceRecordId,
+                                statementCode: ov.statementCode,
+                              })
+                            }
+                            className="text-[11px] font-medium text-[#B91C1C] hover:underline cursor-pointer"
+                          >
+                            Xem / Hoàn tác
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
 
               <div>
                 <h3 className="text-xs font-semibold text-[#232B78] mb-2">
@@ -2544,21 +2535,43 @@ export default function ArchiveView() {
                   {selectedContractSummary.installmentStates.map((inst) => (
                     <div key={inst.code} className="p-3 text-xs flex items-start justify-between gap-3">
                       <div>
-                        <p className="font-medium text-[#111827]">
-                          <span className="font-mono font-semibold text-[#232B78] mr-1.5">{inst.code}</span>
-                          {inst.label}
+                        <p className="font-medium text-[#111827] flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono font-semibold text-[#232B78]">{inst.code}</span>
+                          <span>{inst.label}</span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                              inst.unifiedStatusTone === 'success'
+                                ? 'bg-[#ECFDF5] text-[#15803D]'
+                                : inst.unifiedStatusTone === 'danger'
+                                  ? 'bg-[#FEF2F2] text-[#B91C1C]'
+                                  : inst.unifiedStatusTone === 'warning'
+                                    ? 'bg-[#FFFBEB] text-[#9A4A10]'
+                                    : 'bg-[#F1F5F9] text-[#475569]'
+                            }`}
+                          >
+                            {inst.unifiedStatusLabel}
+                          </span>
                         </p>
                         <p className="text-[#6B7280] mt-0.5 font-mono tabular-nums">
-                          Dự báo: {formatDateVN(inst.dueDate)}
+                          Hạn gốc: {formatDateVN(inst.dueDate)} · Đã thu khớp: {formatVND(inst.totalApplied, true)}
                           {inst.overpaymentOffset > 0
                             ? ` · Cấn trừ thu dư: ${formatVND(inst.overpaymentOffset, true)}`
                             : ''}
                         </p>
+                        {(() => {
+                          const detailNotice = formatReconciliationNoticeForAudience(
+                            inst.reconciliationContext,
+                            'financial_authorized',
+                          );
+                          return detailNotice ? (
+                            <p className="text-[11px] text-[#9A4A10] mt-0.5">{detailNotice}</p>
+                          ) : null;
+                        })()}
                       </div>
                       <div className="text-right font-mono tabular-nums shrink-0">
                         <p className="text-[#232B78] font-semibold">{formatVND(inst.expectedAmount, true)}</p>
-                        <p className={inst.remaining === 0 ? 'text-[#1577AA]' : inst.isOverdue ? 'text-[#DC2626]' : 'text-[#4B5563]'}>
-                          {inst.remaining === 0 ? 'Đã thu đủ' : `Còn ${formatVND(inst.remaining, true)}`}
+                        <p className={inst.isPaid ? 'text-[#15803D]' : inst.isOverdue ? 'text-[#DC2626]' : 'text-[#4B5563]'}>
+                          {inst.isPaid ? 'Đã thu đủ' : `Còn ${formatVND(inst.remaining, true)}`}
                         </p>
                       </div>
                     </div>

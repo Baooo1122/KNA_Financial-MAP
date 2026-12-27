@@ -16,6 +16,7 @@ import {
   isActiveRecord,
 } from './engine.ts';
 import type {
+  ApprovedReceivableReduction,
   BankAccountRecord,
   BankStatementCheckpoint,
   ContractRecord,
@@ -24,8 +25,10 @@ import type {
   InvestmentRecord,
   LegalEntity,
   OverdueReceivableAssessment,
+  ProjectForecastScheduleInput,
   ReceiptAllocationAnalysis,
   ReceiptAllocationRecord,
+  ReconciliationAllocationOverride,
   TransactionRecord,
   WorkspaceConfig,
 } from './types.ts';
@@ -237,6 +240,9 @@ export interface ComputeIdleCashAssessmentParams {
   selectedYear: number;
   sharedFundIncludedInBookCash?: boolean;
   policy: IdleCashPolicyConfig;
+  projectCollectionSchedules?: ProjectForecastScheduleInput[];
+  reconciliationOverrides?: ReconciliationAllocationOverride[];
+  approvedReductions?: ApprovedReceivableReduction[];
 }
 
 function normalizeText(raw: string): string {
@@ -367,6 +373,9 @@ function evaluateSingleEntity(params: {
   entityCfoFloorAmount: number | null;
   effectiveHorizonWeeks: number;
   tierMeta: AssetLiquidityTierMeta;
+  projectCollectionSchedules?: ProjectForecastScheduleInput[];
+  reconciliationOverrides?: ReconciliationAllocationOverride[];
+  approvedReductions?: ApprovedReceivableReduction[];
 }): EntityIdleCashEvaluation {
   const {
     entity,
@@ -396,6 +405,9 @@ function evaluateSingleEntity(params: {
     entityCfoFloorAmount,
     effectiveHorizonWeeks,
     tierMeta,
+    projectCollectionSchedules,
+    reconciliationOverrides,
+    approvedReductions,
   } = params;
 
   const scopeFilter = isConsolidatedFallback ? 'ALL' : entity.id;
@@ -622,6 +634,9 @@ function evaluateSingleEntity(params: {
     investmentCashflows,
     overdueAssessments,
     referenceDateISO,
+    projectCollectionSchedules,
+    reconciliationOverrides,
+    approvedReductions,
     scenario: { preset: 'conservative' },
   });
 
@@ -823,6 +838,9 @@ export function computeIdleCashAssessment(
     selectedYear,
     sharedFundIncludedInBookCash = true,
     policy,
+    projectCollectionSchedules,
+    reconciliationOverrides,
+    approvedReductions,
   } = params;
 
   const tierMeta = ASSET_LIQUIDITY_TIER_META[policy.assetLiquidityTier];
@@ -903,6 +921,9 @@ export function computeIdleCashAssessment(
       entityCfoFloorAmount,
       effectiveHorizonWeeks,
       tierMeta,
+      projectCollectionSchedules,
+      reconciliationOverrides,
+      approvedReductions,
     });
   });
 

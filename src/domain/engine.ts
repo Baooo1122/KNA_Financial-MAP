@@ -3,6 +3,7 @@ import type {
   AccountMonthlyReconciliation,
   AllocationCandidateSuggestion,
   AllocationResolutionStatus,
+  ApprovedReceivableReduction,
   BankAccountRecord,
   BankStatementCheckpoint,
   BusinessKeyRecord,
@@ -13,19 +14,28 @@ import type {
   ComputedInstallmentState,
   ContractRecord,
   ExpenseRecord,
+  ForecastInstallmentLineItem,
   ForecastScenarioPreset,
+  InstallmentReconciliationContext,
   InternalTransferGroupStatus,
   InternalTransferStatus,
   InvestmentCashflowEvent,
   InvestmentForecastItemDetail,
   InvestmentRecord,
   LedgerCategory,
+  LongTermReceivableItem,
   MonthlyReconciliationRow,
   OverdueForecastItemDetail,
   OverdueReceivableAssessment,
+  PendingReconciliationBasis,
+  PendingReconciliationForecastItem,
+  ProjectForecastScheduleInput,
   ReceiptAllocationAnalysis,
   ReceiptAllocationRecord,
   ReceiptTimelinessRow,
+  ReconciliationAllocationOverride,
+  ReconciliationAllocationSplit,
+  ReconciliationConflictWarning,
   ReconciliationStatus,
   RecurringDateConvention,
   ResolvedReceiptAllocation,
@@ -37,12 +47,46 @@ import type {
   SyncRecordStatus,
   TransactionAllocationSummary,
   TransactionRecord,
+  UnifiedPaymentStatus,
+  UnifiedPaymentStatusTone,
   UnmatchedInstallmentWarning,
   UnscheduledForecastItem,
   UserProfile,
   WeeklyForecastBucket,
   WorkspaceConfig,
 } from './types.ts';
+
+export const UNIFIED_PAYMENT_STATUS_META: Record<
+  UnifiedPaymentStatus,
+  { label: string; tone: UnifiedPaymentStatusTone }
+> = {
+  upcoming: { label: 'Chưa đến hạn', tone: 'neutral' },
+  unpaid: { label: 'Chưa thu', tone: 'neutral' },
+  partial: { label: 'Thu một phần', tone: 'info' },
+  paid: { label: 'Đã thu đủ', tone: 'success' },
+  overpaid: { label: 'Thu thừa', tone: 'info' },
+  overdue_unpaid: { label: 'Quá hạn chưa thu', tone: 'danger' },
+  overdue_partial: { label: 'Quá hạn còn thiếu', tone: 'danger' },
+  pending_reconciliation: { label: 'Chờ đối soát', tone: 'warning' },
+  pending_allocation: { label: 'Chờ phân bổ', tone: 'warning' },
+  reduction_settled: { label: 'Đã xử lý giảm trừ', tone: 'success' },
+};
+
+export function resolveUnifiedPaymentStatusMeta(status: UnifiedPaymentStatus): {
+  label: string;
+  tone: UnifiedPaymentStatusTone;
+} {
+  return UNIFIED_PAYMENT_STATUS_META[status];
+}
+
+export function buildReconciliationOverrideId(sourceRecordId: string): string {
+  return `recon__${sourceRecordId.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+}
+
+export interface ContractSummaryOptions {
+  reconciliationOverrides?: readonly ReconciliationAllocationOverride[];
+  approvedReductions?: readonly ApprovedReceivableReduction[];
+}
 
 /**
  * Chuẩn hóa mã nghiệp vụ theo đặc tả KNA:
@@ -1147,12 +1191,13 @@ export function analyzeReceiptAllocations(params: {
 }
 
 /**
- * Thuật toán Thu dư & Công nợ Hợp đồng (chuẩn KNA — Sổ Tiền Thực Duy Nhất):
+ * Nguồn sự thật duy nhất về Trạng thái thanh toán & Đối soát công nợ hợp đồng / từng đợt thu:
  * - Khi có lớp phân bổ `receiptAllocations` (hoặc `precomputedAnalysis`), CHỈ trừ công nợ từ các phân bổ đã ghép xác thực với giao dịch thực và đã khống chế trần <= số tiền giao dịch gốc.
- * - Khi không truyền `receiptAllocations` (tương thích ngược với bộ dữ liệu cũ), đọc trực tiếp `tx.contractId`.
- * - Cấn trừ phần vượt của một đợt vào các đợt còn thiếu TRONG CÙNG HỢP ĐỒNG theo hạn thu sớm nhất (đợt chưa có ngày xếp sau).
+ * - Khi không truyền `receiptAllocations` (tương thích ngược), đọc trực tiếp `tx.contractId`.
+ * - TUYỆT ĐỐI KHÔNG tự động gán ngầm khoản thu có mã đợt sai (VD: DOT-99) vào DOT-1 hay bất kỳ đợt nào! Khoản sai mã đợt được tách riêng vào `invalidInstallmentAmount` + `unmatchedWarnings` (trạng thái `Chờ phân bổ`), và đợt mở bị ảnh hưởng mang trạng thái `Chờ đối soát` cho đến khi Admin xử lý phân bổ nội bộ (có Audit Log, không ghi đè Google Sheets).
+ * - Chỉ cấn trừ tự động phần thu vượt (overpayment) của một đợt HỢP LỆ sang các đợt còn thiếu TRONG CÙNG HỢP ĐỒNG theo hạn thu sớm nhất.
+ * - Chỉ đánh dấu đợt `Đã thu đủ` (`isPaid = true`) khi `remaining === 0` và `totalApplied + approvedReductionAmount >= expectedAmount`.
  * - Phần vượt toàn bộ hợp đồng theo dõi riêng vào `contractOverpayment`, tuyệt đối KHÔNG cấn sang hợp đồng hoặc pháp nhân khác.
- * - Hợp đồng còn nợ nhưng thiếu ngày KHÔNG bị ghi là hoàn tất.
  */
 export function computeContractSummary(
   contract: ContractRecord,
@@ -1160,15 +1205,244 @@ export function computeContractSummary(
   referenceDateISO: string,
   receiptAllocations?: ReceiptAllocationRecord[],
   precomputedAnalysis?: ReceiptAllocationAnalysis,
+  options?: ContractSummaryOptions,
 ): ComputedContractSummary {
   const scheduleCodeSet = new Set(
     contract.installments.map((inst) => normalizeCodeValue(inst.code)),
   );
 
+  // Lớp đối soát nội bộ do Admin xác nhận (không làm thay đổi dữ liệu gốc Google Sheets)
+  const resolveOverrideSplits = (
+    ov: ReconciliationAllocationOverride,
+  ): ReconciliationAllocationSplit[] => {
+    if (Array.isArray(ov.allocations) && ov.allocations.length > 0) {
+      return ov.allocations.filter(
+        (s) => s.amount > 0 && scheduleCodeSet.has(normalizeCodeValue(s.installmentCode)),
+      );
+    }
+    if (
+      ov.reconciledAmount > 0 &&
+      scheduleCodeSet.has(normalizeCodeValue(ov.targetInstallmentCode))
+    ) {
+      return [{ installmentCode: ov.targetInstallmentCode, amount: ov.reconciledAmount }];
+    }
+    return [];
+  };
+
+  const activeOverrides = (options?.reconciliationOverrides ?? []).filter(
+    (ov) =>
+      ov.status === 'active' &&
+      ov.contractId === contract.id &&
+      ov.entityId === contract.entityId &&
+      resolveOverrideSplits(ov).length > 0,
+  );
+  const overrideBySourceId = new Map<string, ReconciliationAllocationOverride>();
+  const overrideByStatementAndOrigCode = new Map<string, ReconciliationAllocationOverride>();
+  const overrideByStatementAnyCode = new Map<string, ReconciliationAllocationOverride>();
+  for (const ov of activeOverrides) {
+    overrideBySourceId.set(ov.sourceRecordId, ov);
+    if (ov.statementCode) {
+      const normStmt = normalizeCodeValue(ov.statementCode);
+      overrideByStatementAnyCode.set(normStmt, ov);
+      overrideByStatementAndOrigCode.set(
+        `${normStmt}::${normalizeCodeValue(ov.originalInstallmentCode)}`,
+        ov,
+      );
+    }
+  }
+
+  const findActiveOverride = (params: {
+    allocationId?: string;
+    transactionId?: string;
+    statementCode?: string;
+    rawInstCode: string;
+  }): ReconciliationAllocationOverride | undefined => {
+    if (params.allocationId && overrideBySourceId.has(params.allocationId)) {
+      return overrideBySourceId.get(params.allocationId);
+    }
+    if (params.transactionId && overrideBySourceId.has(params.transactionId)) {
+      return overrideBySourceId.get(params.transactionId);
+    }
+    if (params.statementCode && params.rawInstCode) {
+      const key = `${normalizeCodeValue(params.statementCode)}::${normalizeCodeValue(params.rawInstCode)}`;
+      if (overrideByStatementAndOrigCode.has(key)) {
+        return overrideByStatementAndOrigCode.get(key);
+      }
+    }
+    if (params.statementCode) {
+      const normStmt = normalizeCodeValue(params.statementCode);
+      if (overrideByStatementAnyCode.has(normStmt)) {
+        return overrideByStatementAnyCode.get(normStmt);
+      }
+    }
+    return undefined;
+  };
+
+  // Quyết định giảm trừ công nợ chính thức đã được phê duyệt (tách biệt với kịch bản thu hồi 95% của dự báo)
+  const approvedReductionByCode = new Map<string, number>();
+  for (const red of options?.approvedReductions ?? []) {
+    if (
+      red.status !== 'active' ||
+      red.contractId !== contract.id ||
+      red.entityId !== contract.entityId ||
+      red.approvedReductionAmount <= 0
+    ) {
+      continue;
+    }
+    const normCode = normalizeCodeValue(red.installmentCode);
+    if (scheduleCodeSet.has(normCode)) {
+      approvedReductionByCode.set(
+        normCode,
+        (approvedReductionByCode.get(normCode) ?? 0) + red.approvedReductionAmount,
+      );
+    }
+  }
+
   const directByCode = new Map<string, number>();
-  let unallocatedReceiptPool = 0;
+  const latestValidDateByCode = new Map<string, string>();
+  let unallocatedReceiptPool = 0; // Chỉ chứa: (1) khoản vượt của đợt hợp lệ để cấn trừ cùng HĐ, (2) chứng từ tổng HĐ không ghi mã đợt (tương thích ngược)
+  let invalidInstallmentAmount = 0; // Khoản thu có mã đợt SAI (VD: DOT-99) — TUYỆT ĐỐI KHÔNG tự cấn trừ vào DOT-1!
   let totalDirectReceived = 0;
   const unmatchedWarnings: UnmatchedInstallmentWarning[] = [];
+  const reconciliationConflicts: ReconciliationConflictWarning[] = [];
+
+  const recordValidReceiptDate = (normCode: string, dateISO: string) => {
+    if (!dateISO || !isValidCalendarDate(dateISO)) return;
+    const prev = latestValidDateByCode.get(normCode) || '';
+    if (!prev || dateISO > prev) {
+      latestValidDateByCode.set(normCode, dateISO);
+    }
+  };
+
+  const applyReceiptItem = (params: {
+    sourceKind: 'receipt_allocation' | 'transaction';
+    transactionId: string;
+    allocationId?: string;
+    statementCode?: string;
+    date: string;
+    expectedDueDate?: string;
+    amount: number;
+    rawInstCode: string;
+    description: string;
+  }) => {
+    const {
+      sourceKind,
+      transactionId,
+      allocationId,
+      statementCode,
+      date,
+      expectedDueDate,
+      amount,
+      rawInstCode,
+      description,
+    } = params;
+
+    totalDirectReceived += amount;
+    const rawNormCode = rawInstCode ? normalizeCodeValue(rawInstCode) : '';
+    const override = findActiveOverride({
+      allocationId,
+      transactionId,
+      statementCode,
+      rawInstCode,
+    });
+
+    // PHÁT HIỆN XUNG ĐỘT KHI KẾ TOÁN ĐÃ SỬA ĐÚNG GOOGLE SHEETS:
+    // Nếu chứng từ gốc trên Google Sheets nay đã mang mã đợt HỢP LỆ nhưng vẫn còn override nội bộ,
+    // ưu tiên dữ liệu chuẩn từ Google Sheets (KHÔNG phân bổ trùng!) và phát cảnh báo xung đột cho Admin.
+    if (rawNormCode && scheduleCodeSet.has(rawNormCode)) {
+      if (override) {
+        const splits = resolveOverrideSplits(override);
+        reconciliationConflicts.push({
+          overrideId: override.id,
+          sourceRecordId: override.sourceRecordId,
+          statementCode: statementCode || override.statementCode,
+          contractId: contract.id,
+          contractCode: contract.code,
+          conflictType: 'sheet_source_already_fixed',
+          sheetInstallmentCode: rawInstCode,
+          overrideTargetCodes: splits.map((s) => s.installmentCode),
+          sheetAmount: amount,
+          overrideAmount: splits.reduce((s, x) => s + x.amount, 0),
+          message: `Chứng từ ${statementCode || override.sourceRecordId} đã được kế toán sửa đúng thành ${rawInstCode} trên Google Sheets. Hệ thống tự động bỏ qua override nội bộ cũ để tránh phân bổ trùng — Admin có thể hoàn tất lưu trữ/gỡ override.`,
+        });
+      }
+      directByCode.set(rawNormCode, (directByCode.get(rawNormCode) ?? 0) + amount);
+      recordValidReceiptDate(rawNormCode, date);
+      return;
+    }
+
+    if (!rawInstCode && !override) {
+      unallocatedReceiptPool += amount;
+      return;
+    }
+
+    if (override) {
+      const splits = resolveOverrideSplits(override);
+      const totalRequested = splits.reduce((sum, s) => sum + s.amount, 0);
+
+      // Kiểm soát chống phân bổ vượt số tiền thực nhận trên nguồn (VD: kế toán giảm số tiền chứng từ sau khi Admin đối soát)
+      let remainingBudget = amount;
+      if (totalRequested > amount) {
+        reconciliationConflicts.push({
+          overrideId: override.id,
+          sourceRecordId: override.sourceRecordId,
+          statementCode: statementCode || override.statementCode,
+          contractId: contract.id,
+          contractCode: contract.code,
+          conflictType: 'source_amount_reduced',
+          sheetInstallmentCode: rawInstCode,
+          overrideTargetCodes: splits.map((s) => s.installmentCode),
+          sheetAmount: amount,
+          overrideAmount: totalRequested,
+          message: `Số tiền nguồn của ${statementCode || override.sourceRecordId} (${amount.toLocaleString('vi-VN')} VNĐ) nhỏ hơn tổng phân bổ nội bộ (${totalRequested.toLocaleString('vi-VN')} VNĐ). Hệ thống đã giới hạn theo số tiền thực nhận.`,
+        });
+      }
+
+      for (const split of splits) {
+        if (remainingBudget <= 0) break;
+        const normTarget = normalizeCodeValue(split.installmentCode);
+        if (!scheduleCodeSet.has(normTarget)) continue;
+        const appliedPart = Math.min(split.amount, remainingBudget);
+        if (appliedPart <= 0) continue;
+        directByCode.set(normTarget, (directByCode.get(normTarget) ?? 0) + appliedPart);
+        recordValidReceiptDate(normTarget, date);
+        remainingBudget -= appliedPart;
+      }
+
+      // Nếu Admin chỉ mới phân bổ một phần giao dịch, phần còn lại tiếp tục nằm ở chờ đối soát (không mất, không trùng)
+      if (remainingBudget > 0) {
+        unmatchedWarnings.push({
+          transactionId,
+          allocationId,
+          sourceKind,
+          statementCode,
+          date,
+          expectedDueDate,
+          amount: remainingBudget,
+          originalReceiptAmount: amount,
+          installmentCode: rawInstCode,
+          description,
+        });
+        invalidInstallmentAmount += remainingBudget;
+      }
+      return;
+    }
+
+    // Không có override và mã đợt không hợp lệ -> giữ riêng ở invalidInstallmentAmount (tuyệt đối không tự cấn trừ!)
+    unmatchedWarnings.push({
+      transactionId,
+      allocationId,
+      sourceKind,
+      statementCode,
+      date,
+      expectedDueDate,
+      amount,
+      originalReceiptAmount: amount,
+      installmentCode: rawInstCode,
+      description,
+    });
+    invalidInstallmentAmount += amount;
+  };
 
   const useAllocationModel =
     Boolean(precomputedAnalysis) ||
@@ -1198,25 +1472,17 @@ export function computeContractSummary(
     );
 
     for (const item of contractApplied) {
-      totalDirectReceived += item.appliedAmount;
-      const rawInstCode = item.allocation.installmentCode?.trim() || '';
-      if (!rawInstCode) {
-        unallocatedReceiptPool += item.appliedAmount;
-        continue;
-      }
-      const normCode = normalizeCodeValue(rawInstCode);
-      if (scheduleCodeSet.has(normCode)) {
-        directByCode.set(normCode, (directByCode.get(normCode) ?? 0) + item.appliedAmount);
-      } else {
-        unmatchedWarnings.push({
-          transactionId: item.matchedTransaction?.id || item.allocation.id,
-          date: item.effectiveDate,
-          amount: item.appliedAmount,
-          installmentCode: rawInstCode,
-          description: item.allocation.description || item.matchedTransaction?.description || '',
-        });
-        unallocatedReceiptPool += item.appliedAmount;
-      }
+      applyReceiptItem({
+        sourceKind: 'receipt_allocation',
+        transactionId: item.matchedTransaction?.id || item.allocation.id,
+        allocationId: item.allocation.id,
+        statementCode: item.allocation.statementCode || item.matchedTransaction?.statementCode,
+        date: item.effectiveDate,
+        expectedDueDate: item.allocation.expectedDueDate || item.matchedTransaction?.expectedDueDate,
+        amount: item.appliedAmount,
+        rawInstCode: item.allocation.installmentCode?.trim() || '',
+        description: item.allocation.description || item.matchedTransaction?.description || '',
+      });
     }
   } else {
     const contractReceipts = allTransactions.filter(
@@ -1230,25 +1496,16 @@ export function computeContractSummary(
     );
 
     for (const tx of contractReceipts) {
-      totalDirectReceived += tx.amount;
-      const rawInstCode = tx.installmentCode?.trim() || '';
-      if (!rawInstCode) {
-        unallocatedReceiptPool += tx.amount;
-        continue;
-      }
-      const normCode = normalizeCodeValue(rawInstCode);
-      if (scheduleCodeSet.has(normCode)) {
-        directByCode.set(normCode, (directByCode.get(normCode) ?? 0) + tx.amount);
-      } else {
-        unmatchedWarnings.push({
-          transactionId: tx.id,
-          date: tx.date,
-          amount: tx.amount,
-          installmentCode: rawInstCode,
-          description: tx.description,
-        });
-        unallocatedReceiptPool += tx.amount;
-      }
+      applyReceiptItem({
+        sourceKind: 'transaction',
+        transactionId: tx.id,
+        statementCode: tx.statementCode,
+        date: tx.date,
+        expectedDueDate: tx.expectedDueDate,
+        amount: tx.amount,
+        rawInstCode: tx.installmentCode?.trim() || '',
+        description: tx.description,
+      });
     }
   }
 
@@ -1261,10 +1518,12 @@ export function computeContractSummary(
 
     return {
       originalIndex,
+      normCode,
       inst,
       directReceived: direct,
       appliedDirect,
       overpaymentOffset: 0,
+      approvedReductionAmount: 0,
       remaining: Math.max(0, inst.expectedAmount - appliedDirect),
     };
   });
@@ -1289,13 +1548,105 @@ export function computeContractSummary(
     unallocatedReceiptPool -= offset;
   }
 
+  // Áp dụng quyết định giảm trừ công nợ chính thức (nếu đã phê duyệt)
+  for (const slot of working) {
+    const rawReduction = approvedReductionByCode.get(slot.normCode) ?? 0;
+    if (rawReduction > 0 && slot.remaining > 0) {
+      const appliedReduction = Math.min(slot.remaining, rawReduction);
+      slot.approvedReductionAmount = appliedReduction;
+      slot.remaining = Math.max(0, slot.remaining - appliedReduction);
+    }
+  }
+
+  // Xác định phạm vi đợt bị ảnh hưởng dựa trên CĂN CỨ NGHIỆP VỤ (KHÔNG gắn tùy tiện theo thứ tự danh sách!):
+  // 1) Khớp ngày dự kiến/hạn gốc (`expectedDueDate`) ghi trên chứng từ sai mã đợt với `dueDate` đợt mở.
+  // 2) Các đợt mở đã đến/quá hạn tại ngày chốt (`dueDate <= referenceDateISO`).
+  // 3) Nếu thực sự mơ hồ (chưa rõ thuộc đợt nào, mọi đợt mở đều ở tương lai): đánh dấu phạm vi toàn bộ các đợt mở
+  //    cấp hợp đồng (`contract_wide_ambiguous`) thay vì đổ lỗi riêng cho đợt đầu tiên theo index.
+  const pendingReconciliationSlotIndexes = new Set<number>();
+  let pendingReconciliationBasis: PendingReconciliationBasis | undefined;
+  if (invalidInstallmentAmount > 0) {
+    const openSlots = allocationOrder.filter((s) => s.remaining > 0);
+    const warningExpectedDates = new Set(
+      unmatchedWarnings
+        .map((w) => w.expectedDueDate)
+        .filter((d): d is string => Boolean(d && isValidCalendarDate(d))),
+    );
+
+    const exactDueMatches = openSlots.filter(
+      (s) => s.inst.dueDate && warningExpectedDates.has(s.inst.dueDate),
+    );
+    if (exactDueMatches.length > 0) {
+      pendingReconciliationBasis = 'expected_due_date_match';
+      for (const slot of exactDueMatches) {
+        pendingReconciliationSlotIndexes.add(slot.originalIndex);
+      }
+    } else {
+      const dueOrOverdueOpen = openSlots.filter(
+        (s) =>
+          Boolean(s.inst.dueDate && isValidCalendarDate(s.inst.dueDate)) &&
+          hasCutoff &&
+          s.inst.dueDate <= referenceDateISO,
+      );
+      if (dueOrOverdueOpen.length > 0) {
+        pendingReconciliationBasis = 'overdue_open_installment';
+        for (const slot of dueOrOverdueOpen) {
+          pendingReconciliationSlotIndexes.add(slot.originalIndex);
+        }
+      } else if (openSlots.length > 0) {
+        pendingReconciliationBasis = 'contract_wide_ambiguous';
+        for (const slot of openSlots) {
+          pendingReconciliationSlotIndexes.add(slot.originalIndex);
+        }
+      }
+    }
+  }
+
+  const invalidInstallmentCodes = Array.from(
+    new Set(unmatchedWarnings.map((w) => w.installmentCode).filter(Boolean)),
+  );
+  const unmatchedStatementCodes = Array.from(
+    new Set(unmatchedWarnings.map((w) => w.statementCode).filter((s): s is string => Boolean(s))),
+  );
+
   const installmentStates: ComputedInstallmentState[] = working.map((slot) => {
     const totalApplied = slot.appliedDirect + slot.overpaymentOffset;
     const hasDate = Boolean(slot.inst.dueDate && isValidCalendarDate(slot.inst.dueDate));
     const isOverdue = slot.remaining > 0 && hasDate && slot.inst.dueDate < referenceDateISO;
+    const isPaid =
+      slot.remaining === 0 &&
+      totalApplied + slot.approvedReductionAmount >= slot.inst.expectedAmount;
+    const hasPendingReconciliation =
+      slot.remaining > 0 && pendingReconciliationSlotIndexes.has(slot.originalIndex);
 
+    let unifiedStatus: UnifiedPaymentStatus;
+    if (isPaid) {
+      if (slot.approvedReductionAmount > 0 && totalApplied < slot.inst.expectedAmount) {
+        unifiedStatus = 'reduction_settled';
+      } else if (slot.directReceived > slot.inst.expectedAmount) {
+        unifiedStatus = 'overpaid';
+      } else {
+        unifiedStatus = 'paid';
+      }
+    } else if (hasPendingReconciliation) {
+      unifiedStatus = 'pending_reconciliation';
+    } else if (isOverdue) {
+      unifiedStatus = totalApplied > 0 ? 'overdue_partial' : 'overdue_unpaid';
+    } else if (!hasDate) {
+      unifiedStatus = totalApplied > 0 ? 'partial' : 'unpaid';
+    } else if (totalApplied > 0) {
+      unifiedStatus = 'partial';
+    } else if (slot.inst.dueDate === referenceDateISO) {
+      unifiedStatus = 'unpaid';
+    } else {
+      unifiedStatus = 'upcoming';
+    }
+
+    const unifiedMeta = UNIFIED_PAYMENT_STATUS_META[unifiedStatus];
+
+    // Giữ nguyên thuộc tính `status` ngắn gọn cho tương thích ngược với các module cũ
     let status: ComputedInstallmentState['status'] = 'upcoming';
-    if (slot.remaining === 0) {
+    if (isPaid) {
       status = 'paid';
     } else if (isOverdue) {
       status = 'overdue';
@@ -1305,6 +1656,17 @@ export function computeContractSummary(
       status = 'partial';
     }
 
+    const reconciliationContext: InstallmentReconciliationContext | undefined =
+      hasPendingReconciliation
+        ? {
+            code: 'PENDING_RECONCILIATION_INVALID_INSTALLMENT',
+            unallocatedAmount: invalidInstallmentAmount,
+            invalidInstallmentCodes,
+            statementCodes: unmatchedStatementCodes,
+            basis: pendingReconciliationBasis ?? 'contract_wide_ambiguous',
+          }
+        : undefined;
+
     return {
       code: slot.inst.code,
       label: slot.inst.label,
@@ -1313,9 +1675,22 @@ export function computeContractSummary(
       pendingDueDate: slot.inst.pendingDueDate,
       directReceived: slot.directReceived,
       overpaymentOffset: slot.overpaymentOffset,
+      approvedReductionAmount: slot.approvedReductionAmount,
       totalApplied,
       remaining: slot.remaining,
       isOverdue,
+      isPaid,
+      validReceiptDate: latestValidDateByCode.get(slot.normCode) || '',
+      hasPendingReconciliation,
+      // Bảo mật P0-01: KHÔNG bao giờ nhúng số tiền vào chuỗi mặc định `reconciliationNote`!
+      // Nội dung có số tiền chỉ được tạo theo quyền thông qua `formatReconciliationNoticeForAudience`.
+      reconciliationNote: hasPendingReconciliation
+        ? 'Khoản thanh toán đang chờ bộ phận tài chính đối soát.'
+        : undefined,
+      reconciliationContext,
+      unifiedStatus,
+      unifiedStatusLabel: unifiedMeta.label,
+      unifiedStatusTone: unifiedMeta.tone,
       status,
     };
   });
@@ -1325,15 +1700,31 @@ export function computeContractSummary(
     0,
   );
   const effectiveContractCeiling = Math.max(contract.totalValue, totalScheduledExpected);
-  const totalAppliedToSchedule = installmentStates.reduce((sum, s) => sum + s.totalApplied, 0);
+  const allocatedToValidInstallments = installmentStates.reduce((sum, s) => sum + s.totalApplied, 0);
+  const approvedReductionTotal = installmentStates.reduce(
+    (sum, s) => sum + s.approvedReductionAmount,
+    0,
+  );
+  const totalAppliedToSchedule = allocatedToValidInstallments;
+  const totalInstallmentUnpaid = installmentStates.reduce((sum, s) => sum + s.remaining, 0);
+  const unallocatedContractAmount = invalidInstallmentAmount;
+
+  const netContractObligationAfterReductions = Math.max(
+    0,
+    effectiveContractCeiling - approvedReductionTotal,
+  );
   const totalRemaining = Math.max(
     0,
-    effectiveContractCeiling - Math.min(totalDirectReceived, effectiveContractCeiling),
+    netContractObligationAfterReductions -
+      Math.min(totalDirectReceived, netContractObligationAfterReductions),
   );
-  const contractOverpayment = Math.max(0, totalDirectReceived - effectiveContractCeiling);
+  const contractOverpayment = Math.max(
+    0,
+    totalDirectReceived - netContractObligationAfterReductions,
+  );
 
-  const scheduledRemaining = installmentStates.reduce((sum, s) => sum + s.remaining, 0);
-  const unscheduledGapRemaining = Math.max(0, totalRemaining - scheduledRemaining);
+  const scheduledRemainingNet = Math.max(0, totalInstallmentUnpaid - invalidInstallmentAmount);
+  const unscheduledGapRemaining = Math.max(0, totalRemaining - scheduledRemainingNet);
 
   const hasUnscheduledBalance =
     unscheduledGapRemaining > 0 ||
@@ -1341,6 +1732,7 @@ export function computeContractSummary(
       (s) => s.remaining > 0 && (!s.dueDate || !isValidCalendarDate(s.dueDate)),
     );
   const isOverdue = installmentStates.some((s) => s.isOverdue);
+  const hasPendingReconciliation = invalidInstallmentAmount > 0;
 
   const openDates = installmentStates
     .filter((s) => s.remaining > 0 && s.dueDate && isValidCalendarDate(s.dueDate))
@@ -1357,18 +1749,47 @@ export function computeContractSummary(
     status = 'missing_date';
   }
 
+  let unifiedStatus: UnifiedPaymentStatus;
+  if (contractOverpayment > 0 && totalRemaining === 0) {
+    unifiedStatus = 'overpaid';
+  } else if (totalRemaining === 0 && installmentStates.every((s) => s.remaining === 0)) {
+    unifiedStatus = approvedReductionTotal > 0 ? 'reduction_settled' : 'paid';
+  } else if (hasPendingReconciliation) {
+    unifiedStatus = 'pending_reconciliation';
+  } else if (isOverdue) {
+    unifiedStatus = allocatedToValidInstallments > 0 ? 'overdue_partial' : 'overdue_unpaid';
+  } else if (allocatedToValidInstallments > 0) {
+    unifiedStatus = 'partial';
+  } else if (hasUnscheduledBalance) {
+    unifiedStatus = 'unpaid';
+  } else {
+    unifiedStatus = 'upcoming';
+  }
+  const contractUnifiedMeta = UNIFIED_PAYMENT_STATUS_META[unifiedStatus];
+
   return {
     contract,
     installmentStates,
     totalDirectReceived,
+    allocatedToValidInstallments,
+    invalidInstallmentAmount,
+    unallocatedContractAmount,
+    approvedReductionTotal,
     totalAppliedToSchedule,
+    totalInstallmentUnpaid,
     totalRemaining,
     contractOverpayment,
     hasUnscheduledBalance,
+    hasPendingReconciliation,
+    pendingReconciliationBasis,
     isOverdue,
     nextOpenDueDate,
+    unifiedStatus,
+    unifiedStatusLabel: contractUnifiedMeta.label,
+    unifiedStatusTone: contractUnifiedMeta.tone,
     status,
     unmatchedWarnings,
+    reconciliationConflicts,
   };
 }
 
@@ -2268,6 +2689,9 @@ export function compute13WeekForecast(params: {
   referenceDateISO: string;
   cutoffDateISO?: string;
   overdueAssessments?: OverdueReceivableAssessment[];
+  projectCollectionSchedules?: ProjectForecastScheduleInput[];
+  reconciliationOverrides?: readonly ReconciliationAllocationOverride[];
+  approvedReductions?: readonly ApprovedReceivableReduction[];
   investments?: InvestmentRecord[];
   investmentCashflows?: InvestmentCashflowEvent[];
   scenario?: {
@@ -2297,6 +2721,11 @@ export function compute13WeekForecast(params: {
   unscheduledReceivableTotal: number;
   unscheduledExpenseTotal: number;
   unscheduledItems: UnscheduledForecastItem[];
+  pendingReconciliationReceivableTotal: number;
+  pendingReconciliationItems: PendingReconciliationForecastItem[];
+  forecastLineItems: ForecastInstallmentLineItem[];
+  longTermReceivableTotal: number;
+  longTermReceivables: LongTermReceivableItem[];
   overdueDetails: OverdueForecastItemDetail[];
   overdueTotalRemaining: number;
   overdueProjectedCashTotal: number;
@@ -2323,6 +2752,9 @@ export function compute13WeekForecast(params: {
     referenceDateISO,
     cutoffDateISO,
     overdueAssessments = [],
+    projectCollectionSchedules = [],
+    reconciliationOverrides = [],
+    approvedReductions = [],
     investments = [],
     investmentCashflows = [],
     scenario,
@@ -2496,6 +2928,7 @@ export function compute13WeekForecast(params: {
       effectiveCutoffISO,
       receiptAllocations,
       globalAnalysis,
+      { reconciliationOverrides, approvedReductions },
     ),
   );
   const totalContractOverpayment = summaries.reduce((s, c) => s + c.contractOverpayment, 0);
@@ -2511,8 +2944,18 @@ export function compute13WeekForecast(params: {
       ? '0% (loại trừ đến khi có đánh giá)'
       : `${unassessedOverdueAssumptionPct}% giãn đều Tuần ${unassessedStartWeekOffset + 1}–${Math.min(13, unassessedStartWeekOffset + 3)}`;
 
+  const projectScheduleMap = new Map<string, ProjectForecastScheduleInput>();
+  for (const ps of projectCollectionSchedules) {
+    projectScheduleMap.set(`${ps.contractId}::${normalizeCodeValue(ps.installmentCode)}`, ps);
+  }
+
   let unscheduledReceivableTotal = 0;
   const unscheduledItems: UnscheduledForecastItem[] = [];
+  let pendingReconciliationReceivableTotal = 0;
+  const pendingReconciliationItems: PendingReconciliationForecastItem[] = [];
+  const forecastLineItems: ForecastInstallmentLineItem[] = [];
+  let longTermReceivableTotal = 0;
+  const longTermReceivables: LongTermReceivableItem[] = [];
   const scheduledOperatingReceivables: { date: string; amount: number }[] = [];
   const scheduledOverdueReceivables: { date: string; amount: number }[] = [];
   const overdueDetails: OverdueForecastItemDetail[] = [];
@@ -2525,33 +2968,204 @@ export function compute13WeekForecast(params: {
   let overdueUnassessedCount = 0;
 
   const endOfWeek13 = addDaysISO(startDateISO, 13 * 7 - 1);
+  const processedInstallmentKeys = new Set<string>();
+  const resolveBucketWeekIndex = (dateISO: string): number | null => {
+    if (!dateISO || !isValidCalendarDate(dateISO)) return null;
+    const diff = diffDaysISO(dateISO, startDateISO);
+    if (diff === null || diff < 0) return null;
+    const wIdx = Math.floor(diff / 7) + 1;
+    return wIdx >= 1 && wIdx <= 13 ? wIdx : null;
+  };
 
   for (const sum of summaries) {
     let scheduledRem = 0;
+    let remainingUnallocatedContractCash = sum.invalidInstallmentAmount;
+    const contractWarningCodes = Array.from(
+      new Set(sum.unmatchedWarnings.map((w) => w.installmentCode).filter(Boolean)),
+    );
+
     for (const inst of sum.installmentStates) {
       if (inst.remaining <= 0) continue;
+      const instDedupKey = `${sum.contract.id}::${normalizeCodeValue(inst.code)}`;
+      if (processedInstallmentKeys.has(instDedupKey)) continue;
+      processedInstallmentKeys.add(instDedupKey);
+
       scheduledRem += inst.remaining;
-      if (!inst.dueDate || !isValidCalendarDate(inst.dueDate)) {
-        unscheduledReceivableTotal += inst.remaining;
-        unscheduledItems.push({
-          id: `unsched-rc-${sum.contract.id}-${inst.code}`,
-          kind: 'receivable_missing_date',
+      const projSch = projectScheduleMap.get(instDedupKey);
+      const effectiveOperatingDate =
+        projSch !== undefined ? projSch.effectiveForecastDate : inst.dueDate;
+
+      // CHẶN SUY DIỄN & CHỐNG CỘNG TRÙNG:
+      // Khi hợp đồng có tiền thu sai mã đợt chưa phân bổ (VD: DOT-99 = 45tr) khiến đợt này ở trạng thái "Chờ đối soát",
+      // KHÔNG tự gán ngầm vào dự báo tự động và KHÔNG cộng trùng phần tiền đã vào ngân hàng!
+      if (inst.hasPendingReconciliation && sum.invalidInstallmentAmount > 0) {
+        const appliedUnallocatedCredit = Math.min(inst.remaining, remainingUnallocatedContractCash);
+        remainingUnallocatedContractCash = Math.max(
+          0,
+          remainingUnallocatedContractCash - appliedUnallocatedCredit,
+        );
+        const netRemainingAfterCash = Math.max(0, inst.remaining - appliedUnallocatedCredit);
+        pendingReconciliationReceivableTotal += netRemainingAfterCash;
+
+        const pendingReason = `Hợp đồng có ${sum.invalidInstallmentAmount.toLocaleString('vi-VN')} VNĐ sai mã đợt (${contractWarningCodes.join(', ') || 'ngoài lịch'}) chưa được Admin phân bổ — tách ngoài dòng tiền dự báo tự động để không suy diễn và không cộng trùng tiền đã thu.`;
+        pendingReconciliationItems.push({
+          id: `pending-recon-${sum.contract.id}-${inst.code}`,
+          contractId: sum.contract.id,
+          contractCode: sum.contract.code,
           entityId: sum.contract.entityId,
-          code: sum.contract.code,
-          subCode: inst.code,
-          party: sum.contract.counterparty,
+          counterparty: sum.contract.counterparty,
+          installmentCode: inst.code,
+          originalDueDate: inst.dueDate,
+          installmentRemainingAmount: inst.remaining,
+          unallocatedContractCash: appliedUnallocatedCredit,
+          netRemainingAfterUnallocatedCash: netRemainingAfterCash,
+          warningCodes: contractWarningCodes,
+          reason: pendingReason,
+        });
+        forecastLineItems.push({
+          id: `fc-line-${sum.contract.id}-${inst.code}`,
+          contractId: sum.contract.id,
+          contractCode: sum.contract.code,
+          entityId: sum.contract.entityId,
+          counterparty: sum.contract.counterparty,
+          installmentCode: inst.code,
+          originalDueDate: inst.dueDate,
+          forecastDate: '',
+          weekIndex: null,
+          placement: 'pending_reconciliation',
+          contractualRemainingAmount: inst.remaining,
+          projectedCashAmount: 0,
+          assumedRecoveryPct: 0,
+          unifiedStatus: inst.unifiedStatus,
+          source: projSch !== undefined ? 'project_schedule' : 'contract_installment',
+        });
+
+        if (inst.isOverdue) {
+          overdueTotalRemaining += inst.remaining;
+          const assessmentKey = buildOverdueAssessmentKey(sum.contract.id, inst.code);
+          overdueDetails.push({
+            assessmentKey,
+            contractId: sum.contract.id,
+            contractCode: sum.contract.code,
+            entityId: sum.contract.entityId,
+            counterparty: sum.contract.counterparty,
+            owner: sum.contract.owner,
+            installmentCode: inst.code,
+            originalDueDate: inst.dueDate,
+            remainingAmount: inst.remaining,
+            contractualRemainingAmount: inst.remaining,
+            assessment: assessmentMap.get(assessmentKey),
+            effectiveOutcome: 'pending_reconciliation',
+            assumedRecoveryPct: 0,
+            projectedCashAmount: 0,
+            projectedLossOrDiscountAmount: 0,
+            projectedDate: '',
+            assumptionLabel: `Chờ đối soát (${contractWarningCodes.join(', ') || 'sai mã đợt'} · ${appliedUnallocatedCredit.toLocaleString('vi-VN')} VNĐ đã thu chưa phân bổ) — chưa đưa vào dự báo tự động`,
+            includedIn13Week: false,
+            isPendingReconciliation: true,
+            unallocatedContractCash: appliedUnallocatedCredit,
+          });
+        }
+        continue;
+      }
+
+      // Bảo toàn tuyệt đối hạn thanh toán gốc (`inst.dueDate`) và trạng thái quá hạn gốc (`inst.isOverdue`).
+      // Chỉ dùng `effectiveOperatingDate` cho vị trí dự báo dòng tiền.
+      if (!inst.isOverdue) {
+        if (!effectiveOperatingDate || !isValidCalendarDate(effectiveOperatingDate)) {
+          unscheduledReceivableTotal += inst.remaining;
+          unscheduledItems.push({
+            id: `unsched-rc-${sum.contract.id}-${inst.code}`,
+            kind: 'receivable_missing_date',
+            entityId: sum.contract.entityId,
+            code: sum.contract.code,
+            subCode: inst.code,
+            party: sum.contract.counterparty,
+            amount: inst.remaining,
+            reason:
+              projSch !== undefined
+                ? 'Thiếu ngày dự báo thu tiền từ Project Lead'
+                : 'Đợt thu hợp đồng chưa có ngày dự kiến thu',
+          });
+          forecastLineItems.push({
+            id: `fc-line-${sum.contract.id}-${inst.code}`,
+            contractId: sum.contract.id,
+            contractCode: sum.contract.code,
+            entityId: sum.contract.entityId,
+            counterparty: sum.contract.counterparty,
+            installmentCode: inst.code,
+            originalDueDate: inst.dueDate,
+            forecastDate: '',
+            weekIndex: null,
+            placement: 'unscheduled',
+            contractualRemainingAmount: inst.remaining,
+            projectedCashAmount: 0,
+            assumedRecoveryPct: 100,
+            unifiedStatus: inst.unifiedStatus,
+            source: projSch !== undefined ? 'project_schedule' : 'contract_installment',
+          });
+          continue;
+        }
+        if (effectiveOperatingDate > endOfWeek13) {
+          longTermReceivableTotal += inst.remaining;
+          longTermReceivables.push({
+            id: `lt-rc-${sum.contract.id}-${inst.code}`,
+            contractId: sum.contract.id,
+            contractCode: sum.contract.code,
+            entityId: sum.contract.entityId,
+            counterparty: sum.contract.counterparty,
+            installmentCode: inst.code,
+            expectedDate: effectiveOperatingDate,
+            originalDueDate: inst.dueDate,
+            remainingAmount: inst.remaining,
+            source: projSch !== undefined ? 'project_schedule' : 'contract_installment',
+          });
+          forecastLineItems.push({
+            id: `fc-line-${sum.contract.id}-${inst.code}`,
+            contractId: sum.contract.id,
+            contractCode: sum.contract.code,
+            entityId: sum.contract.entityId,
+            counterparty: sum.contract.counterparty,
+            installmentCode: inst.code,
+            originalDueDate: inst.dueDate,
+            forecastDate: effectiveOperatingDate,
+            weekIndex: null,
+            placement: 'long_term',
+            contractualRemainingAmount: inst.remaining,
+            projectedCashAmount: inst.remaining,
+            assumedRecoveryPct: 100,
+            unifiedStatus: inst.unifiedStatus,
+            source: projSch !== undefined ? 'project_schedule' : 'contract_installment',
+          });
+          continue;
+        }
+        const effectiveDateInWindow =
+          effectiveOperatingDate < startDateISO ? startDateISO : effectiveOperatingDate;
+        scheduledOperatingReceivables.push({
+          date: effectiveDateInWindow,
           amount: inst.remaining,
-          reason: 'Đợt thu hợp đồng chưa có ngày dự kiến thu',
+        });
+        forecastLineItems.push({
+          id: `fc-line-${sum.contract.id}-${inst.code}`,
+          contractId: sum.contract.id,
+          contractCode: sum.contract.code,
+          entityId: sum.contract.entityId,
+          counterparty: sum.contract.counterparty,
+          installmentCode: inst.code,
+          originalDueDate: inst.dueDate,
+          forecastDate: effectiveDateInWindow,
+          weekIndex: resolveBucketWeekIndex(effectiveDateInWindow),
+          placement: 'in_13w_operating',
+          contractualRemainingAmount: inst.remaining,
+          projectedCashAmount: inst.remaining,
+          assumedRecoveryPct: 100,
+          unifiedStatus: inst.unifiedStatus,
+          source: projSch !== undefined ? 'project_schedule' : 'contract_installment',
         });
         continue;
       }
 
-      if (!inst.isOverdue) {
-        scheduledOperatingReceivables.push({ date: inst.dueDate, amount: inst.remaining });
-        continue;
-      }
-
-      // Xử lý khoản quá hạn theo đánh giá 3 trường hợp + Kịch bản Cơ sở / Thận trọng
+      // Xử lý khoản quá hạn theo đánh giá 3 trường hợp + Ngày dự kiến của Project Lead (KHÔNG làm mất tuổi nợ gốc!)
       overdueTotalRemaining += inst.remaining;
       const assessmentKey = buildOverdueAssessmentKey(sum.contract.id, inst.code);
       const assessment = assessmentMap.get(assessmentKey);
@@ -2570,6 +3184,7 @@ export function compute13WeekForecast(params: {
             installmentCode: inst.code,
             originalDueDate: inst.dueDate,
             remainingAmount: inst.remaining,
+            contractualRemainingAmount: inst.remaining,
             assessment,
             effectiveOutcome: 'written_off',
             assumedRecoveryPct: 0,
@@ -2578,6 +3193,23 @@ export function compute13WeekForecast(params: {
             projectedDate: '',
             assumptionLabel: 'Đánh giá: Mất tiền (0% vào dự báo)',
             includedIn13Week: false,
+          });
+          forecastLineItems.push({
+            id: `fc-line-${sum.contract.id}-${inst.code}`,
+            contractId: sum.contract.id,
+            contractCode: sum.contract.code,
+            entityId: sum.contract.entityId,
+            counterparty: sum.contract.counterparty,
+            installmentCode: inst.code,
+            originalDueDate: inst.dueDate,
+            forecastDate: '',
+            weekIndex: null,
+            placement: 'written_off',
+            contractualRemainingAmount: inst.remaining,
+            projectedCashAmount: 0,
+            assumedRecoveryPct: 0,
+            unifiedStatus: inst.unifiedStatus,
+            source: 'overdue_assessment',
           });
           continue;
         }
@@ -2613,6 +3245,7 @@ export function compute13WeekForecast(params: {
             installmentCode: inst.code,
             originalDueDate: inst.dueDate,
             remainingAmount: inst.remaining,
+            contractualRemainingAmount: inst.remaining,
             assessment,
             effectiveOutcome: assessment.outcome,
             assumedRecoveryPct: recoveryPct,
@@ -2624,6 +3257,23 @@ export function compute13WeekForecast(params: {
                 ? 'Thu đủ 100% · Thiếu ngày hẹn mới (tách ngoài 13 tuần)'
                 : `Giảm nợ ${assessment.discountPct}% (thu ${recoveryPct}%) · Thiếu ngày hẹn mới`,
             includedIn13Week: false,
+          });
+          forecastLineItems.push({
+            id: `fc-line-${sum.contract.id}-${inst.code}`,
+            contractId: sum.contract.id,
+            contractCode: sum.contract.code,
+            entityId: sum.contract.entityId,
+            counterparty: sum.contract.counterparty,
+            installmentCode: inst.code,
+            originalDueDate: inst.dueDate,
+            forecastDate: '',
+            weekIndex: null,
+            placement: 'unscheduled',
+            contractualRemainingAmount: inst.remaining,
+            projectedCashAmount: projectedCash,
+            assumedRecoveryPct: recoveryPct,
+            unifiedStatus: inst.unifiedStatus,
+            source: 'overdue_assessment',
           });
           continue;
         }
@@ -2637,12 +3287,26 @@ export function compute13WeekForecast(params: {
         if (in13W && projectedCash > 0) {
           scheduledOverdueReceivables.push({ date: effectiveDate, amount: projectedCash });
           overdueProjectedCashTotal += projectedCash;
+        } else if (effectiveDate > endOfWeek13 && projectedCash > 0) {
+          longTermReceivableTotal += projectedCash;
+          longTermReceivables.push({
+            id: `lt-od-assessed-${sum.contract.id}-${inst.code}`,
+            contractId: sum.contract.id,
+            contractCode: sum.contract.code,
+            entityId: sum.contract.entityId,
+            counterparty: sum.contract.counterparty,
+            installmentCode: inst.code,
+            expectedDate: effectiveDate,
+            originalDueDate: inst.dueDate,
+            remainingAmount: projectedCash,
+            source: 'contract_installment',
+          });
         }
 
         const outcomeText =
           assessment.outcome === 'full_collection'
             ? 'Thu đủ 100%'
-            : `Giảm nợ ${assessment.discountPct}% (thu ${recoveryPct}%)`;
+            : `Kịch bản thu hồi ${recoveryPct}% (giảm dự kiến ${assessment.discountPct}% — công nợ HĐ gốc giữ nguyên)`;
         const delayNote =
           conservativeAssessedDelayDays > 0
             ? ` · Thận trọng lùi +${Math.round(conservativeAssessedDelayDays / 7)} tuần`
@@ -2658,6 +3322,7 @@ export function compute13WeekForecast(params: {
           installmentCode: inst.code,
           originalDueDate: inst.dueDate,
           remainingAmount: inst.remaining,
+          contractualRemainingAmount: inst.remaining,
           assessment,
           effectiveOutcome: assessment.outcome,
           assumedRecoveryPct: recoveryPct,
@@ -2666,6 +3331,87 @@ export function compute13WeekForecast(params: {
           projectedDate: effectiveDate,
           assumptionLabel: `${outcomeText} · Dự kiến ${formatDateVN(effectiveDate)}${delayNote}`,
           includedIn13Week: in13W && projectedCash > 0,
+        });
+        forecastLineItems.push({
+          id: `fc-line-${sum.contract.id}-${inst.code}`,
+          contractId: sum.contract.id,
+          contractCode: sum.contract.code,
+          entityId: sum.contract.entityId,
+          counterparty: sum.contract.counterparty,
+          installmentCode: inst.code,
+          originalDueDate: inst.dueDate,
+          forecastDate: effectiveDate,
+          weekIndex: in13W ? resolveBucketWeekIndex(effectiveDate) : null,
+          placement: in13W ? 'in_13w_overdue' : 'long_term',
+          contractualRemainingAmount: inst.remaining,
+          projectedCashAmount: projectedCash,
+          assumedRecoveryPct: recoveryPct,
+          unifiedStatus: inst.unifiedStatus,
+          source: 'overdue_assessment',
+        });
+      } else if (projSch && projSch.effectiveForecastDate && isValidCalendarDate(projSch.effectiveForecastDate)) {
+        // Khoản quá hạn có ngày dự kiến thu mới do Project Lead cập nhật:
+        // Giữ nguyên hạn gốc (`originalDueDate: inst.dueDate`) và trạng thái quá hạn, chỉ dời ngày dự báo!
+        overdueAssessedCount += 1;
+        const rawTargetDate =
+          conservativeAssessedDelayDays > 0
+            ? addDaysISO(projSch.effectiveForecastDate, conservativeAssessedDelayDays)
+            : projSch.effectiveForecastDate;
+        const effectiveDate = rawTargetDate < startDateISO ? startDateISO : rawTargetDate;
+        const in13W = effectiveDate >= startDateISO && effectiveDate <= endOfWeek13;
+        if (in13W) {
+          scheduledOverdueReceivables.push({ date: effectiveDate, amount: inst.remaining });
+          overdueProjectedCashTotal += inst.remaining;
+        } else if (effectiveDate > endOfWeek13) {
+          longTermReceivableTotal += inst.remaining;
+          longTermReceivables.push({
+            id: `lt-od-${sum.contract.id}-${inst.code}`,
+            contractId: sum.contract.id,
+            contractCode: sum.contract.code,
+            entityId: sum.contract.entityId,
+            counterparty: sum.contract.counterparty,
+            installmentCode: inst.code,
+            expectedDate: effectiveDate,
+            originalDueDate: inst.dueDate,
+            remainingAmount: inst.remaining,
+            source: 'project_schedule',
+          });
+        }
+        overdueDetails.push({
+          assessmentKey,
+          contractId: sum.contract.id,
+          contractCode: sum.contract.code,
+          entityId: sum.contract.entityId,
+          counterparty: sum.contract.counterparty,
+          owner: sum.contract.owner,
+          installmentCode: inst.code,
+          originalDueDate: inst.dueDate,
+          remainingAmount: inst.remaining,
+          contractualRemainingAmount: inst.remaining,
+          effectiveOutcome: 'full_collection',
+          assumedRecoveryPct: 100,
+          projectedCashAmount: inst.remaining,
+          projectedLossOrDiscountAmount: 0,
+          projectedDate: effectiveDate,
+          assumptionLabel: `Project Lead hẹn thu ${formatDateVN(effectiveDate)} (giữ nguyên hạn gốc ${formatDateVN(inst.dueDate)})`,
+          includedIn13Week: in13W,
+        });
+        forecastLineItems.push({
+          id: `fc-line-${sum.contract.id}-${inst.code}`,
+          contractId: sum.contract.id,
+          contractCode: sum.contract.code,
+          entityId: sum.contract.entityId,
+          counterparty: sum.contract.counterparty,
+          installmentCode: inst.code,
+          originalDueDate: inst.dueDate,
+          forecastDate: effectiveDate,
+          weekIndex: in13W ? resolveBucketWeekIndex(effectiveDate) : null,
+          placement: in13W ? 'in_13w_overdue' : 'long_term',
+          contractualRemainingAmount: inst.remaining,
+          projectedCashAmount: inst.remaining,
+          assumedRecoveryPct: 100,
+          unifiedStatus: inst.unifiedStatus,
+          source: 'project_schedule',
         });
       } else {
         // CHƯA ĐƯỢC NGƯỜI PHỤ TRÁCH ĐÁNH GIÁ TRÊN WEB -> Không mặc định thu 100% ở Tuần 1!
@@ -2704,6 +3450,7 @@ export function compute13WeekForecast(params: {
           installmentCode: inst.code,
           originalDueDate: inst.dueDate,
           remainingAmount: inst.remaining,
+          contractualRemainingAmount: inst.remaining,
           effectiveOutcome: 'unassessed',
           assumedRecoveryPct: unassessedOverdueAssumptionPct,
           projectedCashAmount: projectedCash,
@@ -2714,6 +3461,23 @@ export function compute13WeekForecast(params: {
               ? 'Chưa đánh giá · Kịch bản Thận trọng: 0% (chờ người phụ trách xác nhận)'
               : `Chưa đánh giá · Giả định ${scenarioPreset === 'conservative' ? 'Thận trọng' : 'Cơ sở'}: ${unassessedSpreadLabel}`,
           includedIn13Week: projectedCash > 0,
+        });
+        forecastLineItems.push({
+          id: `fc-line-${sum.contract.id}-${inst.code}`,
+          contractId: sum.contract.id,
+          contractCode: sum.contract.code,
+          entityId: sum.contract.entityId,
+          counterparty: sum.contract.counterparty,
+          installmentCode: inst.code,
+          originalDueDate: inst.dueDate,
+          forecastDate: projectedCash > 0 ? targetStartDate : '',
+          weekIndex: projectedCash > 0 ? resolveBucketWeekIndex(targetStartDate) : null,
+          placement: projectedCash > 0 ? 'in_13w_overdue' : 'unscheduled',
+          contractualRemainingAmount: inst.remaining,
+          projectedCashAmount: projectedCash,
+          assumedRecoveryPct: unassessedOverdueAssumptionPct,
+          unifiedStatus: inst.unifiedStatus,
+          source: 'contract_installment',
         });
       }
     }
@@ -3062,6 +3826,11 @@ export function compute13WeekForecast(params: {
     unscheduledReceivableTotal,
     unscheduledExpenseTotal,
     unscheduledItems,
+    pendingReconciliationReceivableTotal,
+    pendingReconciliationItems,
+    forecastLineItems,
+    longTermReceivableTotal,
+    longTermReceivables,
     overdueDetails,
     overdueTotalRemaining,
     overdueProjectedCashTotal,

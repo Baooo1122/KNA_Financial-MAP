@@ -8,11 +8,13 @@ import { createServer as createViteServer } from 'vite';
 import { computeReportAggregateSnapshot } from './src/domain/reportAggregation.ts';
 import { SyncHttpError } from './src/domain/syncReliability.ts';
 import type {
+  ApprovedReceivableReduction,
   BankAccountRecord,
   ContractRecord,
   ExpenseRecord,
   InvestmentRecord,
   ReceiptAllocationRecord,
+  ReconciliationAllocationOverride,
   SheetRowValidationIssue,
   TabDataQualityReport,
   TransactionRecord,
@@ -35,12 +37,29 @@ import {
   type ExecutiveNarrativeInput,
 } from './src/server/executiveReportAi.ts';
 import {
+  authorizeProjectActionServer,
+  buildServerScopedContractsForMember,
   filterNineTabBundleByMemberScope,
   generateServerInvitationToken,
+  hasServerFinancialReadAccess,
   releaseApprovalDecisionLock,
   tryAcquireApprovalDecisionLock,
   verifyFirebaseIdToken,
+  type ProjectServerAction,
 } from './src/server/authMiddleware.ts';
+import {
+  executeCommonFundSheetWrite,
+  executeInvestmentSheetWrite,
+  getSheetWriteStatusByIdempotencyKey,
+  type CommonFundSheetWritePayload,
+  type InvestmentSheetWritePayload,
+} from './src/server/sheetsWriteService.ts';
+import type {
+  ProjectMembership,
+  ProjectRecord,
+  ProjectTask,
+  ProjectTaskStatus,
+} from './src/domain/projectManagement.ts';
 import {
   DEFAULT_INVITATION_TTL_HOURS,
   evaluateEffectivePermissions,
@@ -276,7 +295,20 @@ export function createApiApp() {
         tabReports?: TabDataQualityReport[];
         validationIssues?: SheetRowValidationIssue[];
         unpublishedSync?: UnpublishedSnapshotNotice;
+        reconciliationOverrides?: ReconciliationAllocationOverride[];
+        approvedReductions?: ApprovedReceivableReduction[];
+        memberScope?: WorkspaceMemberRecord | null;
       };
+
+      if (body?.memberScope && !hasServerFinancialReadAccess(body.memberScope)) {
+        res.status(403).json({
+          ok: false,
+          requestId: res.locals.requestId,
+          code: 'FORBIDDEN_FINANCIAL_AGGREGATE',
+          error: 'Tài khoản không có quyền truy cập tổng hợp số liệu tài chính (P04-only hoặc đã bị thu hồi quyền).',
+        });
+        return;
+      }
 
       if (
         !body ||
@@ -322,6 +354,12 @@ export function createApiApp() {
           body.unpublishedSync && typeof body.unpublishedSync === 'object'
             ? body.unpublishedSync
             : undefined,
+        reconciliationOverrides: Array.isArray(body.reconciliationOverrides)
+          ? body.reconciliationOverrides
+          : undefined,
+        approvedReductions: Array.isArray(body.approvedReductions)
+          ? body.approvedReductions
+          : undefined,
       });
 
       res.json({
@@ -465,6 +503,15 @@ export function createApiApp() {
             ok: false,
             requestId: res.locals.requestId,
             error: 'Phạm vi quyền truy cập đã hết hạn hoặc bị vô hiệu hóa.',
+          });
+          return;
+        }
+        if (!hasServerFinancialReadAccess(body.memberScope)) {
+          res.status(403).json({
+            ok: false,
+            requestId: res.locals.requestId,
+            code: 'FORBIDDEN_FINANCIAL_SOURCES',
+            error: 'Tài khoản chỉ thuộc phạm vi dự án (P04) không có quyền tải nguồn dữ liệu tài chính Google Sheets.',
           });
           return;
         }
@@ -995,6 +1042,276 @@ export function createApiApp() {
       return;
     }
     res.json({ ok: true, requestId: res.locals.requestId, updatedRequest: outcome.updatedRequest });
+  });
+
+  // ============================================================================
+  // PROJECT MANAGEMENT & FINANCIAL DATA REDACTION SERVER ENDPOINTS
+  // ============================================================================
+
+  /**
+   * Lọc danh mục hợp đồng theo quyền và cắt bỏ toàn bộ trường tiền tệ ngay tại máy chủ
+   * trước khi trả payload về cho Project Assignee hoặc Lead chưa được cấp cờ xem số tiền.
+   */
+  app.post('/api/projects/scoped-contracts', (req: Request, res: Response) => {
+    const body = req.body as {
+      contracts?: ContractRecord[];
+      member?: WorkspaceMemberRecord | null;
+      projects?: ProjectRecord[];
+      memberships?: ProjectMembership[];
+    };
+    if (
+      !body ||
+      !Array.isArray(body.contracts) ||
+      !Array.isArray(body.projects) ||
+      !Array.isArray(body.memberships)
+    ) {
+      res.status(400).json({
+        ok: false,
+        requestId: res.locals.requestId,
+        error: 'Thiếu dữ liệu danh mục hợp đồng hoặc phạm vi thành viên.',
+      });
+      return;
+    }
+
+    const scoped = buildServerScopedContractsForMember({
+      contracts: body.contracts,
+      member: body.member,
+      projects: body.projects,
+      memberships: body.memberships,
+    });
+    res.json({
+      ok: true,
+      requestId: res.locals.requestId,
+      contracts: scoped,
+    });
+  });
+
+  /**
+   * Kiểm định quyền phía máy chủ cho thao tác giao việc, chuyển trạng thái (chống tự duyệt COMPLETED),
+   * cập nhật ngày dự kiến thu và phân quyền dự án.
+   */
+  app.post('/api/projects/authorize-action', (req: Request, res: Response) => {
+    const body = req.body as {
+      action?: ProjectServerAction;
+      actor?: WorkspaceMemberRecord | null;
+      project?: ProjectRecord | null;
+      memberships?: ProjectMembership[];
+      task?: ProjectTask | null;
+      nextTaskStatus?: ProjectTaskStatus;
+    };
+    if (!body?.action || !Array.isArray(body.memberships)) {
+      res.status(400).json({
+        ok: false,
+        requestId: res.locals.requestId,
+        error: 'Thiếu tham số kiểm định quyền dự án.',
+      });
+      return;
+    }
+    const result = authorizeProjectActionServer({
+      action: body.action,
+      actor: body.actor,
+      project: body.project,
+      memberships: body.memberships,
+      task: body.task,
+      nextTaskStatus: body.nextTaskStatus,
+    });
+    if (!result.ok) {
+      res.status(403).json({
+        ok: false,
+        requestId: res.locals.requestId,
+        code: result.code,
+        error: result.message,
+      });
+      return;
+    }
+    res.json({ ok: true, requestId: res.locals.requestId });
+  });
+
+  /**
+   * V3.0 — Dịch vụ ghi dữ liệu riêng phía server cho Quỹ chung (KNA_Quy_chi_chung · Nhật ký quỹ).
+   * Các luồng đọc Google Sheets hiện có giữ nguyên 100% READ-ONLY.
+   */
+  app.post('/api/sheets/write/common-fund', async (req: Request, res: Response) => {
+    try {
+      const authHeader = req.header('authorization') || '';
+      const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+        ? authHeader.slice(7).trim()
+        : undefined;
+      const sheetsAccessToken = req.header('x-google-sheets-token')?.trim() || undefined;
+
+      const body = req.body as {
+        mode?: 'demo' | 'live';
+        actor?: WorkspaceMemberRecord;
+        workspace?: WorkspaceConfig;
+        payload?: CommonFundSheetWritePayload;
+      };
+
+      if (!body?.actor || !body?.workspace || !body?.payload) {
+        res.status(400).json({
+          ok: false,
+          requestId: res.locals.requestId,
+          code: 'INVALID_WRITE_PAYLOAD',
+          message: 'Thiếu thông tin người thực hiện, cấu hình workspace hoặc dữ liệu Quỹ chung.',
+        });
+        return;
+      }
+
+      const mode = body.mode === 'live' ? 'live' : 'demo';
+      if (mode === 'live' && bearerToken) {
+        try {
+          const verified = await verifyFirebaseIdToken(bearerToken);
+          if (verified.uid !== body.actor.uid && verified.email !== body.actor.email.toLowerCase()) {
+            res.status(403).json({
+              ok: false,
+              requestId: res.locals.requestId,
+              code: 'ACTOR_TOKEN_MISMATCH',
+              message: 'Phiên đăng nhập không khớp với hồ sơ thành viên đang thực hiện ghi.',
+            });
+            return;
+          }
+        } catch (err) {
+          res.status(401).json({
+            ok: false,
+            requestId: res.locals.requestId,
+            code: 'INVALID_FIREBASE_TOKEN',
+            message: err instanceof Error ? err.message : 'Phiên đăng nhập không hợp lệ.',
+          });
+          return;
+        }
+      }
+
+      const result = await executeCommonFundSheetWrite({
+        actor: body.actor,
+        workspace: body.workspace,
+        mode,
+        payload: body.payload,
+        accessToken: sheetsAccessToken,
+      });
+
+      const httpStatus = result.ok
+        ? 200
+        : result.code === 'FORBIDDEN_COMMON_FUND_WRITE' ||
+            result.code === 'TAB_LOCKED' ||
+            result.code === 'ENTITY_OUT_OF_SCOPE' ||
+            result.code === 'ACTOR_INACTIVE'
+          ? 403
+          : result.code === 'PERIOD_LOCKED'
+            ? 409
+            : 400;
+
+      res.status(httpStatus).json({
+        requestId: res.locals.requestId,
+        ...result,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        status: 'write_error',
+        requestId: res.locals.requestId,
+        code: 'INTERNAL_SHEET_WRITE_ERROR',
+        message: err instanceof Error ? err.message : 'Lỗi máy chủ khi ghi Quỹ chung về Google Sheets.',
+      });
+    }
+  });
+
+  /**
+   * V3.0 — Dịch vụ ghi dữ liệu riêng phía server cho Đầu tư tài chính (KNA_Dau_tu).
+   */
+  app.post('/api/sheets/write/investment', async (req: Request, res: Response) => {
+    try {
+      const authHeader = req.header('authorization') || '';
+      const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+        ? authHeader.slice(7).trim()
+        : undefined;
+      const sheetsAccessToken = req.header('x-google-sheets-token')?.trim() || undefined;
+
+      const body = req.body as {
+        mode?: 'demo' | 'live';
+        actor?: WorkspaceMemberRecord;
+        workspace?: WorkspaceConfig;
+        payload?: InvestmentSheetWritePayload;
+      };
+
+      if (!body?.actor || !body?.workspace || !body?.payload) {
+        res.status(400).json({
+          ok: false,
+          requestId: res.locals.requestId,
+          code: 'INVALID_WRITE_PAYLOAD',
+          message: 'Thiếu thông tin người thực hiện, cấu hình workspace hoặc dữ liệu Đầu tư.',
+        });
+        return;
+      }
+
+      const mode = body.mode === 'live' ? 'live' : 'demo';
+      if (mode === 'live' && bearerToken) {
+        try {
+          const verified = await verifyFirebaseIdToken(bearerToken);
+          if (verified.uid !== body.actor.uid && verified.email !== body.actor.email.toLowerCase()) {
+            res.status(403).json({
+              ok: false,
+              requestId: res.locals.requestId,
+              code: 'ACTOR_TOKEN_MISMATCH',
+              message: 'Phiên đăng nhập không khớp với hồ sơ thành viên đang thực hiện ghi.',
+            });
+            return;
+          }
+        } catch (err) {
+          res.status(401).json({
+            ok: false,
+            requestId: res.locals.requestId,
+            code: 'INVALID_FIREBASE_TOKEN',
+            message: err instanceof Error ? err.message : 'Phiên đăng nhập không hợp lệ.',
+          });
+          return;
+        }
+      }
+
+      const result = await executeInvestmentSheetWrite({
+        actor: body.actor,
+        workspace: body.workspace,
+        mode,
+        payload: body.payload,
+        accessToken: sheetsAccessToken,
+      });
+
+      const httpStatus = result.ok
+        ? 200
+        : result.code === 'FORBIDDEN_INVESTMENT_WRITE' ||
+            result.code === 'TAB_LOCKED' ||
+            result.code === 'ENTITY_OUT_OF_SCOPE' ||
+            result.code === 'ACTOR_INACTIVE'
+          ? 403
+          : result.code === 'PERIOD_LOCKED'
+            ? 409
+            : 400;
+
+      res.status(httpStatus).json({
+        requestId: res.locals.requestId,
+        ...result,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        status: 'write_error',
+        requestId: res.locals.requestId,
+        code: 'INTERNAL_SHEET_WRITE_ERROR',
+        message: err instanceof Error ? err.message : 'Lỗi máy chủ khi ghi Đầu tư tài chính về Google Sheets.',
+      });
+    }
+  });
+
+  app.get('/api/sheets/write/status/:idempotencyKey', (req: Request, res: Response) => {
+    const key = String(req.params.idempotencyKey || '').trim();
+    if (!key) {
+      res.status(400).json({ ok: false, message: 'Thiếu idempotencyKey.' });
+      return;
+    }
+    const found = getSheetWriteStatusByIdempotencyKey(key);
+    if (!found) {
+      res.status(404).json({ ok: false, message: 'Không tìm thấy trạng thái ghi cho khóa này.' });
+      return;
+    }
+    res.json({ ok: true, requestId: res.locals.requestId, result: found });
   });
 
   return { app };

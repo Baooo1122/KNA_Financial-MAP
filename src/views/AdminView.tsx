@@ -86,6 +86,9 @@ const AUDIT_ACTION_LABELS: Record<AuditLogAction, { label: string; toneClass: st
   acknowledge_sync_review: { label: 'Xác nhận rà soát Sync', toneClass: 'bg-[#EDF7FD] text-[#1577AA]' },
   update_investment_app_policy: { label: 'Chính sách Web Đầu tư', toneClass: 'bg-[#EEF1F9] text-[#232B78]' },
   retire_legacy_manual_investment: { label: 'Gỡ ĐT nội bộ cũ', toneClass: 'bg-[#FEF2F2] text-[#991B1B]' },
+  approve_receivable_reduction: { label: 'Duyệt giảm công nợ', toneClass: 'bg-[#EDF7FD] text-[#1577AA]' },
+  reconcile_receipt_allocation: { label: 'Đối soát nội bộ sai mã đợt', toneClass: 'bg-[#ECFDF5] text-[#15803D]' },
+  revert_receipt_reconciliation: { label: 'Hoàn tác đối soát nội bộ', toneClass: 'bg-[#FFFBEB] text-[#B45309]' },
 };
 
 export default function AdminView() {
@@ -137,6 +140,9 @@ export default function AdminView() {
   const [contractsSheetUrl, setContractsSheetUrl] = useState(
     workspace.driveLinks?.department?.url || '',
   );
+  const [investmentSheetUrl, setInvestmentSheetUrl] = useState(
+    workspace.driveLinks?.investment?.url || workspace.driveLinks?.finance?.url || '',
+  );
   const [autoSyncEnabled, setAutoSyncEnabled] = useState(workspace.autoSyncEnabled ?? true);
   const [autoSyncIntervalSec, setAutoSyncIntervalSec] = useState(
     workspace.autoSyncIntervalSec ?? 30,
@@ -176,6 +182,9 @@ export default function AdminView() {
   const [tabInvestments, setTabInvestments] = useState(
     workspace.sheetTabNames?.investments || 'Đầu tư tài chính',
   );
+  const [tabCommonFundJournal, setTabCommonFundJournal] = useState(
+    workspace.sheetTabNames?.commonFundJournal || 'Nhật ký quỹ',
+  );
 
   const [configError, setConfigError] = useState<string | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
@@ -201,6 +210,9 @@ export default function AdminView() {
     setSharedFundSheetUrl(workspace.driveLinks?.shared_fund?.url || '');
     setAccountingSheetUrl(workspace.driveLinks?.accounting?.url || '');
     setContractsSheetUrl(workspace.driveLinks?.department?.url || '');
+    setInvestmentSheetUrl(
+      workspace.driveLinks?.investment?.url || workspace.driveLinks?.finance?.url || '',
+    );
     setAutoSyncEnabled(workspace.autoSyncEnabled ?? true);
     setAutoSyncIntervalSec(workspace.autoSyncIntervalSec ?? 30);
     setRecurringDateConvention(workspace.recurringDateConvention ?? 'last_friday_of_month');
@@ -214,6 +226,7 @@ export default function AdminView() {
     setTabExpenses(workspace.sheetTabNames?.expenses || 'Chi phí');
     setTabTransactions(workspace.sheetTabNames?.transactions || 'Giao dịch thu chi');
     setTabInvestments(workspace.sheetTabNames?.investments || 'Đầu tư tài chính');
+    setTabCommonFundJournal(workspace.sheetTabNames?.commonFundJournal || 'Nhật ký quỹ');
   }, [workspace]);
 
   if (currentUser.role !== 'admin') {
@@ -252,18 +265,23 @@ export default function AdminView() {
           ...workspace.driveLinks,
           shared_fund: {
             ...workspace.driveLinks.shared_fund,
-            label: workspace.driveLinks.shared_fund?.label || 'File Quỹ chi chung (3 sheet mới)',
+            label: 'KNA_Quy_chi_chung — Quỹ chung & Nhật ký quỹ',
             url: sharedFundSheetUrl.trim() || KNA_DEFAULT_DRIVE_FOLDER,
           },
           accounting: {
             ...workspace.driveLinks.accounting,
-            label: workspace.driveLinks.accounting?.label || 'File Kế toán (4 sheet mới)',
+            label: 'KNA_Ke_toan — Sổ Kế toán, Thu chi & Sao kê',
             url: accountingSheetUrl.trim() || KNA_DEFAULT_DRIVE_FOLDER,
           },
           department: {
             ...workspace.driveLinks.department,
-            label: workspace.driveLinks.department?.label || 'File Hợp đồng (4 sheet mới)',
+            label: 'KNA_hop_dong — Danh mục hợp đồng & Dự án',
             url: contractsSheetUrl.trim() || KNA_DEFAULT_DRIVE_FOLDER,
+          },
+          investment: {
+            ...(workspace.driveLinks.investment ?? workspace.driveLinks.finance),
+            label: 'KNA_Dau_tu — Sổ Đầu tư tài chính',
+            url: investmentSheetUrl.trim() || KNA_DEFAULT_DRIVE_FOLDER,
           },
         },
         sheetTabNames: {
@@ -272,6 +290,7 @@ export default function AdminView() {
           expenses: tabExpenses.trim() || 'Chi phí',
           transactions: tabTransactions.trim() || 'Giao dịch thu chi',
           investments: tabInvestments.trim() || 'Đầu tư tài chính',
+          commonFundJournal: tabCommonFundJournal.trim() || 'Nhật ký quỹ',
         },
       });
     } catch (err) {
@@ -511,10 +530,13 @@ export default function AdminView() {
                   placeholder="https://docs.google.com/spreadsheets/d/..."
                   className="w-full px-2.5 py-1.5 border border-[#DCE2F2] bg-white rounded-[7px] font-mono text-xs focus:outline-none focus:border-[#1D95D1]"
                 />
+                <p className="text-[10px] text-[#64748B] mt-1">
+                  File <strong>KNA_Quy_chi_chung</strong> · Ghi chi tiêu Quỹ chung từ Web về tab <strong>{tabCommonFundJournal}</strong>.
+                </p>
               </div>
               <div>
                 <label htmlFor="sheet-url-accounting" className="block text-[11px] font-medium text-[#374151] mb-1">
-                  2. File Kế toán (Phân bổ chi · Đối chiếu quỹ · Ngân sách chi · Dashboard CFO)
+                  2. KNA_Ke_toan (Thu chi · Sao kê · Phân bổ · BCTC)
                 </label>
                 <input
                   id="sheet-url-accounting"
@@ -524,10 +546,13 @@ export default function AdminView() {
                   placeholder="https://docs.google.com/spreadsheets/d/..."
                   className="w-full px-2.5 py-1.5 border border-[#DCE2F2] bg-white rounded-[7px] font-mono text-xs focus:outline-none focus:border-[#1D95D1]"
                 />
+                <p className="text-[10px] text-[#64748B] mt-1">
+                  Luồng đọc 100% READ-ONLY — bảo toàn nguyên vẹn sổ Kế toán gốc.
+                </p>
               </div>
               <div>
                 <label htmlFor="sheet-url-contracts" className="block text-[11px] font-medium text-[#374151] mb-1">
-                  3. File Hợp đồng (Điều chỉnh thu · Đối chiếu bàn giao · Lịch sử dự báo · Dashboard CFO)
+                  3. KNA_hop_dong (Danh mục hợp đồng · Kế hoạch thu)
                 </label>
                 <input
                   id="sheet-url-contracts"
@@ -537,7 +562,29 @@ export default function AdminView() {
                   placeholder="https://docs.google.com/spreadsheets/d/..."
                   className="w-full px-2.5 py-1.5 border border-[#DCE2F2] bg-white rounded-[7px] font-mono text-xs focus:outline-none focus:border-[#1D95D1]"
                 />
+                <p className="text-[10px] text-[#64748B] mt-1">
+                  Luồng đọc 100% READ-ONLY — nguồn chuẩn cho Hợp đồng &amp; Dự báo thu.
+                </p>
               </div>
+              <div>
+                <label htmlFor="sheet-url-investment" className="block text-[11px] font-medium text-[#374151] mb-1">
+                  4. KNA_Dau_tu (Sổ Đầu tư tài chính — ghi giao dịch từ Web)
+                </label>
+                <input
+                  id="sheet-url-investment"
+                  type="url"
+                  value={investmentSheetUrl}
+                  onChange={(e) => setInvestmentSheetUrl(e.target.value)}
+                  placeholder="https://docs.google.com/spreadsheets/d/..."
+                  className="w-full px-2.5 py-1.5 border border-[#DCE2F2] bg-white rounded-[7px] font-mono text-xs focus:outline-none focus:border-[#1D95D1]"
+                />
+                <p className="text-[10px] text-[#64748B] mt-1">
+                  Admin dán trực tiếp URL file <strong>KNA_Dau_tu</strong> (không hardcode Spreadsheet ID).
+                </p>
+              </div>
+            </div>
+            <div className="rounded-lg border border-[#BAE6FD] bg-[#EDF7FD]/70 px-3.5 py-2.5 text-[11px] text-[#1E3A5F]">
+              <strong>Phân tách vai trò dữ liệu:</strong> Google Sheets là sổ tài chính gốc (4 file do Admin dán URL); Firestore lưu tài khoản, phân quyền theo tab, công việc dự án, tiến độ, phê duyệt và nhật ký kiểm toán.
             </div>
             <div className="pt-2 border-t border-[#E6EBF7]">
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#475569] mb-2">
@@ -652,7 +699,7 @@ export default function AdminView() {
             <p className="font-medium text-[#374151] mb-2">
               Ánh xạ tên các Tab trong Google Sheet KNA (hệ thống cũng tự nhận diện gần đúng)
             </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
               <div>
                 <label className="block text-[11px] text-[#6B7280] mb-1">Tab Hợp đồng</label>
                 <input
@@ -681,6 +728,15 @@ export default function AdminView() {
                 />
               </div>
               <div>
+                <label className="block text-[11px] text-[#6B7280] mb-1">Tab Nhật ký quỹ</label>
+                <input
+                  type="text"
+                  value={tabCommonFundJournal}
+                  onChange={(e) => setTabCommonFundJournal(e.target.value)}
+                  className="w-full px-2.5 py-1.5 border border-[#DCE2F2] rounded-[7px] focus:outline-none focus:border-[#1D95D1]"
+                />
+              </div>
+              <div>
                 <label className="block text-[11px] text-[#6B7280] mb-1">Tab Giao dịch</label>
                 <input
                   type="text"
@@ -690,7 +746,7 @@ export default function AdminView() {
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#6B7280] mb-1">Tab Đầu tư (bắt buộc)</label>
+                <label className="block text-[11px] text-[#6B7280] mb-1">Tab Đầu tư (KNA_Dau_tu)</label>
                 <input
                   type="text"
                   value={tabInvestments}

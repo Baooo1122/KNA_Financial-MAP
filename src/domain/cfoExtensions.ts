@@ -23,6 +23,7 @@ import {
   type UnifiedLiquidityMetrics,
 } from './liquidityMetrics.ts';
 import type {
+  ApprovedReceivableReduction,
   BankAccountRecord,
   BankStatementCheckpoint,
   ContractRecord,
@@ -31,8 +32,10 @@ import type {
   InvestmentRecord,
   LowestBalancePoint,
   OverdueReceivableAssessment,
+  ProjectForecastScheduleInput,
   ReceiptAllocationAnalysis,
   ReceiptAllocationRecord,
+  ReconciliationAllocationOverride,
   TransactionRecord,
   WorkspaceConfig,
 } from './types.ts';
@@ -1275,6 +1278,12 @@ export function computeCfoMasterAnalytics(params: {
   idleCashPolicy?: Partial<IdleCashPolicyConfig>;
   /** Confirmed KNA rule: Quỹ chi chung already included in Accounting bank accounts (default true) */
   sharedFundIncludedInBookCash?: boolean;
+  /** Project-based expected collection schedules updated by Project Leads */
+  projectCollectionSchedules?: ProjectForecastScheduleInput[];
+  /** Admin internal reconciliation overrides (non-destructive overlay, never alters Google Sheets) */
+  reconciliationOverrides?: ReconciliationAllocationOverride[];
+  /** Formal approved receivable reductions (separate from forecast recovery %) */
+  approvedReductions?: ApprovedReceivableReduction[];
 }): CfoMasterAnalyticsResult {
   const {
     workspace,
@@ -1288,6 +1297,9 @@ export function computeCfoMasterAnalytics(params: {
     investmentCashflows,
     overdueAssessments,
     cfoExtensions,
+    projectCollectionSchedules,
+    reconciliationOverrides,
+    approvedReductions,
     entityFilter,
     referenceDateISO,
     cutoffDateISO,
@@ -1808,6 +1820,7 @@ export function computeCfoMasterAnalytics(params: {
       cutoffDateISO,
       receiptAllocations,
       resolvedAllocAnalysis,
+      { reconciliationOverrides, approvedReductions },
     );
     signedContractValue += contract.totalValue;
     remainingReceivable += summary.totalRemaining;
@@ -1819,7 +1832,7 @@ export function computeCfoMasterAnalytics(params: {
       if (instState.remaining <= 0) continue;
       // Giữ nguyên công nợ quá hạn theo HẠN GỐC (instState.dueDate), không che giấu khi có pendingDueDate (khách dời lịch)
       const overdueDays = instState.dueDate
-        ? Math.max(0, diffDaysISO(instState.dueDate, cutoffDateISO) ?? 0)
+        ? Math.max(0, diffDaysISO(cutoffDateISO, instState.dueDate) ?? 0)
         : 0;
       if (overdueDays > 0) {
         contractOverdueAr += instState.remaining;
@@ -2073,6 +2086,9 @@ export function computeCfoMasterAnalytics(params: {
     overdueAssessments,
     investments,
     investmentCashflows,
+    projectCollectionSchedules,
+    reconciliationOverrides,
+    approvedReductions,
   };
 
   const fcConservative = compute13WeekForecast({
@@ -2132,6 +2148,9 @@ export function computeCfoMasterAnalytics(params: {
     selectedYear,
     sharedFundIncludedInBookCash,
     policy: resolvedIdleCashPolicy,
+    projectCollectionSchedules,
+    reconciliationOverrides,
+    approvedReductions,
   });
 
   // Unified Liquidity Metrics Engine (Single Source of Truth for 8 Metrics + 6-Step Waterfall, synchronized with A2)
