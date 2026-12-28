@@ -177,11 +177,13 @@ function AppShell() {
     isActiveMemberP04Only,
     evaluateTabAccess,
     openPersonalFeedbackTab,
+    dataIsolation,
   } = useFinance();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
   const sourceMenuRef = useRef<HTMLDivElement | null>(null);
+  const mobileSourceMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [pendingInvite, setPendingInvite] = useState<{
     invitationId: string;
@@ -200,7 +202,10 @@ function AppShell() {
   useEffect(() => {
     if (!sourceMenuOpen) return;
     const onPointerDown = (e: MouseEvent) => {
-      if (sourceMenuRef.current && !sourceMenuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      const inDesktop = sourceMenuRef.current?.contains(target) ?? false;
+      const inMobile = mobileSourceMenuRef.current?.contains(target) ?? false;
+      if (!inDesktop && !inMobile) {
         setSourceMenuOpen(false);
       }
     };
@@ -214,6 +219,16 @@ function AppShell() {
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [sourceMenuOpen]);
+
+  // Hỗ trợ mở trực tiếp qua query ?tab=... (luôn đi qua chốt evaluateTabAccess nên không bao giờ vượt quyền)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const sp = new URLSearchParams(window.location.search);
+    const rawTab = sp.get('tab') || window.location.hash.replace(/^#/, '');
+    if (rawTab && rawTab in TAB_TITLES) {
+      setActiveTab(rawTab as MainTabId);
+    }
+  }, [setActiveTab]);
 
   const clearPendingInvite = () => {
     setPendingInvite(null);
@@ -437,7 +452,7 @@ function AppShell() {
                     aria-current={active ? 'page' : undefined}
                     title={locked ? `${tab.labelVi} (Chưa cấp quyền — nhấn để gửi yêu cầu)` : tab.labelVi}
                     onClick={() => handleSelectTab(tab.id)}
-                    className={`w-full min-h-[40px] flex items-center justify-between gap-2 px-3 py-2 rounded-[7px] text-[13px] font-medium transition-colors text-left cursor-pointer ${
+                    className={`w-full min-h-[40px] flex items-center justify-between gap-2 px-3 py-2 rounded-[7px] text-[14px] font-medium transition-colors text-left cursor-pointer ${
                       active
                         ? locked
                           ? 'bg-white/15 text-white ring-1 ring-amber-300/60'
@@ -678,7 +693,7 @@ function AppShell() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F7F9FC] text-[#111827] flex">
+    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-[#F7F9FC] text-[#111827] flex">
       <a href="#main-content" className="skip-link">
         Chuyển đến nội dung chính
       </a>
@@ -710,31 +725,34 @@ function AppShell() {
 
       {/* Vùng làm việc chính */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Single-row Executive Header (không banner demo chiếm hàng riêng, không thanh kỹ thuật lặp lại) */}
-        <header className="sticky top-0 z-30 print:hidden bg-white border-b border-[#DCE2F2]">
-          <div className="h-[52px] sm:h-14 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
-            {/* Left: Menu trigger + Breadcrumb + compact Demo badge (chỉ hiện ở chế độ Dữ liệu mẫu) */}
-            <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+        {/* Header tối giản trên mobile 390px (hàng 1: menu, tên trang, thông báo, tài khoản; hàng 2: bộ lọc & thao tác phụ) · Desktop giữ cấu trúc chuẩn */}
+        <header className="sticky top-0 z-30 print:hidden bg-white border-b border-[#DCE2F2] w-full max-w-full">
+          {/* HÀNG 1: Thanh điều hướng chính */}
+          <div className="h-[52px] sm:h-14 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 min-w-0">
+            {/* Left: Menu trigger + Page Title (+ compact Demo badge chỉ trên desktop lg+) */}
+            <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 lg:flex-initial">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
                 aria-label="Mở thanh điều hướng"
-                className="lg:hidden min-w-[44px] min-h-[44px] -ml-2 flex items-center justify-center rounded-lg text-[#232B78] hover:bg-[#F7F9FC] cursor-pointer"
+                className="lg:hidden min-w-[44px] min-h-[44px] -ml-2 flex items-center justify-center rounded-lg text-[#232B78] hover:bg-[#F7F9FC] shrink-0 cursor-pointer"
               >
                 <Menu className="w-5 h-5" />
               </button>
-              <div className="flex items-center gap-2 text-sm truncate">
-                <span className="font-semibold text-[#232B78] hidden sm:inline whitespace-nowrap">
+              <div className="flex items-center gap-2 text-sm min-w-0 flex-1 lg:flex-initial">
+                <span className="font-semibold text-[#232B78] hidden lg:inline whitespace-nowrap">
                   KNA Group
                 </span>
-                <span className="text-[#CBD5E1] hidden sm:inline" aria-hidden="true">
+                <span className="text-[#CBD5E1] hidden lg:inline" aria-hidden="true">
                   /
                 </span>
-                <span className="font-medium text-[#1577AA] truncate">{TAB_TITLES[activeTab]}</span>
+                <span className="font-semibold lg:font-medium text-[#232B78] lg:text-[#1577AA] truncate">
+                  {TAB_TITLES[activeTab]}
+                </span>
               </div>
 
               {mode === 'demo' && (
-                <div ref={sourceMenuRef} className="relative shrink-0">
+                <div ref={sourceMenuRef} className="hidden lg:block relative shrink-0">
                   <button
                     type="button"
                     aria-expanded={sourceMenuOpen}
@@ -783,14 +801,14 @@ function AppShell() {
               )}
             </div>
 
-            {/* Right: Global Filters (ẩn với tài khoản chỉ có quyền P04 để không lộ thông tin tài chính) + Actions */}
-            <div className="flex items-center gap-2 shrink-0">
+            {/* Right: Desktop filters + actions; Mobile chỉ giữ Thông báo + Tài khoản */}
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               {!isActiveMemberP04Only && (
                 <select
                   aria-label="Pháp nhân"
                   value={entityFilter}
                   onChange={(e) => setEntityFilter(e.target.value)}
-                  className="h-9 px-2 sm:px-2.5 text-xs font-medium bg-[#F7F9FC] border border-[#DCE2F2] rounded-[7px] text-[#232B78] focus:outline-none focus:border-[#1D95D1] max-w-[128px] sm:max-w-[168px] truncate"
+                  className="hidden lg:block h-9 px-2.5 text-xs font-medium bg-[#F7F9FC] border border-[#DCE2F2] rounded-[7px] text-[#232B78] focus:outline-none focus:border-[#1D95D1] max-w-[168px] truncate"
                 >
                   {effectivePermissions.allEntitiesAllowed && (
                     <option value="ALL">Tất cả pháp nhân</option>
@@ -804,7 +822,7 @@ function AppShell() {
               )}
 
               {!isActiveMemberP04Only && (mode === 'demo' || isLiveAuthorized) && (
-                <div className="hidden md:flex items-center gap-1.5 bg-[#F7F9FC] border border-[#DCE2F2] rounded-[7px] px-2 h-9">
+                <div className="hidden lg:flex items-center gap-1.5 bg-[#F7F9FC] border border-[#DCE2F2] rounded-[7px] px-2 h-9">
                   <Calendar className="w-3.5 h-3.5 text-[#64748B] shrink-0" aria-hidden="true" />
                   <input
                     aria-label="Ngày chốt số liệu"
@@ -828,7 +846,7 @@ function AppShell() {
                 </div>
               )}
 
-              {/* Trạng thái cập nhật ngắn gọn + nút làm mới nhỏ */}
+              {/* Trạng thái cập nhật ngắn gọn + nút làm mới nhỏ (Desktop xl+) */}
               {!isActiveMemberP04Only && (mode === 'demo' || isLiveAuthorized) && (
                 <div className="hidden xl:flex items-center gap-1.5 pl-1 text-[11px] text-[#64748B] whitespace-nowrap">
                   <span className="font-mono tabular-nums">
@@ -852,7 +870,7 @@ function AppShell() {
                 </div>
               )}
 
-              {/* Nút làm mới gọn trên màn hình nhỏ hơn xl */}
+              {/* Nút làm mới gọn trên desktop lg..xl */}
               {!isActiveMemberP04Only && (mode === 'demo' || isLiveAuthorized) && canRefreshSync && (
                 <button
                   type="button"
@@ -860,7 +878,7 @@ function AppShell() {
                   onClick={() => syncLiveGoogleSheetNow(false, 'manual')}
                   title={`Làm mới · Cập nhật: ${lastUpdatedText}`}
                   aria-label="Làm mới dữ liệu"
-                  className="xl:hidden h-9 w-9 inline-flex items-center justify-center rounded-[7px] border border-[#DCE2F2] bg-white text-[#232B78] hover:bg-[#F7F9FC] disabled:opacity-50 shrink-0 cursor-pointer"
+                  className="hidden lg:inline-flex xl:hidden h-9 w-9 items-center justify-center rounded-[7px] border border-[#DCE2F2] bg-white text-[#232B78] hover:bg-[#F7F9FC] disabled:opacity-50 shrink-0 cursor-pointer"
                 >
                   <RefreshCw
                     className={`w-3.5 h-3.5 text-[#1577AA] ${isSyncingSheet ? 'animate-spin' : ''}`}
@@ -876,27 +894,31 @@ function AppShell() {
               {!isActiveMemberP04Only &&
                 (mode === 'demo' || isLiveAuthorized) &&
                 (canPerformModuleAction('bank_transactions', 'create') ||
-                  canPerformModuleAction('investment_portfolio', 'create') ||
-                  canPerformModuleAction('common_fund', 'create')) && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    openQuickEntry(activeTab === 'investments' ? 'investment' : 'expense')
-                  }
-                  aria-label="Nhập nhanh"
-                  className="h-9 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 text-xs font-semibold rounded-[7px] bg-[#1577AA] hover:bg-[#0F5E88] text-white whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <MessageSquareText className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span className="hidden sm:inline">Nhập nhanh</span>
-                </button>
-              )}
+                  dataIsolation.canWriteInvestments ||
+                  dataIsolation.canWriteCommonFund) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openQuickEntry(
+                        activeTab === 'investments' && dataIsolation.canWriteInvestments
+                          ? 'investment'
+                          : 'expense',
+                      )
+                    }
+                    aria-label="Nhập nhanh"
+                    className="hidden lg:inline-flex h-9 items-center justify-center gap-1.5 px-3 text-xs font-semibold rounded-[7px] bg-[#1577AA] hover:bg-[#0F5E88] text-white whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <MessageSquareText className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Nhập nhanh</span>
+                  </button>
+                )}
 
               {isLiveSignedIn ? (
                 <button
                   type="button"
                   onClick={signOutGoogle}
                   aria-label="Đăng xuất"
-                  className="h-9 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 text-xs font-medium rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white whitespace-nowrap shrink-0 cursor-pointer"
+                  className="min-h-[38px] min-w-[38px] sm:h-9 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 text-xs font-medium rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
                   <span className="hidden lg:inline">Đăng xuất</span>
@@ -906,7 +928,7 @@ function AppShell() {
                   type="button"
                   onClick={signInGoogle}
                   aria-label="Đăng nhập Google"
-                  className="h-9 inline-flex items-center justify-center gap-2 px-2.5 sm:px-3 text-xs font-medium rounded-[7px] bg-white border border-[#DCE2F2] hover:bg-[#F7F9FC] text-[#111827] whitespace-nowrap shrink-0 cursor-pointer"
+                  className="min-h-[38px] min-w-[38px] sm:h-9 inline-flex items-center justify-center gap-2 px-2.5 sm:px-3 text-xs font-medium rounded-[7px] bg-white border border-[#DCE2F2] hover:bg-[#F7F9FC] text-[#111827] whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <GoogleIcon />
                   <span className="hidden sm:inline">Đăng nhập</span>
@@ -914,6 +936,117 @@ function AppShell() {
               )}
             </div>
           </div>
+
+          {/* HÀNG 2 (CHỈ HIỆN TRÊN MOBILE/TABLET < lg): Pháp nhân, Nguồn dữ liệu, Làm mới và Nhập nhanh — tách gọn, KHÔNG bao giờ chồng chữ ở 390px */}
+          {(mode === 'demo' || isLiveAuthorized) && (mode === 'demo' || !isActiveMemberP04Only) && (
+            <div
+              data-testid="mobile-header-controls"
+              className="lg:hidden border-t border-[#EEF1F9] bg-[#F8FAFD] px-3 py-2 flex flex-wrap items-center gap-2 min-w-0"
+            >
+              {!isActiveMemberP04Only && (
+                <select
+                  aria-label="Chọn pháp nhân trên di động"
+                  value={entityFilter}
+                  onChange={(e) => setEntityFilter(e.target.value)}
+                  className="h-9 flex-1 min-w-[125px] max-w-full px-2.5 text-xs font-medium bg-white border border-[#DCE2F2] rounded-[7px] text-[#232B78] focus:outline-none focus:border-[#1D95D1] truncate"
+                >
+                  {effectivePermissions.allEntitiesAllowed && (
+                    <option value="ALL">Tất cả pháp nhân</option>
+                  )}
+                  {allowedEntitiesForHeader.map((ent) => (
+                    <option key={ent.id} value={ent.id}>
+                      {ent.shortName}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {mode === 'demo' && (
+                <div ref={mobileSourceMenuRef} className="relative shrink-0">
+                  <button
+                    type="button"
+                    aria-expanded={sourceMenuOpen}
+                    aria-haspopup="menu"
+                    aria-label="Nguồn dữ liệu mẫu"
+                    onClick={() => setSourceMenuOpen((v) => !v)}
+                    className="h-9 inline-flex items-center gap-1 px-2.5 rounded-[7px] border border-[#DF8B42]/60 bg-[#FEF6EE] text-[#9A4A10] hover:bg-[#FDE9D5] text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+                  >
+                    <span>Dữ liệu mẫu</span>
+                    <ChevronDown className="w-3 h-3" aria-hidden="true" />
+                  </button>
+
+                  {sourceMenuOpen && (
+                    <div
+                      role="menu"
+                      aria-label="Tùy chọn nguồn dữ liệu di động"
+                      className="absolute right-0 mt-1.5 w-52 rounded-lg border border-[#DCE2F2] bg-white shadow-md py-1 z-50 text-xs"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setSourceMenuOpen(false);
+                          resetDemoData();
+                        }}
+                        className="w-full px-3 py-2.5 text-left text-[#334155] hover:bg-[#F7F9FC] flex items-center gap-2 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5 text-[#64748B]" aria-hidden="true" />
+                        Làm mới dữ liệu mẫu
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setSourceMenuOpen(false);
+                          setMode('live');
+                        }}
+                        className="w-full px-3 py-2.5 text-left font-medium text-[#232B78] hover:bg-[#F7F9FC] flex items-center gap-2 cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5 text-[#1577AA]" aria-hidden="true" />
+                        Sang dữ liệu thực
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {!isActiveMemberP04Only && canRefreshSync && (
+                <button
+                  type="button"
+                  disabled={isSyncingSheet || (mode === 'live' && !isLiveAuthorized)}
+                  onClick={() => syncLiveGoogleSheetNow(false, 'manual')}
+                  aria-label="Làm mới dữ liệu"
+                  className="h-9 w-9 inline-flex items-center justify-center rounded-[7px] border border-[#DCE2F2] bg-white text-[#232B78] hover:bg-[#F7F9FC] disabled:opacity-50 shrink-0 cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 text-[#1577AA] ${isSyncingSheet ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                </button>
+              )}
+
+              {!isActiveMemberP04Only &&
+                (canPerformModuleAction('bank_transactions', 'create') ||
+                  dataIsolation.canWriteInvestments ||
+                  dataIsolation.canWriteCommonFund) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openQuickEntry(
+                        activeTab === 'investments' && dataIsolation.canWriteInvestments
+                          ? 'investment'
+                          : 'expense',
+                      )
+                    }
+                    aria-label="Nhập nhanh"
+                    className="h-9 inline-flex items-center justify-center gap-1.5 px-2.5 text-xs font-semibold rounded-[7px] bg-[#1577AA] hover:bg-[#0F5E88] text-white whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <MessageSquareText className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Nhập nhanh</span>
+                  </button>
+                )}
+            </div>
+          )}
 
           {/* Chỉ hiện khi dữ liệu thực gặp lỗi đồng bộ, thiếu bảng hoặc quá cũ */}
           {liveOperationalAlert && (

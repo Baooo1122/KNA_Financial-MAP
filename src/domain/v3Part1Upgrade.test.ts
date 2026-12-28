@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { DEMO_WORKSPACE } from './demoData';
+import { createRealisticMockGoogleSheetsServer } from './mockRealGoogleSheetsServer.ts';
 import {
   IAM_ROLE_DEFINITIONS,
   ROOT_ADMIN_EMAIL,
@@ -410,11 +411,13 @@ describe('V3.0 Part 1 — Google Sheets 4 Sources & Server-Side Safe Writeback (
         entryCode: 'QCC-2026-099',
         date: '2026-12-15',
         entityId: 'KNA',
-        category: 'Văn phòng phẩm',
+        txType: 'Chi',
+        expenseGroup: 'Văn phòng phẩm',
         vendor: 'Thiên Long',
         description: 'Mua giấy A4',
         amount: 950_000,
-        paymentStatus: 'paid',
+        paymentSource: 'Tiền quỹ',
+        beneficiaryUnit: 'Hành chính',
       },
     });
     expect(okFund.ok).toBe(true);
@@ -481,11 +484,13 @@ describe('V3.0 Part 1 — Google Sheets 4 Sources & Server-Side Safe Writeback (
         entryCode: 'QCC-LOCKED',
         date: '2026-03-15',
         entityId: 'KNA',
-        category: 'Tiếp khách',
+        txType: 'Chi',
+        expenseGroup: 'Tiếp khách',
         vendor: 'Nhà hàng ABC',
         description: 'Chi kỳ đã khóa',
         amount: 2_000_000,
-        paymentStatus: 'paid',
+        paymentSource: 'Tiền quỹ',
+        beneficiaryUnit: 'Hành chính',
       },
     });
 
@@ -505,11 +510,13 @@ describe('V3.0 Part 1 — Google Sheets 4 Sources & Server-Side Safe Writeback (
         entryCode: 'QCC-RETRY-01',
         date: '2026-12-15',
         entityId: 'KNA',
-        category: 'Di chuyển',
+        txType: 'Chi',
+        expenseGroup: 'Đi lại',
         vendor: 'Grab',
         description: 'Đi gặp khách hàng',
         amount: 350_000,
-        paymentStatus: 'paid',
+        paymentSource: 'Tiền quỹ',
+        beneficiaryUnit: 'Pháp lý',
       },
       deps: { simulateNetworkErrorOnce: true },
     });
@@ -528,11 +535,13 @@ describe('V3.0 Part 1 — Google Sheets 4 Sources & Server-Side Safe Writeback (
         entryCode: 'QCC-RETRY-01',
         date: '2026-12-15',
         entityId: 'KNA',
-        category: 'Di chuyển',
+        txType: 'Chi',
+        expenseGroup: 'Đi lại',
         vendor: 'Grab',
         description: 'Đi gặp khách hàng',
         amount: 350_000,
-        paymentStatus: 'paid',
+        paymentSource: 'Tiền quỹ',
+        beneficiaryUnit: 'Pháp lý',
       },
     });
     expect(retryRes.ok).toBe(true);
@@ -551,11 +560,13 @@ describe('V3.0 Part 1 — Google Sheets 4 Sources & Server-Side Safe Writeback (
         entryCode: 'QCC-RETRY-01',
         date: '2026-12-15',
         entityId: 'KNA',
-        category: 'Di chuyển',
+        txType: 'Chi',
+        expenseGroup: 'Đi lại',
         vendor: 'Grab',
         description: 'Đi gặp khách hàng',
         amount: 350_000,
-        paymentStatus: 'paid',
+        paymentSource: 'Tiền quỹ',
+        beneficiaryUnit: 'Pháp lý',
       },
     });
     expect(doubleClick.ok).toBe(true);
@@ -611,65 +622,8 @@ describe('V3.0 Part 1 — Google Sheets 4 Sources & Server-Side Safe Writeback (
     expect(fetchCalled).toBe(0);
   });
 
-  it('executes full pre-append scan + protected column mask + append + post-write readback verification when Live write is explicitly enabled in mock', async () => {
-    const calls: string[] = [];
-    const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      calls.push(`${init?.method ?? 'GET'} ${url}`);
-
-      // 1. Metadata & protectedRanges
-      if (url.includes('fields=')) {
-        return new Response(
-          JSON.stringify({
-            sheets: [
-              {
-                properties: { title: 'Nhật ký quỹ' },
-                protectedRanges: [{ range: { startColumnIndex: 11, endColumnIndex: 12 } }],
-              },
-            ],
-          }),
-          { status: 200 },
-        );
-      }
-
-      // 2. Pre-append scan + sample formula row (valueRenderOption=FORMULA)
-      if (url.includes('valueRenderOption=FORMULA')) {
-        return new Response(
-          JSON.stringify({
-            values: [
-              ['knaRowId', 'Ngày', 'Pháp nhân', 'Mã', 'Nhóm', 'NCC', 'Nội dung', 'Số tiền', 'Trạng thái', 'Ghi chú', 'Người nhập', 'Audit'],
-              ['KNA-OLD', '2026-12-01', 'KNA', 'PC-01', 'VPP', 'A', 'B', 1000, 'paid', '', 'a@b', '=NOW()'],
-            ],
-          }),
-          { status: 200 },
-        );
-      }
-
-      // 3. Append POST
-      if (init?.method === 'POST' && url.includes(':append')) {
-        const body = JSON.parse(String(init.body)) as { values: unknown[][] };
-        // Verify protected/formula column 11 was masked to ''
-        expect(body.values[0][11]).toBe('');
-        return new Response(
-          JSON.stringify({
-            updates: { updatedRange: "'Nhật ký quỹ'!A3:L3" },
-          }),
-          { status: 200 },
-        );
-      }
-
-      // 4. Post-write readback verification
-      if (url.includes(encodeURIComponent("'Nhật ký quỹ'!A3:L3"))) {
-        return new Response(
-          JSON.stringify({
-            values: [['KNA-QCC-LIVE-001', '2026-12-15', 'KNA', 'QCC-01']],
-          }),
-          { status: 200 },
-        );
-      }
-
-      return new Response('{}', { status: 404 });
-    }) as unknown as typeof fetch;
+  it('executes full 21-col targeted values:batchUpdate + formula protection + deep post-write verification when Live write is explicitly enabled in mock', async () => {
+    const mock = createRealisticMockGoogleSheetsServer();
 
     const liveWorkspace = {
       ...DEMO_WORKSPACE,
@@ -677,7 +631,7 @@ describe('V3.0 Part 1 — Google Sheets 4 Sources & Server-Side Safe Writeback (
         ...DEMO_WORKSPACE.driveLinks,
         shared_fund: {
           label: 'KNA_Quy_chi_chung',
-          url: 'https://docs.google.com/spreadsheets/d/1TestLiveFundSheet123456789/edit',
+          url: mock.commonFundSheetUrl,
           fileType: 'spreadsheet' as const,
         },
       },
@@ -694,21 +648,24 @@ describe('V3.0 Part 1 — Google Sheets 4 Sources & Server-Side Safe Writeback (
         entryCode: 'QCC-01',
         date: '2026-12-15',
         entityId: 'KNA',
-        category: 'VPP',
+        txType: 'Chi',
+        expenseGroup: 'Văn phòng phẩm',
         vendor: 'Thiên Long',
         description: 'Mua mực in',
         amount: 650_000,
-        paymentStatus: 'paid',
+        paymentSource: 'Tiền quỹ',
+        beneficiaryUnit: 'Hành chính',
       },
-      deps: { fetchImpl: mockFetch, allowLiveWriteOverride: true },
+      deps: { fetchImpl: mock.fetchImpl, allowLiveWriteOverride: true },
     });
 
     expect(res.ok).toBe(true);
     expect(res.status).toBe('synced');
     expect(res.readbackVerified).toBe(true);
     expect(res.sandboxMode).toBe(false);
-    expect(res.updatedRange).toBe("'Nhật ký quỹ'!A3:L3");
-    expect(res.protectedColumnsSkipped).toContain(11);
-    expect(calls.length).toBe(4);
+    expect(res.sheetFixedRowId).toBe('Q-000001');
+    expect(res.updatedRange).toBe("'Nhật ký quỹ'!B8:Q8");
+    expect(mock.forbiddenAppendAttempts).toHaveLength(0);
+    expect(mock.protectedColumnOverwriteAttempts).toHaveLength(0);
   });
 });

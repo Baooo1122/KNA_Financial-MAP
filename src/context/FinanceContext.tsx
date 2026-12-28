@@ -183,7 +183,26 @@ import {
   saveLiveRetainerRenewal,
   saveLiveMemberInviteRequest,
   saveLiveReconciliationOverride,
+  subscribeLiveStockPortfolio,
+  saveLiveStockTransaction,
+  saveLiveStockClosingPrice,
+  saveLiveInvestmentAccount,
+  upsertLiveSheetSyncLedgerRecord,
 } from '../lib/firestoreStore.ts';
+import {
+  COMMON_FUND_TX_TYPES,
+  COMMON_FUND_EXPENSE_GROUPS,
+  COMMON_FUND_BENEFICIARY_UNITS,
+  COMMON_FUND_VOUCHER_STATUSES,
+  normalizeCommonFundPaymentSource,
+  type CommonFundBeneficiaryUnit,
+  type CommonFundExpenseGroup,
+  type CommonFundOperationKind,
+  type CommonFundPaymentSource,
+  type CommonFundTxType,
+  type CommonFundVoucherStatus,
+} from '../domain/commonFundSchema.ts';
+import { INVESTMENT_TAB_DEFAULT_TITLES } from '../domain/investmentSheetsSchema.ts';
 import {
   buildDefaultKnaApprovalPolicies,
   buildDemoV22AccessRequests,
@@ -247,6 +266,17 @@ import {
   shiftMonthKey,
 } from '../domain/managementReportEngine.ts';
 import type { SerializedLiveSheetPayload } from '../server/syncOrchestrator.ts';
+import {
+  DEMO_INVESTMENT_ACCOUNTS,
+  DEMO_PORTFOLIO_HISTORY_SNAPSHOTS,
+  DEMO_STOCK_CLOSING_PRICES,
+  DEMO_STOCK_TRANSACTIONS,
+  validateStockTransactionDraft,
+  type InvestmentAccountRecord,
+  type PortfolioHistorySnapshot,
+  type StockClosingPriceRecord,
+  type StockTransactionRecord,
+} from '../domain/stockPortfolioEngine.ts';
 import {
   acceptContractLeadInvitation,
   applyLeadCollectionDateUpdate,
@@ -400,6 +430,10 @@ interface DemoPersistedSnapshot {
   memberInviteRequests?: MemberInviteRequestByLead[];
   projectReminderSettings?: ProjectReminderSettings;
   reconciliationOverrides?: ReconciliationAllocationOverride[];
+  stockTransactions?: StockTransactionRecord[];
+  stockClosingPrices?: StockClosingPriceRecord[];
+  investmentAccounts?: InvestmentAccountRecord[];
+  portfolioHistorySnapshots?: PortfolioHistorySnapshot[];
 }
 
 const DEMO_STORAGE_KEY = 'kna_finance_hub_v3_demo_snapshot';
@@ -764,6 +798,18 @@ function loadInitialDemoSnapshot(): DemoPersistedSnapshot {
                 ? parsed.memberInviteRequests
                 : bundle.memberInviteRequests,
               projectReminderSettings: parsed.projectReminderSettings ?? bundle.projectReminderSettings,
+              stockTransactions: Array.isArray(parsed.stockTransactions)
+                ? parsed.stockTransactions
+                : structuredClone(DEMO_STOCK_TRANSACTIONS),
+              stockClosingPrices: Array.isArray(parsed.stockClosingPrices)
+                ? parsed.stockClosingPrices
+                : structuredClone(DEMO_STOCK_CLOSING_PRICES),
+              investmentAccounts: Array.isArray(parsed.investmentAccounts)
+                ? parsed.investmentAccounts
+                : structuredClone(DEMO_INVESTMENT_ACCOUNTS),
+              portfolioHistorySnapshots: Array.isArray(parsed.portfolioHistorySnapshots)
+                ? parsed.portfolioHistorySnapshots
+                : structuredClone(DEMO_PORTFOLIO_HISTORY_SNAPSHOTS),
             };
           })(),
         };
@@ -817,6 +863,10 @@ function loadInitialDemoSnapshot(): DemoPersistedSnapshot {
     retainerRenewals: demoProjectBundle.retainerRenewals,
     memberInviteRequests: demoProjectBundle.memberInviteRequests,
     projectReminderSettings: demoProjectBundle.projectReminderSettings,
+    stockTransactions: structuredClone(DEMO_STOCK_TRANSACTIONS),
+    stockClosingPrices: structuredClone(DEMO_STOCK_CLOSING_PRICES),
+    investmentAccounts: structuredClone(DEMO_INVESTMENT_ACCOUNTS),
+    portfolioHistorySnapshots: structuredClone(DEMO_PORTFOLIO_HISTORY_SNAPSHOTS),
   };
 }
 
@@ -1101,14 +1151,28 @@ interface FinanceContextValue {
   createCommonFundExpenseWithSheetSync: (input: {
     date: string;
     entityId: string;
-    category: string;
+    operationKind?: CommonFundOperationKind;
+    txType?: CommonFundTxType;
+    expenseGroup?: CommonFundExpenseGroup;
+    category?: string;
     vendor: string;
     description: string;
     amount: number;
-    paymentStatus: 'paid' | 'pending';
+    paymentSource?: CommonFundPaymentSource | 'Tôi ứng trước';
+    beneficiaryUnit?: CommonFundBeneficiaryUnit;
+    voucherLink?: string;
+    counterStatementKey?: string;
+    originalTxId?: string;
+    voucherStatus?: CommonFundVoucherStatus;
+    paymentStatus?: 'paid' | 'pending';
     note?: string;
   }) => Promise<{ ok: boolean; record?: ExpenseRecord; message: string }>;
   retryCommonFundSheetWrite: (expenseId: string) => Promise<{ ok: boolean; message: string }>;
+  canConfirmCommonFundVoucher: boolean;
+  updateCommonFundVoucherStatus: (
+    expenseId: string,
+    nextStatus: CommonFundVoucherStatus,
+  ) => Promise<{ ok: boolean; message: string }>;
   createInvestmentWithSheetSync: (input: {
     date: string;
     entityId: string;
@@ -1252,6 +1316,23 @@ interface FinanceContextValue {
   getForecastChangeMinBalanceImpact: (
     change: CollectionForecastChange,
   ) => ForecastChangeMinBalanceImpact;
+  // V3.0 Section 11: KNA_Dau_tu Stock Portfolio & Accounts
+  stockTransactions: StockTransactionRecord[];
+  stockClosingPrices: StockClosingPriceRecord[];
+  investmentAccounts: InvestmentAccountRecord[];
+  portfolioHistorySnapshots: PortfolioHistorySnapshot[];
+  addStockTransaction: (
+    draft: Omit<StockTransactionRecord, 'id' | 'knaRowId' | 'updatedAt'>,
+  ) => Promise<{ ok: boolean; message: string }>;
+  retryStockTransactionSheetWrite: (txId: string) => Promise<{ ok: boolean; message: string }>;
+  upsertStockClosingPrice: (
+    price: StockClosingPriceRecord,
+  ) => Promise<{ ok: boolean; message: string }>;
+  retryClosingPriceSheetWrite: (ticker: string) => Promise<{ ok: boolean; message: string }>;
+  addInvestmentAccount: (
+    draft: Omit<InvestmentAccountRecord, 'id' | 'updatedAt'>,
+  ) => Promise<{ ok: boolean; message: string }>;
+  retryInvestmentAccountSheetWrite: (accountId: string) => Promise<{ ok: boolean; message: string }>;
   createProjectTask: (input: {
     projectId: string;
     title: string;
@@ -1415,8 +1496,26 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     setActiveReconciliationTarget(null);
   }, []);
 
+  const canWriteInvestmentsRef = useRef(false);
+  const canWriteCommonFundRef = useRef(false);
+
   const openQuickEntry = useCallback((defaultMode: QuickEntryMode = 'expense') => {
-    setQuickEntryDefaultMode(defaultMode);
+    const safeMode: QuickEntryMode =
+      defaultMode === 'investment' && !canWriteInvestmentsRef.current
+        ? 'expense'
+        : defaultMode;
+    if (defaultMode === 'investment' && !canWriteInvestmentsRef.current && !canWriteCommonFundRef.current) {
+      setToasts((prev) => [
+        ...prev,
+        {
+          id: `t-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          tone: 'error',
+          message: 'Tài khoản của bạn không có quyền nhập liệu Đầu tư tài chính.',
+        },
+      ]);
+      return;
+    }
+    setQuickEntryDefaultMode(safeMode);
     setQuickEntryOpen(true);
   }, []);
 
@@ -5213,6 +5312,9 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       draft: QuickInvestmentDraft,
       options: { pushToSheet: boolean },
     ): Promise<QuickEntrySaveResult<InvestmentRecord>> => {
+      if (!canWriteInvestmentsRef.current) {
+        throw new Error('Tài khoản hiện tại không có quyền ghi nghiệp vụ Đầu tư tài chính.');
+      }
       if (!draft.entityId) {
         throw new Error('Thiếu pháp nhân đầu tư.');
       }
@@ -6911,6 +7013,68 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         ? liveRetainerRenewals
         : demoState.retainerRenewals ?? defaultDemoProjectBundle.retainerRenewals,
     [mode, liveRetainerRenewals, demoState.retainerRenewals, defaultDemoProjectBundle.retainerRenewals],
+  );
+
+  // V3.1: KNA_Dau_tu Stock Portfolio State — Live đồng bộ trực tiếp Firestore (stock_transactions, stock_closing_prices, investment_accounts)
+  // kết hợp đồng bộ đọc lại khi reload/đăng nhập lại; tuyệt đối cô lập nếu tài khoản không có quyền Đầu tư.
+  const [liveStockTransactions, setLiveStockTransactions] = useState<StockTransactionRecord[]>([]);
+  const [liveStockClosingPrices, setLiveStockClosingPrices] = useState<StockClosingPriceRecord[]>([]);
+  const [liveInvestmentAccounts, setLiveInvestmentAccounts] = useState<InvestmentAccountRecord[]>([]);
+  const [livePortfolioSnapshots] = useState<PortfolioHistorySnapshot[]>([]);
+
+  useEffect(() => {
+    if (mode !== 'live' || !liveUser || !liveUserActive) {
+      setLiveStockTransactions([]);
+      setLiveStockClosingPrices([]);
+      setLiveInvestmentAccounts([]);
+      return;
+    }
+    const member = liveV22Members.find((m) => m.uid === liveUser.uid) ?? null;
+    const isolation = resolveMemberDataIsolation(member);
+    if (!isolation.canReadInvestments && liveUser.role !== 'admin') {
+      setLiveStockTransactions([]);
+      setLiveStockClosingPrices([]);
+      setLiveInvestmentAccounts([]);
+      return;
+    }
+    const unsub = subscribeLiveStockPortfolio({
+      onStockTransactions: (items) => setLiveStockTransactions(items),
+      onStockClosingPrices: (items) => setLiveStockClosingPrices(items),
+      onInvestmentAccounts: (items) => setLiveInvestmentAccounts(items),
+    });
+    return unsub;
+  }, [mode, liveUser, liveUserActive, liveV22Members]);
+
+  const stockTransactions = useMemo<StockTransactionRecord[]>(
+    () =>
+      mode === 'live'
+        ? liveStockTransactions
+        : demoState.stockTransactions ?? DEMO_STOCK_TRANSACTIONS,
+    [mode, liveStockTransactions, demoState.stockTransactions],
+  );
+
+  const stockClosingPrices = useMemo<StockClosingPriceRecord[]>(
+    () =>
+      mode === 'live'
+        ? liveStockClosingPrices
+        : demoState.stockClosingPrices ?? DEMO_STOCK_CLOSING_PRICES,
+    [mode, liveStockClosingPrices, demoState.stockClosingPrices],
+  );
+
+  const investmentAccounts = useMemo<InvestmentAccountRecord[]>(
+    () =>
+      mode === 'live'
+        ? liveInvestmentAccounts
+        : demoState.investmentAccounts ?? DEMO_INVESTMENT_ACCOUNTS,
+    [mode, liveInvestmentAccounts, demoState.investmentAccounts],
+  );
+
+  const portfolioHistorySnapshots = useMemo<PortfolioHistorySnapshot[]>(
+    () =>
+      mode === 'live'
+        ? livePortfolioSnapshots
+        : demoState.portfolioHistorySnapshots ?? DEMO_PORTFOLIO_HISTORY_SNAPSHOTS,
+    [mode, livePortfolioSnapshots, demoState.portfolioHistorySnapshots],
   );
 
   const memberInviteRequests = useMemo<MemberInviteRequestByLead[]>(
@@ -9537,6 +9701,645 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     [activeV22Member],
   );
 
+  canWriteInvestmentsRef.current = dataIsolation.canWriteInvestments;
+  canWriteCommonFundRef.current = dataIsolation.canWriteCommonFund;
+
+  const patchStockTransactionSheetState = useCallback(
+    async (txId: string, patch: Partial<StockTransactionRecord>) => {
+      if (mode === 'live') {
+        const target = liveStockTransactions.find((item) => item.id === txId);
+        if (!target) return;
+        const updated: StockTransactionRecord = {
+          ...target,
+          ...patch,
+          updatedAt: new Date().toISOString(),
+        };
+        setLiveStockTransactions((prev) => prev.map((item) => (item.id === txId ? updated : item)));
+        try {
+          await saveLiveStockTransaction(updated);
+        } catch (err) {
+          console.warn('Không thể cập nhật trạng thái đồng bộ giao dịch cổ phiếu lên Firestore:', err);
+        }
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          stockTransactions: (prev.stockTransactions ?? DEMO_STOCK_TRANSACTIONS).map((item) =>
+            item.id === txId ? { ...item, ...patch, updatedAt: new Date().toISOString() } : item,
+          ),
+        }));
+      }
+    },
+    [mode, liveStockTransactions],
+  );
+
+  const dispatchStockTransactionSheetWrite = useCallback(
+    async (record: StockTransactionRecord): Promise<{ ok: boolean; message: string }> => {
+      if (!activeV22Member) {
+        return { ok: false, message: 'Không xác định được tài khoản đang thực hiện.' };
+      }
+      if (record.sheetRetryLocked || record.sheetWriteStatus === 'needs_reconciliation') {
+        const msg =
+          'Giao dịch cổ phiếu đang ở trạng thái Cần đối chiếu và đã khóa gửi lại để tránh ghi trùng.';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+
+      const idempotencyKey =
+        record.sheetWriteIdempotencyKey || `stk-idem-${record.knaRowId || record.id}`;
+      const targetTab = INVESTMENT_TAB_DEFAULT_TITLES.stock_transactions;
+      const sheetUrl =
+        workspace.driveLinks?.investment?.url || workspace.driveLinks?.finance?.url || '';
+
+      await patchStockTransactionSheetState(record.id, {
+        sheetWriteIdempotencyKey: idempotencyKey,
+        sheetTargetFile: 'KNA_Dau_tu',
+        sheetTargetTab: targetTab,
+        sheetWriteStatus: 'pending_sync',
+        sheetWriteError: undefined,
+      });
+
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (mode === 'live') {
+          const idToken = await getCurrentFirebaseIdToken().catch(() => null);
+          if (idToken) headers.Authorization = `Bearer ${idToken}`;
+          const sheetsToken = getSheetsAccessToken();
+          if (sheetsToken) headers['X-Google-Sheets-Token'] = sheetsToken;
+        }
+
+        const resp = await fetch('/api/sheets/write/stock-transaction', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            mode,
+            actor: activeV22Member,
+            workspace,
+            payload: {
+              idempotencyKey,
+              businessId: record.knaRowId,
+              record,
+              sheetUrl,
+              tabName: targetTab,
+            },
+          }),
+        });
+
+        const data = (await resp.json()) as {
+          ok?: boolean;
+          status?: StockTransactionRecord['sheetWriteStatus'];
+          updatedRange?: string;
+          readbackVerified?: boolean;
+          retryLocked?: boolean;
+          sandboxMode?: boolean;
+          attempts?: number;
+          syncedAt?: string;
+          message?: string;
+        };
+
+        const finalStatus: StockTransactionRecord['sheetWriteStatus'] =
+          data.status ?? (resp.ok && data.ok && data.readbackVerified ? 'synced' : 'write_error');
+        await patchStockTransactionSheetState(record.id, {
+          sheetWriteStatus: finalStatus,
+          sheetUpdatedRange: data.updatedRange,
+          sheetReadbackVerified: Boolean(data.readbackVerified),
+          sheetRetryLocked: Boolean(data.retryLocked) || finalStatus === 'needs_reconciliation',
+          sheetSandboxMode: Boolean(data.sandboxMode),
+          sheetWriteAttempts: data.attempts ?? (record.sheetWriteAttempts ?? 0) + 1,
+          sheetSyncedAt: data.syncedAt,
+          sheetWriteError:
+            finalStatus === 'write_error' || finalStatus === 'needs_reconciliation'
+              ? data.message
+              : undefined,
+        });
+
+        if (mode === 'live') {
+          void upsertLiveSheetSyncLedgerRecord({
+            idempotencyKey,
+            businessId: record.knaRowId,
+            targetFile: 'KNA_Dau_tu',
+            targetTab,
+            status: finalStatus,
+            updatedRange: data.updatedRange,
+            readbackVerified: Boolean(data.readbackVerified),
+            retryLocked: Boolean(data.retryLocked) || finalStatus === 'needs_reconciliation',
+            attempts: data.attempts ?? (record.sheetWriteAttempts ?? 0) + 1,
+            actorUid: activeV22Member.uid,
+            actorEmail: activeV22Member.email,
+            lastError:
+              finalStatus === 'write_error' || finalStatus === 'needs_reconciliation'
+                ? data.message
+                : undefined,
+            syncedAt: data.syncedAt,
+          }).catch(() => {});
+        }
+
+        notify(
+          finalStatus === 'synced'
+            ? 'success'
+            : finalStatus === 'pending_sync' || finalStatus === 'saved_local'
+              ? 'info'
+              : 'error',
+          data.message || 'Đã xử lý đồng bộ giao dịch cổ phiếu về KNA_Dau_tu.',
+        );
+        return {
+          ok: finalStatus === 'synced' || finalStatus === 'pending_sync' || finalStatus === 'saved_local',
+          message: data.message || 'Đã xử lý đồng bộ giao dịch cổ phiếu.',
+        };
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? `Đã lưu tạm trên hệ thống nhưng chưa đồng bộ được Google Sheets (${err.message}).`
+            : 'Đã lưu tạm trên hệ thống nhưng không kết nối được máy chủ đồng bộ KNA_Dau_tu.';
+        await patchStockTransactionSheetState(record.id, {
+          sheetWriteStatus: 'write_error',
+          sheetWriteAttempts: (record.sheetWriteAttempts ?? 0) + 1,
+          sheetWriteError: msg,
+        });
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+    },
+    [activeV22Member, mode, workspace, patchStockTransactionSheetState, notify],
+  );
+
+  const addStockTransaction = useCallback(
+    async (draft: Omit<StockTransactionRecord, 'id' | 'knaRowId' | 'updatedAt'>) => {
+      if (!dataIsolation.canWriteInvestments) {
+        const msg = 'Tài khoản hiện tại không được cấp quyền nhập giao dịch đầu tư (KNA_Dau_tu).';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+      const check = validateStockTransactionDraft({
+        draft,
+        existingTransactions: stockTransactions,
+      });
+      if (!check.ok) {
+        notify('error', check.message);
+        return check;
+      }
+      const now = new Date().toISOString();
+      const knaRowId = `KNA-STK-${Date.now().toString(36).toUpperCase().slice(-6)}`;
+      const idempotencyKey = `stk-idem-${knaRowId}`;
+      const record: StockTransactionRecord = {
+        ...draft,
+        id: `stx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        knaRowId,
+        ticker: draft.ticker.trim().toUpperCase(),
+        createdByUid: currentUser.uid,
+        updatedAt: now,
+        sheetWriteStatus: 'saved_local',
+        sheetWriteIdempotencyKey: idempotencyKey,
+        sheetTargetFile: 'KNA_Dau_tu',
+        sheetTargetTab: INVESTMENT_TAB_DEFAULT_TITLES.stock_transactions,
+        sheetWriteAttempts: 0,
+        sheetReadbackVerified: false,
+      };
+      if (mode === 'live') {
+        setLiveStockTransactions((prev) => [record, ...prev]);
+        try {
+          await saveLiveStockTransaction(record);
+        } catch (err) {
+          setLiveStockTransactions((prev) => prev.filter((item) => item.id !== record.id));
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Không thể lưu giao dịch cổ phiếu lên cơ sở dữ liệu.';
+          notify('error', msg);
+          return { ok: false, message: msg };
+        }
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          stockTransactions: [record, ...(prev.stockTransactions ?? DEMO_STOCK_TRANSACTIONS)],
+        }));
+      }
+      return dispatchStockTransactionSheetWrite(record);
+    },
+    [
+      dataIsolation.canWriteInvestments,
+      stockTransactions,
+      currentUser.uid,
+      mode,
+      notify,
+      dispatchStockTransactionSheetWrite,
+    ],
+  );
+
+  const retryStockTransactionSheetWrite = useCallback(
+    async (txId: string) => {
+      const target = stockTransactions.find((item) => item.id === txId);
+      if (!target) {
+        return { ok: false, message: 'Không tìm thấy giao dịch cổ phiếu cần thử lại đồng bộ.' };
+      }
+      return dispatchStockTransactionSheetWrite(target);
+    },
+    [stockTransactions, dispatchStockTransactionSheetWrite],
+  );
+
+  const patchClosingPriceSheetState = useCallback(
+    async (ticker: string, patch: Partial<StockClosingPriceRecord>) => {
+      const normalizedTicker = ticker.trim().toUpperCase();
+      if (mode === 'live') {
+        const target = liveStockClosingPrices.find(
+          (item) => item.ticker.toUpperCase() === normalizedTicker,
+        );
+        if (!target) return;
+        const updated: StockClosingPriceRecord = { ...target, ...patch };
+        setLiveStockClosingPrices((prev) =>
+          prev.map((item) =>
+            item.ticker.toUpperCase() === normalizedTicker ? updated : item,
+          ),
+        );
+        try {
+          await saveLiveStockClosingPrice(updated);
+        } catch (err) {
+          console.warn('Không thể cập nhật trạng thái đồng bộ giá đóng cửa lên Firestore:', err);
+        }
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          stockClosingPrices: (prev.stockClosingPrices ?? DEMO_STOCK_CLOSING_PRICES).map((item) =>
+            item.ticker.toUpperCase() === normalizedTicker ? { ...item, ...patch } : item,
+          ),
+        }));
+      }
+    },
+    [mode, liveStockClosingPrices],
+  );
+
+  const dispatchClosingPriceSheetWrite = useCallback(
+    async (record: StockClosingPriceRecord): Promise<{ ok: boolean; message: string }> => {
+      if (!activeV22Member) {
+        return { ok: false, message: 'Không xác định được tài khoản đang thực hiện.' };
+      }
+      if (record.sheetRetryLocked || record.sheetWriteStatus === 'needs_reconciliation') {
+        const msg = 'Dòng giá đóng cửa đang Cần đối chiếu và đã khóa gửi lại.';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+      const idempotencyKey =
+        record.sheetWriteIdempotencyKey ||
+        `price-idem-${record.ticker}-${record.priceDate || referenceDateISO}-${Date.now().toString(36)}`;
+      const targetTab = INVESTMENT_TAB_DEFAULT_TITLES.closing_prices;
+      const sheetUrl =
+        workspace.driveLinks?.investment?.url || workspace.driveLinks?.finance?.url || '';
+
+      await patchClosingPriceSheetState(record.ticker, {
+        sheetWriteIdempotencyKey: idempotencyKey,
+        sheetTargetFile: 'KNA_Dau_tu',
+        sheetTargetTab: targetTab,
+        sheetWriteStatus: 'pending_sync',
+        sheetWriteError: undefined,
+      });
+
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (mode === 'live') {
+          const idToken = await getCurrentFirebaseIdToken().catch(() => null);
+          if (idToken) headers.Authorization = `Bearer ${idToken}`;
+          const sheetsToken = getSheetsAccessToken();
+          if (sheetsToken) headers['X-Google-Sheets-Token'] = sheetsToken;
+        }
+        const resp = await fetch('/api/sheets/write/closing-price', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            mode,
+            actor: activeV22Member,
+            workspace,
+            payload: {
+              idempotencyKey,
+              businessId: `PRICE-${record.ticker}-${record.priceDate || referenceDateISO}`,
+              record: {
+                ...record,
+                priceDate: record.priceDate || referenceDateISO,
+              },
+              entityId: workspace.entities[0]?.id || 'KNA-HOLDINGS',
+              sheetUrl,
+              tabName: targetTab,
+            },
+          }),
+        });
+        const data = (await resp.json()) as {
+          ok?: boolean;
+          status?: StockClosingPriceRecord['sheetWriteStatus'];
+          updatedRange?: string;
+          readbackVerified?: boolean;
+          retryLocked?: boolean;
+          sandboxMode?: boolean;
+          attempts?: number;
+          syncedAt?: string;
+          message?: string;
+        };
+        const finalStatus: StockClosingPriceRecord['sheetWriteStatus'] =
+          data.status ?? (resp.ok && data.ok && data.readbackVerified ? 'synced' : 'write_error');
+        await patchClosingPriceSheetState(record.ticker, {
+          sheetWriteStatus: finalStatus,
+          sheetUpdatedRange: data.updatedRange,
+          sheetReadbackVerified: Boolean(data.readbackVerified),
+          sheetRetryLocked: Boolean(data.retryLocked) || finalStatus === 'needs_reconciliation',
+          sheetSandboxMode: Boolean(data.sandboxMode),
+          sheetWriteAttempts: data.attempts ?? (record.sheetWriteAttempts ?? 0) + 1,
+          sheetSyncedAt: data.syncedAt,
+          sheetWriteError:
+            finalStatus === 'write_error' || finalStatus === 'needs_reconciliation'
+              ? data.message
+              : undefined,
+        });
+        notify(
+          finalStatus === 'synced'
+            ? 'success'
+            : finalStatus === 'pending_sync' || finalStatus === 'saved_local'
+              ? 'info'
+              : 'error',
+          data.message || `Đã xử lý đồng bộ giá đóng cửa ${record.ticker}.`,
+        );
+        return {
+          ok: finalStatus === 'synced' || finalStatus === 'pending_sync' || finalStatus === 'saved_local',
+          message: data.message || 'Đã cập nhật giá đóng cửa.',
+        };
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? `Đã lưu tạm giá đóng cửa nhưng chưa đồng bộ được Google Sheets (${err.message}).`
+            : 'Không thể kết nối dịch vụ đồng bộ tab Giá đóng cửa.';
+        await patchClosingPriceSheetState(record.ticker, {
+          sheetWriteStatus: 'write_error',
+          sheetWriteAttempts: (record.sheetWriteAttempts ?? 0) + 1,
+          sheetWriteError: msg,
+        });
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+    },
+    [activeV22Member, mode, workspace, referenceDateISO, patchClosingPriceSheetState, notify],
+  );
+
+  const upsertStockClosingPrice = useCallback(
+    async (price: StockClosingPriceRecord) => {
+      if (!dataIsolation.canWriteInvestments) {
+        const msg = 'Tài khoản hiện tại không có quyền cập nhật giá đóng cửa.';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+      const ticker = price.ticker.trim().toUpperCase();
+      if (!ticker) return { ok: false, message: 'Mã cổ phiếu không được để trống.' };
+      if (price.closePrice !== null && (!Number.isFinite(price.closePrice) || price.closePrice <= 0)) {
+        return { ok: false, message: 'Giá đóng cửa phải lớn hơn 0.' };
+      }
+      const priceDate = price.priceDate || referenceDateISO;
+      const normalized: StockClosingPriceRecord = {
+        ...price,
+        ticker,
+        priceDate,
+        sheetWriteStatus: 'saved_local',
+        sheetWriteIdempotencyKey: `price-idem-${ticker}-${priceDate}-${Date.now().toString(36)}`,
+        sheetTargetFile: 'KNA_Dau_tu',
+        sheetTargetTab: INVESTMENT_TAB_DEFAULT_TITLES.closing_prices,
+        sheetWriteAttempts: 0,
+        sheetReadbackVerified: false,
+      };
+      if (mode === 'live') {
+        setLiveStockClosingPrices((prev) => [
+          normalized,
+          ...prev.filter((p) => p.ticker.toUpperCase() !== ticker),
+        ]);
+        try {
+          await saveLiveStockClosingPrice(normalized);
+        } catch (err) {
+          const msg =
+            err instanceof Error ? err.message : 'Không thể lưu giá đóng cửa lên cơ sở dữ liệu.';
+          notify('error', msg);
+          return { ok: false, message: msg };
+        }
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          stockClosingPrices: [
+            normalized,
+            ...(prev.stockClosingPrices ?? DEMO_STOCK_CLOSING_PRICES).filter(
+              (p) => p.ticker.toUpperCase() !== ticker,
+            ),
+          ],
+        }));
+      }
+      return dispatchClosingPriceSheetWrite(normalized);
+    },
+    [
+      dataIsolation.canWriteInvestments,
+      referenceDateISO,
+      mode,
+      notify,
+      dispatchClosingPriceSheetWrite,
+    ],
+  );
+
+  const retryClosingPriceSheetWrite = useCallback(
+    async (ticker: string) => {
+      const target = stockClosingPrices.find(
+        (p) => p.ticker.toUpperCase() === ticker.trim().toUpperCase(),
+      );
+      if (!target) {
+        return { ok: false, message: 'Không tìm thấy dòng giá đóng cửa cần thử lại.' };
+      }
+      return dispatchClosingPriceSheetWrite(target);
+    },
+    [stockClosingPrices, dispatchClosingPriceSheetWrite],
+  );
+
+  const patchInvestmentAccountSheetState = useCallback(
+    async (accountId: string, patch: Partial<InvestmentAccountRecord>) => {
+      if (mode === 'live') {
+        const target = liveInvestmentAccounts.find((item) => item.id === accountId);
+        if (!target) return;
+        const updated: InvestmentAccountRecord = {
+          ...target,
+          ...patch,
+          updatedAt: new Date().toISOString(),
+        };
+        setLiveInvestmentAccounts((prev) =>
+          prev.map((item) => (item.id === accountId ? updated : item)),
+        );
+        try {
+          await saveLiveInvestmentAccount(updated);
+        } catch (err) {
+          console.warn('Không thể cập nhật trạng thái đồng bộ tài khoản đầu tư lên Firestore:', err);
+        }
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          investmentAccounts: (prev.investmentAccounts ?? DEMO_INVESTMENT_ACCOUNTS).map((item) =>
+            item.id === accountId ? { ...item, ...patch, updatedAt: new Date().toISOString() } : item,
+          ),
+        }));
+      }
+    },
+    [mode, liveInvestmentAccounts],
+  );
+
+  const dispatchInvestmentAccountSheetWrite = useCallback(
+    async (record: InvestmentAccountRecord): Promise<{ ok: boolean; message: string }> => {
+      if (!activeV22Member) {
+        return { ok: false, message: 'Không xác định được tài khoản đang thực hiện.' };
+      }
+      if (record.sheetRetryLocked || record.sheetWriteStatus === 'needs_reconciliation') {
+        const msg = 'Tài khoản đầu tư đang Cần đối chiếu và đã khóa gửi lại.';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+      const idempotencyKey =
+        record.sheetWriteIdempotencyKey || `acc-idem-${record.accountCode}-${record.id}`;
+      const targetTab = INVESTMENT_TAB_DEFAULT_TITLES.investment_accounts;
+      const sheetUrl =
+        workspace.driveLinks?.investment?.url || workspace.driveLinks?.finance?.url || '';
+
+      await patchInvestmentAccountSheetState(record.id, {
+        sheetWriteIdempotencyKey: idempotencyKey,
+        sheetTargetFile: 'KNA_Dau_tu',
+        sheetTargetTab: targetTab,
+        sheetWriteStatus: 'pending_sync',
+        sheetWriteError: undefined,
+      });
+
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (mode === 'live') {
+          const idToken = await getCurrentFirebaseIdToken().catch(() => null);
+          if (idToken) headers.Authorization = `Bearer ${idToken}`;
+          const sheetsToken = getSheetsAccessToken();
+          if (sheetsToken) headers['X-Google-Sheets-Token'] = sheetsToken;
+        }
+        const resp = await fetch('/api/sheets/write/investment-account', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            mode,
+            actor: activeV22Member,
+            workspace,
+            payload: {
+              idempotencyKey,
+              businessId: record.id,
+              record,
+              sheetUrl,
+              tabName: targetTab,
+            },
+          }),
+        });
+        const data = (await resp.json()) as {
+          ok?: boolean;
+          status?: InvestmentAccountRecord['sheetWriteStatus'];
+          updatedRange?: string;
+          readbackVerified?: boolean;
+          retryLocked?: boolean;
+          sandboxMode?: boolean;
+          attempts?: number;
+          syncedAt?: string;
+          message?: string;
+        };
+        const finalStatus: InvestmentAccountRecord['sheetWriteStatus'] =
+          data.status ?? (resp.ok && data.ok && data.readbackVerified ? 'synced' : 'write_error');
+        await patchInvestmentAccountSheetState(record.id, {
+          sheetWriteStatus: finalStatus,
+          sheetUpdatedRange: data.updatedRange,
+          sheetReadbackVerified: Boolean(data.readbackVerified),
+          sheetRetryLocked: Boolean(data.retryLocked) || finalStatus === 'needs_reconciliation',
+          sheetSandboxMode: Boolean(data.sandboxMode),
+          sheetWriteAttempts: data.attempts ?? (record.sheetWriteAttempts ?? 0) + 1,
+          sheetSyncedAt: data.syncedAt,
+          sheetWriteError:
+            finalStatus === 'write_error' || finalStatus === 'needs_reconciliation'
+              ? data.message
+              : undefined,
+        });
+        notify(
+          finalStatus === 'synced'
+            ? 'success'
+            : finalStatus === 'pending_sync' || finalStatus === 'saved_local'
+              ? 'info'
+              : 'error',
+          data.message || `Đã xử lý đồng bộ tài khoản ${record.accountCode}.`,
+        );
+        return {
+          ok: finalStatus === 'synced' || finalStatus === 'pending_sync' || finalStatus === 'saved_local',
+          message: data.message || 'Đã xử lý tài khoản đầu tư.',
+        };
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? `Đã lưu tạm tài khoản nhưng chưa đồng bộ được Google Sheets (${err.message}).`
+            : 'Không thể kết nối dịch vụ đồng bộ tab Danh mục tài khoản.';
+        await patchInvestmentAccountSheetState(record.id, {
+          sheetWriteStatus: 'write_error',
+          sheetWriteAttempts: (record.sheetWriteAttempts ?? 0) + 1,
+          sheetWriteError: msg,
+        });
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+    },
+    [activeV22Member, mode, workspace, patchInvestmentAccountSheetState, notify],
+  );
+
+  const addInvestmentAccount = useCallback(
+    async (draft: Omit<InvestmentAccountRecord, 'id' | 'updatedAt'>) => {
+      if (!dataIsolation.canWriteInvestments) {
+        const msg = 'Tài khoản hiện tại không có quyền thêm tài khoản đầu tư.';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+      if (!draft.accountCode.trim() || !draft.brokerOrBank.trim()) {
+        return { ok: false, message: 'Vui lòng nhập mã tài khoản và tên công ty chứng khoán / ngân hàng.' };
+      }
+      const id = `inv_acc_${Date.now().toString(36)}`;
+      const accountCode = draft.accountCode.trim().toUpperCase();
+      const record: InvestmentAccountRecord = {
+        ...draft,
+        id,
+        accountCode,
+        brokerOrBank: draft.brokerOrBank.trim(),
+        updatedAt: new Date().toISOString(),
+        sheetWriteStatus: 'saved_local',
+        sheetWriteIdempotencyKey: `acc-idem-${accountCode}-${id}`,
+        sheetTargetFile: 'KNA_Dau_tu',
+        sheetTargetTab: INVESTMENT_TAB_DEFAULT_TITLES.investment_accounts,
+        sheetWriteAttempts: 0,
+        sheetReadbackVerified: false,
+      };
+      if (mode === 'live') {
+        setLiveInvestmentAccounts((prev) => [record, ...prev]);
+        try {
+          await saveLiveInvestmentAccount(record);
+        } catch (err) {
+          setLiveInvestmentAccounts((prev) => prev.filter((item) => item.id !== record.id));
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Không thể lưu tài khoản đầu tư lên cơ sở dữ liệu.';
+          notify('error', msg);
+          return { ok: false, message: msg };
+        }
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          investmentAccounts: [record, ...(prev.investmentAccounts ?? DEMO_INVESTMENT_ACCOUNTS)],
+        }));
+      }
+      return dispatchInvestmentAccountSheetWrite(record);
+    },
+    [dataIsolation.canWriteInvestments, mode, notify, dispatchInvestmentAccountSheetWrite],
+  );
+
+  const retryInvestmentAccountSheetWrite = useCallback(
+    async (accountId: string) => {
+      const target = investmentAccounts.find((item) => item.id === accountId);
+      if (!target) {
+        return { ok: false, message: 'Không tìm thấy tài khoản đầu tư cần thử lại.' };
+      }
+      return dispatchInvestmentAccountSheetWrite(target);
+    },
+    [investmentAccounts, dispatchInvestmentAccountSheetWrite],
+  );
+
   const evaluateTabAccess = useCallback(
     (tabId: SidebarTabId): TabAccessResult =>
       evaluateMemberTabAccess(activeV22Member, tabId, {
@@ -9667,22 +10470,69 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     [mode, liveExpenses],
   );
 
+  const canConfirmCommonFundVoucher = useMemo(() => {
+    if (!activeV22Member) return false;
+    if (isDesignatedRootAdminEmail(activeV22Member.email)) return true;
+    const access = evaluateTabAccess('common_fund');
+    return access.actions.includes('approve') || access.actions.includes('reconcile');
+  }, [activeV22Member, evaluateTabAccess]);
+
   const dispatchCommonFundServerWrite = useCallback(
     async (record: ExpenseRecord): Promise<{ ok: boolean; message: string }> => {
       if (!activeV22Member) {
         return { ok: false, message: 'Không xác định được tài khoản đang thực hiện.' };
       }
+      if (record.commonFundOperationKind === 'planned_unpaid') {
+        const msg =
+          'Khoản dự kiến chưa chi chỉ lưu tạm để theo dõi, không tự động ghi thành khoản chi thực tế vào Nhật ký quỹ.';
+        notify('info', msg);
+        return { ok: true, message: msg };
+      }
+      if (record.sheetRetryLocked || record.sheetWriteStatus === 'needs_reconciliation') {
+        const msg =
+          'Giao dịch đang ở trạng thái Cần đối chiếu và đã khóa gửi lại để tránh phát sinh dòng trùng trên Nhật ký quỹ.';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+
       const idempotencyKey =
         record.sheetWriteIdempotencyKey || `cf-idem-${record.knaRowId || record.id}`;
       const knaRowId = record.knaRowId || generateImmutableKnaRowId('CP');
       const targetTab = workspace.sheetTabNames?.commonFundJournal?.trim() || 'Nhật ký quỹ';
+      const txType: CommonFundTxType =
+        record.commonFundTxType &&
+        (COMMON_FUND_TX_TYPES as readonly string[]).includes(record.commonFundTxType)
+          ? (record.commonFundTxType as CommonFundTxType)
+          : 'Chi';
+      const expenseGroup: CommonFundExpenseGroup =
+        (COMMON_FUND_EXPENSE_GROUPS as readonly string[]).includes(record.category)
+          ? (record.category as CommonFundExpenseGroup)
+          : 'Khác';
+      const rawNormalizedSource = normalizeCommonFundPaymentSource(
+        record.commonFundPaymentSource ?? '',
+      );
+      const paymentSource: CommonFundPaymentSource =
+        rawNormalizedSource === 'Ứng hộ cá nhân' ? 'Ứng hộ cá nhân' : 'Tiền quỹ';
+      const beneficiaryUnit: CommonFundBeneficiaryUnit =
+        record.commonFundBeneficiaryUnit &&
+        (COMMON_FUND_BENEFICIARY_UNITS as readonly string[]).includes(
+          record.commonFundBeneficiaryUnit,
+        )
+          ? (record.commonFundBeneficiaryUnit as CommonFundBeneficiaryUnit)
+          : 'Chi phí chung';
+      const voucherStatus: CommonFundVoucherStatus =
+        canConfirmCommonFundVoucher &&
+        record.commonFundVoucherStatus &&
+        (COMMON_FUND_VOUCHER_STATUSES as readonly string[]).includes(record.commonFundVoucherStatus)
+          ? (record.commonFundVoucherStatus as CommonFundVoucherStatus)
+          : 'Chờ kiểm tra';
 
       await patchExpenseSheetState(record.id, {
         knaRowId,
         sheetWriteIdempotencyKey: idempotencyKey,
         sheetTargetFile: 'KNA_Quy_chi_chung',
         sheetTargetTab: targetTab,
-        sheetWriteStatus: 'saving',
+        sheetWriteStatus: 'pending_sync',
         sheetWriteError: undefined,
       });
 
@@ -9705,15 +10555,22 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
             payload: {
               idempotencyKey,
               knaRowId,
+              businessId: record.id,
               entryCode: record.code,
               date: record.incurredDate || record.dueDate || referenceDateISO,
               entityId: record.entityId,
-              category: record.category,
-              vendor: record.vendor,
+              txType,
               description: record.description,
+              expenseGroup,
               amount: record.plannedAmount,
-              paymentStatus: record.status === 'paid' ? 'paid' : 'pending',
+              vendor: record.vendor,
               note: record.unplannedReason || '',
+              paymentSource,
+              counterStatementKey: record.commonFundCounterStatementKey || '',
+              voucherLink: record.commonFundVoucherLink || '',
+              beneficiaryUnit,
+              originalTxId: record.commonFundOriginalTxId || '',
+              voucherStatus,
               sheetUrl: workspace.driveLinks?.shared_fund?.url || '',
               tabName: targetTab,
             },
@@ -9723,27 +10580,65 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         const data = (await resp.json()) as {
           ok?: boolean;
           status?: ExpenseRecord['sheetWriteStatus'];
+          sheetFixedRowId?: string;
           updatedRange?: string;
           readbackVerified?: boolean;
+          retryLocked?: boolean;
+          checkStatus?: string;
+          controlStatus?: string;
           sandboxMode?: boolean;
           attempts?: number;
           syncedAt?: string;
           message?: string;
         };
 
-        const finalStatus = data.status ?? (resp.ok && data.ok ? 'synced' : 'write_error');
+        const finalStatus: ExpenseRecord['sheetWriteStatus'] =
+          data.status ?? (resp.ok && data.ok && data.readbackVerified ? 'synced' : 'write_error');
         await patchExpenseSheetState(record.id, {
           sheetWriteStatus: finalStatus,
+          sheetFixedRowId: data.sheetFixedRowId || record.sheetFixedRowId,
           sheetUpdatedRange: data.updatedRange,
           sheetReadbackVerified: Boolean(data.readbackVerified),
+          sheetRetryLocked: Boolean(data.retryLocked) || finalStatus === 'needs_reconciliation',
+          sheetCheckStatus: data.checkStatus,
+          sheetControlStatus: data.controlStatus,
           sheetSandboxMode: Boolean(data.sandboxMode),
           sheetWriteAttempts: data.attempts ?? (record.sheetWriteAttempts ?? 0) + 1,
           sheetSyncedAt: data.syncedAt,
-          sheetWriteError: finalStatus === 'write_error' ? data.message : undefined,
+          sheetWriteError:
+            finalStatus === 'write_error' || finalStatus === 'needs_reconciliation'
+              ? data.message
+              : undefined,
         });
 
+        if (mode === 'live') {
+          void upsertLiveSheetSyncLedgerRecord({
+            idempotencyKey,
+            businessId: knaRowId,
+            sheetFixedRowId: data.sheetFixedRowId,
+            targetFile: 'KNA_Quy_chi_chung',
+            targetTab,
+            status: finalStatus,
+            updatedRange: data.updatedRange,
+            readbackVerified: Boolean(data.readbackVerified),
+            retryLocked: Boolean(data.retryLocked) || finalStatus === 'needs_reconciliation',
+            attempts: data.attempts ?? (record.sheetWriteAttempts ?? 0) + 1,
+            actorUid: activeV22Member.uid,
+            actorEmail: activeV22Member.email,
+            lastError:
+              finalStatus === 'write_error' || finalStatus === 'needs_reconciliation'
+                ? data.message
+                : undefined,
+            syncedAt: data.syncedAt,
+          }).catch(() => {});
+        }
+
         notify(
-          finalStatus === 'synced' ? 'success' : finalStatus === 'pending_sync' ? 'info' : 'error',
+          finalStatus === 'synced'
+            ? 'success'
+            : finalStatus === 'pending_sync' || finalStatus === 'saved_local'
+              ? 'info'
+              : 'error',
           data.message || 'Đã xử lý ghi Quỹ chung về Google Sheets.',
         );
         return {
@@ -9753,8 +10648,8 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       } catch (err) {
         const msg =
           err instanceof Error
-            ? `Lỗi kết nối khi ghi Google Sheets: ${err.message}`
-            : 'Không thể kết nối dịch vụ ghi Google Sheets.';
+            ? `Đã lưu tạm trên hệ thống nhưng lỗi kết nối khi ghi Google Sheets: ${err.message}`
+            : 'Đã lưu tạm nhưng không thể kết nối dịch vụ ghi Google Sheets.';
         await patchExpenseSheetState(record.id, {
           sheetWriteStatus: 'write_error',
           sheetWriteAttempts: (record.sheetWriteAttempts ?? 0) + 1,
@@ -9764,18 +10659,35 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, message: msg };
       }
     },
-    [activeV22Member, mode, workspace, referenceDateISO, patchExpenseSheetState, notify],
+    [
+      activeV22Member,
+      canConfirmCommonFundVoucher,
+      mode,
+      workspace,
+      referenceDateISO,
+      patchExpenseSheetState,
+      notify,
+    ],
   );
 
   const createCommonFundExpenseWithSheetSync = useCallback(
     async (input: {
       date: string;
       entityId: string;
-      category: string;
+      operationKind?: CommonFundOperationKind;
+      txType?: CommonFundTxType;
+      expenseGroup?: CommonFundExpenseGroup;
+      category?: string;
       vendor: string;
       description: string;
       amount: number;
-      paymentStatus: 'paid' | 'pending';
+      paymentSource?: CommonFundPaymentSource | 'Tôi ứng trước';
+      beneficiaryUnit?: CommonFundBeneficiaryUnit;
+      voucherLink?: string;
+      counterStatementKey?: string;
+      originalTxId?: string;
+      voucherStatus?: CommonFundVoucherStatus;
+      paymentStatus?: 'paid' | 'pending';
       note?: string;
     }) => {
       if (!dataIsolation.canWriteCommonFund) {
@@ -9790,12 +10702,48 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, message: msg };
       }
 
+      const operationKind: CommonFundOperationKind =
+        input.operationKind ??
+        (input.paymentStatus === 'pending' ? 'planned_unpaid' : 'actual_fund_expense');
+
+      const resolvedTxType: CommonFundTxType =
+        input.txType ??
+        (operationKind === 'advance_reimbursement'
+          ? 'Bù ứng hộ'
+          : operationKind === 'expense_refund'
+            ? 'Hoàn chi'
+            : 'Chi');
+
+      const inputNormalizedSource = normalizeCommonFundPaymentSource(input.paymentSource ?? '');
+      const normalizedPaymentSource: CommonFundPaymentSource =
+        operationKind === 'personal_advance_expense'
+          ? 'Ứng hộ cá nhân'
+          : operationKind === 'advance_reimbursement'
+            ? 'Tiền quỹ'
+            : inputNormalizedSource === 'Ứng hộ cá nhân'
+              ? 'Ứng hộ cá nhân'
+              : 'Tiền quỹ';
+
+      const resolvedExpenseGroup: CommonFundExpenseGroup =
+        input.expenseGroup ??
+        ((COMMON_FUND_EXPENSE_GROUPS as readonly string[]).includes(input.category || '')
+          ? (input.category as CommonFundExpenseGroup)
+          : 'Khác');
+
+      const resolvedBeneficiaryUnit: CommonFundBeneficiaryUnit =
+        input.beneficiaryUnit ?? 'Chi phí chung';
+
+      // Chỉ người có quyền xác nhận chứng từ mới được đặt cột Q khác "Chờ kiểm tra"
+      const resolvedVoucherStatus: CommonFundVoucherStatus =
+        canConfirmCommonFundVoucher && input.voucherStatus ? input.voucherStatus : 'Chờ kiểm tra';
+
       const now = new Date().toISOString();
       const txDate = isValidCalendarDate(input.date) ? input.date : referenceDateISO;
       const knaRowId = generateImmutableKnaRowId('CP');
       const idempotencyKey = `cf-idem-${knaRowId}`;
       const code = `QCC-${txDate.replace(/-/g, '').slice(2)}-${knaRowId.slice(-4)}`;
       const targetTab = workspace.sheetTabNames?.commonFundJournal?.trim() || 'Nhật ký quỹ';
+      const isPlannedOnly = operationKind === 'planned_unpaid';
 
       const record: ExpenseRecord = {
         id: buildDocIdFromKnaRowId('cp-sh', knaRowId),
@@ -9805,29 +10753,38 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         code,
         entityId: input.entityId,
         sourceRole: 'shared_fund',
-        department: 'Quỹ chi chung',
+        department: resolvedBeneficiaryUnit,
         vendor: input.vendor.trim() || 'Chi trực tiếp Quỹ chung',
-        category: input.category.trim() || 'Chi phí văn phòng & Quỹ chung',
+        category: resolvedExpenseGroup,
         description: input.description.trim(),
         incurredDate: txDate,
-        planType: 'unplanned',
+        planType: isPlannedOnly ? 'planned' : 'unplanned',
         recurrenceType: 'one_off',
         costBehavior: 'variable',
         dueDate: txDate,
         plannedAmount: amount,
-        incurredAmount: amount,
-        actualPaidAmount: input.paymentStatus === 'paid' ? amount : 0,
-        latestPaymentDate: input.paymentStatus === 'paid' ? txDate : undefined,
-        confirmedUnpaid: input.paymentStatus === 'pending',
+        incurredAmount: isPlannedOnly ? 0 : amount,
+        actualPaidAmount: isPlannedOnly ? 0 : amount,
+        latestPaymentDate: isPlannedOnly ? undefined : txDate,
+        confirmedUnpaid: isPlannedOnly,
         unplannedReason: input.note?.trim() || undefined,
-        status: input.paymentStatus === 'paid' ? 'paid' : 'pending',
+        status: isPlannedOnly ? 'pending' : 'paid',
         version: 1,
         updatedAt: now,
-        sheetWriteStatus: 'saving',
+        commonFundTxType: resolvedTxType,
+        commonFundPaymentSource: normalizedPaymentSource,
+        commonFundCounterStatementKey: input.counterStatementKey?.trim() || undefined,
+        commonFundVoucherLink: input.voucherLink?.trim() || undefined,
+        commonFundBeneficiaryUnit: resolvedBeneficiaryUnit,
+        commonFundOriginalTxId: input.originalTxId?.trim() || undefined,
+        commonFundVoucherStatus: resolvedVoucherStatus,
+        commonFundOperationKind: operationKind,
+        sheetWriteStatus: 'saved_local',
         sheetWriteIdempotencyKey: idempotencyKey,
         sheetTargetFile: 'KNA_Quy_chi_chung',
         sheetTargetTab: targetTab,
         sheetWriteAttempts: 0,
+        sheetReadbackVerified: false,
       };
 
       if (mode === 'live') {
@@ -9840,10 +10797,26 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         }));
       }
 
+      // QUY TẮC BẮT BUỘC V3.1.1: Khoản dự kiến chưa chi KHÔNG tự ghi vào Nhật ký quỹ
+      if (isPlannedOnly) {
+        const msg =
+          'Đã lưu khoản dự kiến chưa chi vào danh sách theo dõi (chưa ghi vào Nhật ký quỹ cho đến khi chi thực tế).';
+        notify('info', msg);
+        return { ok: true, record, message: msg };
+      }
+
       const writeRes = await dispatchCommonFundServerWrite(record);
       return { ok: writeRes.ok, record, message: writeRes.message };
     },
-    [dataIsolation.canWriteCommonFund, mode, referenceDateISO, workspace, dispatchCommonFundServerWrite, notify],
+    [
+      dataIsolation.canWriteCommonFund,
+      canConfirmCommonFundVoucher,
+      mode,
+      referenceDateISO,
+      workspace,
+      dispatchCommonFundServerWrite,
+      notify,
+    ],
   );
 
   const retryCommonFundSheetWrite = useCallback(
@@ -9852,9 +10825,46 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       if (!target) {
         return { ok: false, message: 'Không tìm thấy dòng chi tiêu Quỹ chung cần thử lại.' };
       }
+      if (target.commonFundOperationKind === 'planned_unpaid') {
+        return {
+          ok: false,
+          message: 'Khoản dự kiến chưa chi không thể gửi trực tiếp vào Nhật ký quỹ.',
+        };
+      }
+      if (target.sheetRetryLocked || target.sheetWriteStatus === 'needs_reconciliation') {
+        const msg =
+          'Dòng giao dịch đang Cần đối chiếu và đã khóa nút gửi lại. Vui lòng kiểm tra Google Sheets trước khi xử lý.';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
       return dispatchCommonFundServerWrite(target);
     },
-    [expenses, dispatchCommonFundServerWrite],
+    [expenses, dispatchCommonFundServerWrite, notify],
+  );
+
+  const updateCommonFundVoucherStatus = useCallback(
+    async (expenseId: string, nextStatus: CommonFundVoucherStatus) => {
+      if (!canConfirmCommonFundVoucher) {
+        const msg =
+          'Bạn không có quyền xác nhận chứng từ (cột Q). Chỉ người có quyền duyệt/đối soát Quỹ chung hoặc Root Admin được cập nhật.';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+      const target = expenses.find((e) => e.id === expenseId);
+      if (!target) {
+        return { ok: false, message: 'Không tìm thấy giao dịch Quỹ chung.' };
+      }
+      await patchExpenseSheetState(expenseId, {
+        commonFundVoucherStatus: nextStatus,
+        sheetControlStatus:
+          nextStatus === 'Đã xác nhận' && target.commonFundVoucherLink
+            ? 'Đã đủ điều kiện chứng từ'
+            : 'Đã ghi sổ',
+      });
+      notify('success', `Đã cập nhật Xác nhận chứng từ sang "${nextStatus}".`);
+      return { ok: true, message: `Đã cập nhật trạng thái chứng từ: ${nextStatus}` };
+    },
+    [canConfirmCommonFundVoucher, expenses, patchExpenseSheetState, notify],
   );
 
   const patchInvestmentSheetState = useCallback(
@@ -9886,17 +10896,24 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       if (!activeV22Member) {
         return { ok: false, message: 'Không xác định được tài khoản đang thực hiện.' };
       }
+      if (record.sheetRetryLocked || record.sheetWriteStatus === 'needs_reconciliation') {
+        const msg =
+          'Khoản tiền gửi đang Cần đối chiếu và đã khóa gửi lại để tránh ghi trùng vào tab Tiền gửi.';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
       const idempotencyKey =
-        record.sheetWriteIdempotencyKey || `inv-idem-${record.knaRowId || record.id}`;
+        record.sheetWriteIdempotencyKey || `td-idem-${record.knaRowId || record.id}`;
       const knaRowId = record.knaRowId || generateImmutableKnaRowId('DT');
-      const targetTab = workspace.sheetTabNames?.investments?.trim() || 'Đầu tư tài chính';
+      const targetTab =
+        workspace.sheetTabNames?.investments?.trim() || INVESTMENT_TAB_DEFAULT_TITLES.term_deposits;
 
       await patchInvestmentSheetState(record.id, {
         knaRowId,
         sheetWriteIdempotencyKey: idempotencyKey,
         sheetTargetFile: 'KNA_Dau_tu',
         sheetTargetTab: targetTab,
-        sheetWriteStatus: 'saving',
+        sheetWriteStatus: 'pending_sync',
         sheetWriteError: undefined,
       });
 
@@ -9909,7 +10926,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           if (sheetsToken) headers['X-Google-Sheets-Token'] = sheetsToken;
         }
 
-        const resp = await fetch('/api/sheets/write/investment', {
+        const resp = await fetch('/api/sheets/write/term-deposit', {
           method: 'POST',
           headers,
           body: JSON.stringify({
@@ -9918,16 +10935,16 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
             workspace,
             payload: {
               idempotencyKey,
-              knaRowId,
+              businessId: knaRowId,
               code: record.code,
               date: record.startDate || referenceDateISO,
+              maturityDate: record.maturityDate || '',
               entityId: record.entityId,
-              assetClass: record.assetClass,
-              name: record.name,
               institution: record.institution,
+              name: record.name,
               principalAmount: record.principalAmount,
               expectedYieldPct: record.expectedYieldPct,
-              maturityDate: record.maturityDate || '',
+              status: record.status,
               note: record.note || '',
               sheetUrl:
                 workspace.driveLinks?.investment?.url ||
@@ -9943,26 +10960,57 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           status?: InvestmentRecord['sheetWriteStatus'];
           updatedRange?: string;
           readbackVerified?: boolean;
+          retryLocked?: boolean;
           sandboxMode?: boolean;
           attempts?: number;
           syncedAt?: string;
           message?: string;
         };
 
-        const finalStatus = data.status ?? (resp.ok && data.ok ? 'synced' : 'write_error');
+        const finalStatus: InvestmentRecord['sheetWriteStatus'] =
+          data.status ?? (resp.ok && data.ok && data.readbackVerified ? 'synced' : 'write_error');
         await patchInvestmentSheetState(record.id, {
           sheetWriteStatus: finalStatus,
           sheetUpdatedRange: data.updatedRange,
           sheetReadbackVerified: Boolean(data.readbackVerified),
+          sheetRetryLocked: Boolean(data.retryLocked) || finalStatus === 'needs_reconciliation',
           sheetSandboxMode: Boolean(data.sandboxMode),
           sheetWriteAttempts: data.attempts ?? (record.sheetWriteAttempts ?? 0) + 1,
           sheetSyncedAt: data.syncedAt,
-          sheetWriteError: finalStatus === 'write_error' ? data.message : undefined,
+          sheetWriteError:
+            finalStatus === 'write_error' || finalStatus === 'needs_reconciliation'
+              ? data.message
+              : undefined,
         });
 
+        if (mode === 'live') {
+          void upsertLiveSheetSyncLedgerRecord({
+            idempotencyKey,
+            businessId: knaRowId,
+            targetFile: 'KNA_Dau_tu',
+            targetTab,
+            status: finalStatus,
+            updatedRange: data.updatedRange,
+            readbackVerified: Boolean(data.readbackVerified),
+            retryLocked: Boolean(data.retryLocked) || finalStatus === 'needs_reconciliation',
+            attempts: data.attempts ?? (record.sheetWriteAttempts ?? 0) + 1,
+            actorUid: activeV22Member.uid,
+            actorEmail: activeV22Member.email,
+            lastError:
+              finalStatus === 'write_error' || finalStatus === 'needs_reconciliation'
+                ? data.message
+                : undefined,
+            syncedAt: data.syncedAt,
+          }).catch(() => {});
+        }
+
         notify(
-          finalStatus === 'synced' ? 'success' : finalStatus === 'pending_sync' ? 'info' : 'error',
-          data.message || 'Đã xử lý ghi Đầu tư tài chính về KNA_Dau_tu.',
+          finalStatus === 'synced'
+            ? 'success'
+            : finalStatus === 'pending_sync' || finalStatus === 'saved_local'
+              ? 'info'
+              : 'error',
+          data.message || 'Đã xử lý ghi Tiền gửi về KNA_Dau_tu.',
         );
         return {
           ok: finalStatus === 'synced' || finalStatus === 'pending_sync',
@@ -9971,7 +11019,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       } catch (err) {
         const msg =
           err instanceof Error
-            ? `Lỗi kết nối khi ghi KNA_Dau_tu: ${err.message}`
+            ? `Đã lưu tạm nhưng lỗi kết nối khi ghi KNA_Dau_tu: ${err.message}`
             : 'Không thể kết nối dịch vụ ghi KNA_Dau_tu.';
         await patchInvestmentSheetState(record.id, {
           sheetWriteStatus: 'write_error',
@@ -10012,9 +11060,10 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       const now = new Date().toISOString();
       const txDate = isValidCalendarDate(input.date) ? input.date : referenceDateISO;
       const knaRowId = generateImmutableKnaRowId('DT');
-      const idempotencyKey = `inv-idem-${knaRowId}`;
+      const idempotencyKey = `td-idem-${knaRowId}`;
       const code = `DT-${txDate.replace(/-/g, '').slice(2)}-${knaRowId.slice(-4)}`;
-      const targetTab = workspace.sheetTabNames?.investments?.trim() || 'Đầu tư tài chính';
+      const targetTab =
+        workspace.sheetTabNames?.investments?.trim() || INVESTMENT_TAB_DEFAULT_TITLES.term_deposits;
 
       const record: InvestmentRecord = {
         id: buildDocIdFromKnaRowId('inv-sh', knaRowId),
@@ -10036,11 +11085,12 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         status: 'active',
         note: input.note?.trim() || undefined,
         updatedAt: now,
-        sheetWriteStatus: 'saving',
+        sheetWriteStatus: 'saved_local',
         sheetWriteIdempotencyKey: idempotencyKey,
         sheetTargetFile: 'KNA_Dau_tu',
         sheetTargetTab: targetTab,
         sheetWriteAttempts: 0,
+        sheetReadbackVerified: false,
       };
 
       if (mode === 'live') {
@@ -10218,6 +11268,8 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     submitTabAccessRequest,
     createCommonFundExpenseWithSheetSync,
     retryCommonFundSheetWrite,
+    canConfirmCommonFundVoucher,
+    updateCommonFundVoucherStatus,
     createInvestmentWithSheetSync,
     retryInvestmentSheetWrite,
     createApprovalRequest,
@@ -10280,6 +11332,16 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     closeReconciliationModal,
     reconcileReceiptAllocationInternal,
     revertReceiptReconciliationInternal,
+    stockTransactions,
+    stockClosingPrices,
+    investmentAccounts,
+    portfolioHistorySnapshots,
+    addStockTransaction,
+    retryStockTransactionSheetWrite,
+    upsertStockClosingPrice,
+    retryClosingPriceSheetWrite,
+    addInvestmentAccount,
+    retryInvestmentAccountSheetWrite,
   };
 
   return <FinanceContext.Provider value={value}>{children}</FinanceContext.Provider>;

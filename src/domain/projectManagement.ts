@@ -3597,4 +3597,65 @@ export function computeForecastChangeMinBalanceImpact(params: {
   };
 }
 
+export interface ForecastPolicyMigrationCandidate {
+  projectId: string;
+  contractCode: string;
+  customerName: string;
+  currentPolicy: CollectionForecastPolicy;
+  targetPolicy: 'ADMIN_APPROVAL_REQUIRED';
+  actionRequired: 'MIGRATE_TO_DEFAULT' | 'KEEP_EXPLICIT_EXCEPTION';
+}
+
+export interface ForecastPolicyMigrationPlan {
+  generatedAtISO: string;
+  totalProjectsScanned: number;
+  alreadyCompliantCount: number;
+  candidatesToMigrate: ForecastPolicyMigrationCandidate[];
+  checklistSteps: string[];
+  mutatedProduction: false;
+}
+
+/**
+ * V3.1.1 Section 9 — Lập kế hoạch migration chính sách Lead đề xuất -> Root Admin phê duyệt
+ * một cách có kiểm soát (chỉ đọc & lập danh sách đối tượng cần chuyển, TUYỆT ĐỐI không tự ghi Production).
+ */
+export function buildForecastPolicyMigrationPlan(
+  projects: readonly ProjectRecord[],
+  nowISO: string = new Date().toISOString(),
+): ForecastPolicyMigrationPlan {
+  const candidatesToMigrate: ForecastPolicyMigrationCandidate[] = [];
+  let alreadyCompliantCount = 0;
+
+  for (const project of projects) {
+    if (project.forecastUpdatePolicy === 'ADMIN_APPROVAL_REQUIRED') {
+      alreadyCompliantCount += 1;
+      continue;
+    }
+    candidatesToMigrate.push({
+      projectId: project.id,
+      contractCode: project.contractCode,
+      customerName: project.customerName,
+      currentPolicy: project.forecastUpdatePolicy || 'DIRECT_UPDATE_WITH_NOTIFICATION',
+      targetPolicy: 'ADMIN_APPROVAL_REQUIRED',
+      actionRequired: 'MIGRATE_TO_DEFAULT',
+    });
+  }
+
+  return {
+    generatedAtISO: nowISO,
+    totalProjectsScanned: projects.length,
+    alreadyCompliantCount,
+    candidatesToMigrate,
+    checklistSteps: [
+      '1. Chụp snapshot Firestore collection projects (trường forecastUpdatePolicy & updatedAt) trước khi chạy.',
+      '2. Rà soát danh sách hợp đồng đang đặt DIRECT_UPDATE_WITH_NOTIFICATION cùng Root Admin (baophamgia.work@gmail.com).',
+      '3. Đánh dấu rõ các hợp đồng cần giữ ngoại lệ (nếu có); phần còn lại cập nhật có kiểm soát sang ADMIN_APPROVAL_REQUIRED.',
+      '4. Ghi nhật ký kiểm toán (audit_logs) cho từng hợp đồng chuyển đổi và lưu tệp rollback JSON.',
+      '5. Kiểm tra xác nhận: Lead không thể tự đẩy thay đổi vào Forecast 13 tuần cho các hợp đồng mặc định.',
+    ],
+    mutatedProduction: false,
+  };
+}
+
 export { ROOT_ADMIN_EMAIL };
+

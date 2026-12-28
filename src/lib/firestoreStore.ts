@@ -102,6 +102,11 @@ import type {
   RetainerPeriodException,
   RetainerRenewalRecord,
 } from '../domain/projectManagement.ts';
+import type {
+  InvestmentAccountRecord,
+  StockClosingPriceRecord,
+  StockTransactionRecord,
+} from '../domain/stockPortfolioEngine.ts';
 import type { SheetTabSnapshots } from './googleSheetsSync.ts';
 import { db, handleFirestoreError, OperationType } from './firebase.ts';
 
@@ -2444,6 +2449,183 @@ export async function saveLiveReconciliationOverride(
     await setDoc(doc(db, 'reconciliation_overrides', record.id), stripUndefined(record));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `reconciliation_overrides/${record.id}`);
+  }
+}
+
+export function subscribeLiveStockPortfolio(callbacks: {
+  onStockTransactions: (items: StockTransactionRecord[]) => void;
+  onStockClosingPrices: (items: StockClosingPriceRecord[]) => void;
+  onInvestmentAccounts: (items: InvestmentAccountRecord[]) => void;
+}): () => void {
+  const unsubs: Unsubscribe[] = [];
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'stock_transactions'), limit(2000)),
+      (snap) => {
+        const items = snap.docs
+          .map((d) => d.data() as StockTransactionRecord)
+          .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+        callbacks.onStockTransactions(items);
+      },
+      (err) => {
+        console.warn('Firestore stream warning on stock_transactions:', err);
+      },
+    ),
+  );
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'stock_closing_prices'), limit(500)),
+      (snap) => {
+        callbacks.onStockClosingPrices(
+          snap.docs.map((d) => d.data() as StockClosingPriceRecord),
+        );
+      },
+      (err) => {
+        console.warn('Firestore stream warning on stock_closing_prices:', err);
+      },
+    ),
+  );
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'investment_accounts'), limit(200)),
+      (snap) => {
+        callbacks.onInvestmentAccounts(
+          snap.docs.map((d) => d.data() as InvestmentAccountRecord),
+        );
+      },
+      (err) => {
+        console.warn('Firestore stream warning on investment_accounts:', err);
+      },
+    ),
+  );
+
+  return () => {
+    for (const u of unsubs) u();
+  };
+}
+
+export async function saveLiveStockTransaction(record: StockTransactionRecord): Promise<void> {
+  try {
+    await setDoc(doc(db, 'stock_transactions', record.id), stripUndefined(record));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `stock_transactions/${record.id}`);
+  }
+}
+
+export async function saveLiveStockClosingPrice(record: StockClosingPriceRecord): Promise<void> {
+  const docId = record.ticker.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '_');
+  try {
+    await setDoc(doc(db, 'stock_closing_prices', docId), stripUndefined(record));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `stock_closing_prices/${docId}`);
+  }
+}
+
+export async function saveLiveInvestmentAccount(record: InvestmentAccountRecord): Promise<void> {
+  try {
+    await setDoc(doc(db, 'investment_accounts', record.id), stripUndefined(record));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `investment_accounts/${record.id}`);
+  }
+}
+
+export interface LiveSheetSyncLedgerDoc {
+  idempotencyKey: string;
+  businessId: string;
+  targetFile: 'KNA_Quy_chi_chung' | 'KNA_Dau_tu';
+  targetTab: string;
+  actorUid?: string;
+  actorEmail: string;
+  status: string;
+  sheetFixedRowId?: string;
+  reservedRowNumber?: number;
+  updatedRange?: string;
+  readbackVerified: boolean;
+  retryLocked: boolean;
+  checkStatus?: string;
+  controlStatus?: string;
+  attempts: number;
+  message?: string;
+  lastError?: string;
+  updatedAt?: string;
+  syncedAt?: string;
+}
+
+/**
+ * Lưu thông tin kỹ thuật đồng bộ (email người nhập, thời gian, idempotencyKey, businessId)
+ * liên kết với ID cố định Google Sheets (Q-000001..Q-000750) trên Firestore — KHÔNG ghi vào cột K/L/M của Sheet.
+ */
+export async function upsertLiveSheetSyncLedgerRecord(
+  record: LiveSheetSyncLedgerDoc,
+): Promise<void> {
+  const safeKey = record.idempotencyKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 180);
+  try {
+    await setDoc(
+      doc(db, 'sheet_sync_ledger', safeKey),
+      stripUndefined({
+        ...record,
+        idempotencyKey: safeKey,
+        message: record.message ?? record.lastError ?? '',
+        updatedAt: record.updatedAt ?? new Date().toISOString(),
+      }),
+      { merge: true },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `sheet_sync_ledger/${safeKey}`);
+  }
+}
+
+/**
+ * Giữ chỗ dòng trống trên Google Sheets bằng Firestore Transaction nguyên tử
+ * để tránh 2 người dùng ghi đè lên cùng 1 dòng khi gửi đồng thời.
+ */
+export async function reserveLiveSheetRowWithTransaction(params: {
+  spreadsheetId: string;
+  targetTab: string;
+  rowNumber: number;
+  fixedId: string;
+  idempotencyKey: string;
+  businessId: string;
+  actorEmail: string;
+}): Promise<{ ok: boolean; alreadyOwned?: boolean; reason?: string }> {
+  const safeTab = params.targetTab.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
+  const slotKey = `${params.spreadsheetId.slice(0, 60)}__${safeTab}__R${params.rowNumber}`;
+  const ref = doc(db, 'sheet_row_reservations', slotKey);
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (snap.exists()) {
+        const data = snap.data() as { idempotencyKey?: string; status?: string };
+        if (data.idempotencyKey === params.idempotencyKey) {
+          return { ok: true, alreadyOwned: true };
+        }
+        return {
+          ok: false,
+          reason: `Dòng ${params.rowNumber} (${params.fixedId}) đã được giữ chỗ bởi giao dịch khác.`,
+        };
+      }
+      const nowISO = new Date().toISOString();
+      tx.set(ref, {
+        slotKey,
+        spreadsheetId: params.spreadsheetId,
+        targetTab: params.targetTab,
+        rowNumber: params.rowNumber,
+        fixedId: params.fixedId,
+        idempotencyKey: params.idempotencyKey,
+        businessId: params.businessId,
+        actorEmail: params.actorEmail,
+        status: 'reserved',
+        reservedAt: nowISO,
+        updatedAt: nowISO,
+      });
+      return { ok: true };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `sheet_row_reservations/${slotKey}`);
+    return { ok: false, reason: 'Không thể tạo giao dịch giữ chỗ trên Firestore.' };
   }
 }
 

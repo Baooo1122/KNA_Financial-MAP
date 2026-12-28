@@ -102,9 +102,18 @@ export function QuickEntryChatDrawer() {
     openArchiveView,
     setActiveTab,
     notify,
+    dataIsolation,
+    canPerformModuleAction,
   } = useFinance();
 
-  const [entryMode, setEntryMode] = useState<QuickEntryMode>(quickEntryDefaultMode);
+  const canWriteExpense = Boolean(
+    dataIsolation.canWriteCommonFund || canPerformModuleAction('bank_transactions', 'create'),
+  );
+  const canWriteInvestment = Boolean(dataIsolation.canWriteInvestments);
+
+  const [entryMode, setEntryMode] = useState<QuickEntryMode>(
+    quickEntryDefaultMode === 'investment' && !canWriteInvestment ? 'expense' : quickEntryDefaultMode,
+  );
   const [inputText, setInputText] = useState('');
   const [showSyntaxGuide, setShowSyntaxGuide] = useState(true);
   const [showRecurringPanel, setShowRecurringPanel] = useState(true);
@@ -123,14 +132,20 @@ export function QuickEntryChatDrawer() {
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  // Sync mode when opened from a specific tab trigger
+  // Sync mode when opened from a specific tab trigger — strictly clamped to permitted mode
   useEffect(() => {
     if (quickEntryOpen) {
-      setEntryMode(quickEntryDefaultMode);
+      const safeMode: QuickEntryMode =
+        quickEntryDefaultMode === 'investment' && !canWriteInvestment
+          ? 'expense'
+          : quickEntryDefaultMode === 'expense' && !canWriteExpense && canWriteInvestment
+            ? 'investment'
+            : quickEntryDefaultMode;
+      setEntryMode(safeMode);
       setPushToSheetOnSave(appMode === 'live' && sheetsTokenAvailable);
       window.setTimeout(() => inputRef.current?.focus(), 80);
     }
-  }, [quickEntryOpen, quickEntryDefaultMode, appMode, sheetsTokenAvailable]);
+  }, [quickEntryOpen, quickEntryDefaultMode, appMode, sheetsTokenAvailable, canWriteInvestment, canWriteExpense]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -273,6 +288,14 @@ export function QuickEntryChatDrawer() {
   };
 
   const handleSwitchMode = (nextMode: QuickEntryMode) => {
+    if (nextMode === 'investment' && !canWriteInvestment) {
+      notify('error', 'Tài khoản của bạn chưa được cấp quyền nhập liệu Đầu tư tài chính.');
+      return;
+    }
+    if (nextMode === 'expense' && !canWriteExpense) {
+      notify('error', 'Tài khoản của bạn chưa được cấp quyền nhập chi phí.');
+      return;
+    }
     setEntryMode(nextMode);
     if (activeDraft && activeDraft.mode !== nextMode) {
       setActiveDraft(null);
@@ -333,6 +356,21 @@ export function QuickEntryChatDrawer() {
           referenceDateISO: effectiveEntryReferenceDate,
           existingExpenses: expenses,
         });
+      }
+
+      // Chặn tuyệt đối chuyển sang nghiệp vụ Đầu tư nếu tài khoản không có quyền (kể cả gõ lệnh "dt ...")
+      if (parsedResult.detectedMode === 'investment' && !canWriteInvestment) {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: makeMsgId(),
+            role: 'assistant',
+            text: 'Tài khoản của bạn không được cấp quyền nhập hoặc truy cập nghiệp vụ Đầu tư tài chính. Vui lòng nhập khoản chi trong phạm vi được phân quyền hoặc gửi yêu cầu cấp quyền cho Quản trị viên.',
+            timestamp: nowTimeShort(),
+            parsedBy: 'rules',
+          },
+        ]);
+        return;
       }
 
       // If current entityFilter is a single specific entity and user didn't mention one yet, keep it blank so user confirms explicitly — OR let quick-tap buttons fill it in 1 click
@@ -404,6 +442,18 @@ export function QuickEntryChatDrawer() {
 
   const handleConfirmSave = async () => {
     if (!activeDraft || !isDraftComplete || isSaving) return;
+    if (activeDraft.mode === 'investment' && !canWriteInvestment) {
+      const msg = 'Tài khoản hiện tại không có quyền ghi nghiệp vụ Đầu tư tài chính.';
+      setSaveError(msg);
+      notify('error', msg);
+      return;
+    }
+    if (activeDraft.mode === 'expense' && !canWriteExpense) {
+      const msg = 'Tài khoản hiện tại không có quyền ghi chi phí.';
+      setSaveError(msg);
+      notify('error', msg);
+      return;
+    }
     setIsSaving(true);
     setSaveError(null);
 
@@ -602,41 +652,45 @@ export function QuickEntryChatDrawer() {
           </div>
         </div>
 
-        {/* Bộ chọn 2 luồng nhập liệu nhanh */}
+        {/* Bộ chọn luồng nhập liệu nhanh — chỉ hiển thị các nghiệp vụ tài khoản được cấp quyền */}
         <div className="bg-white border-b border-[#E6EBF7] px-5 py-2.5 flex items-center justify-between gap-3 shrink-0">
           <div
-            className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#F0F4FA] flex-1"
+            className={`grid ${canWriteExpense && canWriteInvestment ? 'grid-cols-2' : 'grid-cols-1'} gap-1 p-1 rounded-lg bg-[#F0F4FA] flex-1`}
             role="tablist"
             aria-label="Chọn nghiệp vụ nhập liệu nhanh"
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={entryMode === 'expense'}
-              onClick={() => handleSwitchMode('expense')}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                entryMode === 'expense'
-                  ? 'bg-[#232B78] text-white shadow-xs'
-                  : 'text-[#4B5563] hover:text-[#232B78]'
-              }`}
-            >
-              <Wallet className="w-3.5 h-3.5 shrink-0" />
-              <span>Chi phí thường xuyên</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={entryMode === 'investment'}
-              onClick={() => handleSwitchMode('investment')}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                entryMode === 'investment'
-                  ? 'bg-[#1577AA] text-white shadow-xs'
-                  : 'text-[#4B5563] hover:text-[#232B78]'
-              }`}
-            >
-              <TrendingUp className="w-3.5 h-3.5 shrink-0" />
-              <span>Đầu tư tiền nhàn rỗi</span>
-            </button>
+            {canWriteExpense && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={entryMode === 'expense'}
+                onClick={() => handleSwitchMode('expense')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  entryMode === 'expense'
+                    ? 'bg-[#232B78] text-white shadow-xs'
+                    : 'text-[#4B5563] hover:text-[#232B78]'
+                }`}
+              >
+                <Wallet className="w-3.5 h-3.5 shrink-0" />
+                <span>Chi phí thường xuyên</span>
+              </button>
+            )}
+            {canWriteInvestment && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={entryMode === 'investment'}
+                onClick={() => handleSwitchMode('investment')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  entryMode === 'investment'
+                    ? 'bg-[#1577AA] text-white shadow-xs'
+                    : 'text-[#4B5563] hover:text-[#232B78]'
+                }`}
+              >
+                <TrendingUp className="w-3.5 h-3.5 shrink-0" />
+                <span>Đầu tư tiền nhàn rỗi</span>
+              </button>
+            )}
           </div>
 
           {(messages.length > 0 || activeDraft) && (

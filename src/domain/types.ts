@@ -10,12 +10,19 @@ export type LedgerCategory = 'contract' | 'expense';
 
 export type SheetSourceKey = 'accounting' | 'shared_fund' | 'department' | 'finance' | 'investment';
 
-export type SheetWriteStatus = 'saving' | 'synced' | 'pending_sync' | 'write_error';
+export type SheetWriteStatus =
+  | 'saving' // Đang lưu
+  | 'saved_local' // Đã lưu tạm (Firestore / Demo, chưa ghi Google Sheets)
+  | 'pending_sync' // Chờ đồng bộ Google Sheets
+  | 'synced' // Đã đồng bộ Google Sheets (đã kiểm chứng đọc lại)
+  | 'write_error' // Đồng bộ thất bại (cho phép thử lại an toàn)
+  | 'needs_reconciliation'; // Cần đối chiếu (khóa gửi lại mù quáng)
 
 export interface SheetWriteTrackingFields {
   sheetWriteStatus?: SheetWriteStatus;
   sheetWriteIdempotencyKey?: string;
   sheetUpdatedRange?: string;
+  sheetFixedRowId?: string; // ID cố định Google Sheets (VD: Q-000001..Q-000750), tách biệt hoàn toàn với ID nghiệp vụ web
   sheetTargetFile?: 'KNA_Quy_chi_chung' | 'KNA_Dau_tu';
   sheetTargetTab?: string;
   sheetWriteError?: string;
@@ -23,6 +30,9 @@ export interface SheetWriteTrackingFields {
   sheetSyncedAt?: string;
   sheetReadbackVerified?: boolean;
   sheetSandboxMode?: boolean;
+  sheetControlStatus?: string; // Cột R trên Nhật ký quỹ (phân biệt Đã ghi sổ vs Đã đủ điều kiện chứng từ)
+  sheetCheckStatus?: string; // Cột J trên Nhật ký quỹ ("Hợp lệ" / lỗi)
+  sheetRetryLocked?: boolean; // Khóa thử lại mù quáng khi ở trạng thái Cần đối chiếu
 }
 
 export type ContractType = 'recurring' | 'project';
@@ -332,6 +342,20 @@ export interface ExpenseRecord extends SourceProvenanceFields, SheetWriteTrackin
   confirmedUnpaid?: boolean; // Xác nhận chưa chi (U)
   actualPaidAmount: number; // Đã chi lũy kế (V)
   latestPaymentDate?: string; // Ngày chi gần nhất (W)
+  /** V3.1.1 — Các trường nghiệp vụ khớp chuẩn 21 cột Nhật ký quỹ (KNA_Quy_chi_chung) */
+  commonFundTxType?: string; // D: Cấp quỹ | Bổ sung quỹ | Chi | Hoàn quỹ | Bù ứng hộ | Hoàn chi
+  commonFundPaymentSource?: string; // L: Tiền quỹ | Ứng hộ cá nhân
+  commonFundCounterStatementKey?: string; // M: Khóa sao kê đối ứng
+  commonFundVoucherLink?: string; // N: Chứng từ / link
+  commonFundBeneficiaryUnit?: string; // O: Đơn vị hưởng chi / dự án
+  commonFundOriginalTxId?: string; // P: ID giao dịch gốc (Q-xxxxxx)
+  commonFundVoucherStatus?: string; // Q: Chờ kiểm tra | Đã xác nhận | Từ chối
+  commonFundOperationKind?:
+    | 'actual_fund_expense'
+    | 'personal_advance_expense'
+    | 'advance_reimbursement'
+    | 'expense_refund'
+    | 'planned_unpaid';
   status: 'draft' | 'pending' | 'approved' | 'paid' | 'rejected';
   version: number;
   updatedAt: string;

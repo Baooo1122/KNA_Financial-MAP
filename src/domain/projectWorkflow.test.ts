@@ -482,10 +482,12 @@ describe('KNA Finance Hub — Contract Classification, Project Management & Proj
     expect(financialSummary.totalRemaining).toBeGreaterThan(0);
   });
 
-  it('Test 18: Lead cập nhật ngày dự kiến thu (DIRECT_UPDATE_WITH_NOTIFICATION) dịch chuyển ngay dòng tiền từ tuần cũ sang tuần mới trong Forecast 13 tuần', () => {
+  it('Test 18: Lead cập nhật ngày dự kiến thu khi Root Admin bật ngoại lệ DIRECT_UPDATE_WITH_NOTIFICATION dịch chuyển ngay dòng tiền từ tuần cũ sang tuần mới trong Forecast 13 tuần', () => {
     const { lead, admin } = getTestActors();
     const bundle = buildDemoProjectBundle();
-    const proj = bundle.projects.find((p) => p.id === 'proj_hd-kna-004')!;
+    const baseProj = bundle.projects.find((p) => p.id === 'proj_hd-kna-004')!;
+    expect(baseProj.forecastUpdatePolicy).toBe('ADMIN_APPROVAL_REQUIRED');
+    const proj = { ...baseProj, forecastUpdatePolicy: 'DIRECT_UPDATE_WITH_NOTIFICATION' as const };
     const contract004 = DEMO_CONTRACTS.find((c) => c.id === 'hd-kna-004')!;
     const dot2Schedule = bundle.collectionSchedules.find(
       (s) => s.contractId === 'hd-kna-004' && s.installmentCode === 'DOT-2',

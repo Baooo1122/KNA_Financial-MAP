@@ -851,7 +851,7 @@ export function ProjectWorkspaceDrawer() {
                         </Button>
 
                         <SelectInput
-                          className="max-w-[260px]"
+                          className="max-w-[300px]"
                           value={project.forecastUpdatePolicy}
                           onChange={(e) =>
                             updateProjectForecastPolicy(
@@ -862,11 +862,11 @@ export function ProjectWorkspaceDrawer() {
                             )
                           }
                         >
-                          <option value="DIRECT_UPDATE_WITH_NOTIFICATION">
-                            Cơ chế dự báo: Cập nhật trực tiếp + Thông báo Admin
-                          </option>
                           <option value="ADMIN_APPROVAL_REQUIRED">
-                            Cơ chế dự báo: Cần Admin duyệt trước khi áp dụng
+                            Mặc định: Lead đề xuất → Root Admin phê duyệt
+                          </option>
+                          <option value="DIRECT_UPDATE_WITH_NOTIFICATION">
+                            Ngoại lệ (Root Admin bật riêng): Cập nhật trực tiếp
                           </option>
                         </SelectInput>
                       </div>

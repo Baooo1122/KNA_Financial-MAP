@@ -107,6 +107,38 @@ export default function MyTasksView() {
   const [extReason, setExtReason] = useState('');
   const [extBlocker, setExtBlocker] = useState('');
   const [savingExt, setSavingExt] = useState(false);
+  const [busyStatusAction, setBusyStatusAction] = useState<string | null>(null);
+  const [taskActionFeedback, setTaskActionFeedback] = useState<{
+    tone: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  const handleTransitionStatus = async (params: {
+    actionKey: string;
+    taskId: string;
+    nextStatus: ProjectTask['status'];
+    note: string;
+    successMessage: string;
+  }) => {
+    if (busyStatusAction) return;
+    setBusyStatusAction(params.actionKey);
+    setTaskActionFeedback(null);
+    try {
+      await transitionProjectTaskStatus({
+        taskId: params.taskId,
+        nextStatus: params.nextStatus,
+        note: params.note,
+      });
+      setTaskActionFeedback({ tone: 'success', text: params.successMessage });
+    } catch (err) {
+      setTaskActionFeedback({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Không thể cập nhật trạng thái công việc.',
+      });
+    } finally {
+      setBusyStatusAction(null);
+    }
+  };
 
   const myTasks = useMemo(() => {
     if (!activeV22Member) return [];
@@ -493,27 +525,33 @@ export default function MyTasksView() {
                 </div>
               )}
 
-              {/* One-tap workflow buttons */}
+              {/* One-tap workflow buttons — dễ chạm trên điện thoại, có trạng thái đang lưu & chống bấm lặp */}
               <div className="flex flex-wrap gap-2">
                 {selectedTask.status === 'ASSIGNED' && (
                   <>
                     <Button
                       variant="primary"
                       size="sm"
-                      leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}
+                      className="min-h-[44px]"
+                      disabled={Boolean(busyStatusAction)}
+                      leftIcon={<CheckCircle2 className="w-4 h-4" />}
                       onClick={() =>
-                        transitionProjectTaskStatus({
+                        void handleTransitionStatus({
+                          actionKey: 'accept',
                           taskId: selectedTask.id,
                           nextStatus: 'ACCEPTED',
                           note: 'Đã nhận việc và xác nhận hiểu rõ yêu cầu.',
+                          successMessage: 'Đã xác nhận nhận việc thành công.',
                         })
                       }
                     >
-                      Nhận việc
+                      {busyStatusAction === 'accept' ? 'Đang lưu...' : 'Nhận việc'}
                     </Button>
                     <Button
                       variant="secondary"
                       size="sm"
+                      className="min-h-[44px]"
+                      disabled={Boolean(busyStatusAction)}
                       onClick={() => setShowClarifyBox((v) => !v)}
                     >
                       Hỏi làm rõ
@@ -528,15 +566,19 @@ export default function MyTasksView() {
                   <Button
                     variant="primary"
                     size="sm"
+                    className="min-h-[44px]"
+                    disabled={Boolean(busyStatusAction)}
                     onClick={() =>
-                      transitionProjectTaskStatus({
+                      void handleTransitionStatus({
+                        actionKey: 'start',
                         taskId: selectedTask.id,
                         nextStatus: 'IN_PROGRESS',
                         note: 'Bắt đầu triển khai công việc.',
+                        successMessage: 'Đã chuyển công việc sang Đang thực hiện.',
                       })
                     }
                   >
-                    Bắt đầu thực hiện
+                    {busyStatusAction === 'start' ? 'Đang lưu...' : 'Bắt đầu thực hiện'}
                   </Button>
                 )}
 
@@ -547,7 +589,9 @@ export default function MyTasksView() {
                       <Button
                         variant="secondary"
                         size="sm"
-                        leftIcon={<AlertTriangle className="w-3.5 h-3.5" />}
+                        className="min-h-[44px]"
+                        disabled={Boolean(busyStatusAction)}
+                        leftIcon={<AlertTriangle className="w-4 h-4" />}
                         onClick={() => setShowBlockedBox((v) => !v)}
                       >
                         Báo vướng mắc
@@ -555,7 +599,9 @@ export default function MyTasksView() {
                       <Button
                         variant="secondary"
                         size="sm"
-                        leftIcon={<Clock className="w-3.5 h-3.5" />}
+                        className="min-h-[44px]"
+                        disabled={Boolean(busyStatusAction)}
+                        leftIcon={<Clock className="w-4 h-4" />}
                         onClick={() => {
                           setExtProposedDate(selectedTask.currentWorkDeadline);
                           setExtReason('');
@@ -568,7 +614,9 @@ export default function MyTasksView() {
                       <Button
                         variant="primary"
                         size="sm"
-                        leftIcon={<Upload className="w-3.5 h-3.5" />}
+                        className="min-h-[44px]"
+                        disabled={Boolean(busyStatusAction)}
+                        leftIcon={<Upload className="w-4 h-4" />}
                         onClick={() => {
                           setDelivTitle(`Kết quả ${selectedTask.displayCode}`);
                           setDelivUrl('');
@@ -581,6 +629,19 @@ export default function MyTasksView() {
                     </>
                   )}
               </div>
+
+              {taskActionFeedback && (
+                <div
+                  role="status"
+                  className={`rounded-lg px-3 py-2 text-xs font-medium border ${
+                    taskActionFeedback.tone === 'success'
+                      ? 'bg-[#ECFDF5] border-[#BBF7D0] text-[#166534]'
+                      : 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+                  }`}
+                >
+                  {taskActionFeedback.text}
+                </div>
+              )}
 
               {showClarifyBox && (
                 <div className="pt-2 border-t border-[#E6EBF7] flex gap-2">

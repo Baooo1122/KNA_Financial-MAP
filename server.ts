@@ -48,12 +48,22 @@ import {
   type ProjectServerAction,
 } from './src/server/authMiddleware.ts';
 import {
+  executeClosingPriceSheetWrite,
   executeCommonFundSheetWrite,
+  executeInvestmentAccountSheetWrite,
   executeInvestmentSheetWrite,
+  executeStockTransactionSheetWrite,
+  executeTermDepositSheetWrite,
   getSheetWriteStatusByIdempotencyKey,
   type CommonFundSheetWritePayload,
   type InvestmentSheetWritePayload,
 } from './src/server/sheetsWriteService.ts';
+import type {
+  InvestmentAccountSheetPayload,
+  StockClosingPriceSheetPayload,
+  StockTransactionSheetPayload,
+  TermDepositSheetPayload,
+} from './src/domain/investmentSheetsSchema.ts';
 import type {
   ProjectMembership,
   ProjectRecord,
@@ -1299,6 +1309,126 @@ export function createApiApp() {
       });
     }
   });
+
+  /**
+   * V3.1.1 — 4 endpoint ghi riêng biệt cho 4 tab của KNA_Dau_tu:
+   * - /api/sheets/write/stock-transaction (Giao dịch cổ phiếu)
+   * - /api/sheets/write/term-deposit (Tiền gửi)
+   * - /api/sheets/write/closing-price (Giá đóng cửa)
+   * - /api/sheets/write/investment-account (Danh mục tài khoản)
+   */
+  const registerInvestmentTabWriteRoute = <TPayload>(
+    routePath: string,
+    executor: (args: {
+      actor: WorkspaceMemberRecord;
+      workspace: WorkspaceConfig;
+      mode: 'demo' | 'live';
+      payload: TPayload;
+      accessToken?: string;
+    }) => Promise<{ ok: boolean; code?: string; status: string; message: string }>,
+  ) => {
+    app.post(routePath, async (req: Request, res: Response) => {
+      try {
+        const authHeader = req.header('authorization') || '';
+        const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+          ? authHeader.slice(7).trim()
+          : undefined;
+        const sheetsAccessToken = req.header('x-google-sheets-token')?.trim() || undefined;
+        const body = req.body as {
+          mode?: 'demo' | 'live';
+          actor?: WorkspaceMemberRecord;
+          workspace?: WorkspaceConfig;
+          payload?: TPayload;
+        };
+        if (!body?.actor || !body?.workspace || !body?.payload) {
+          res.status(400).json({
+            ok: false,
+            requestId: res.locals.requestId,
+            code: 'INVALID_WRITE_PAYLOAD',
+            message: 'Thiếu thông tin người thực hiện, cấu hình workspace hoặc dữ liệu ghi KNA_Dau_tu.',
+          });
+          return;
+        }
+        const mode = body.mode === 'live' ? 'live' : 'demo';
+        if (mode === 'live' && bearerToken) {
+          try {
+            const verified = await verifyFirebaseIdToken(bearerToken);
+            if (
+              verified.uid !== body.actor.uid &&
+              verified.email !== body.actor.email.toLowerCase()
+            ) {
+              res.status(403).json({
+                ok: false,
+                requestId: res.locals.requestId,
+                code: 'ACTOR_TOKEN_MISMATCH',
+                message: 'Phiên đăng nhập không khớp với hồ sơ thành viên đang thực hiện ghi.',
+              });
+              return;
+            }
+          } catch (err) {
+            res.status(401).json({
+              ok: false,
+              requestId: res.locals.requestId,
+              code: 'INVALID_FIREBASE_TOKEN',
+              message: err instanceof Error ? err.message : 'Phiên đăng nhập không hợp lệ.',
+            });
+            return;
+          }
+        }
+
+        const result = await executor({
+          actor: body.actor,
+          workspace: body.workspace,
+          mode,
+          payload: body.payload,
+          accessToken: sheetsAccessToken,
+        });
+
+        const httpStatus = result.ok
+          ? 200
+          : result.code === 'FORBIDDEN_INVESTMENT_WRITE' ||
+              result.code === 'TAB_LOCKED' ||
+              result.code === 'ENTITY_OUT_OF_SCOPE' ||
+              result.code === 'ACTOR_INACTIVE'
+            ? 403
+            : result.code === 'PERIOD_LOCKED' ||
+                result.code === 'RETRY_LOCKED_NEEDS_RECONCILIATION'
+              ? 409
+              : 400;
+
+        res.status(httpStatus).json({
+          requestId: res.locals.requestId,
+          ...result,
+        });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          status: 'write_error',
+          requestId: res.locals.requestId,
+          code: 'INTERNAL_SHEET_WRITE_ERROR',
+          message:
+            err instanceof Error ? err.message : 'Lỗi máy chủ khi ghi dữ liệu KNA_Dau_tu.',
+        });
+      }
+    });
+  };
+
+  registerInvestmentTabWriteRoute<StockTransactionSheetPayload>(
+    '/api/sheets/write/stock-transaction',
+    executeStockTransactionSheetWrite,
+  );
+  registerInvestmentTabWriteRoute<TermDepositSheetPayload>(
+    '/api/sheets/write/term-deposit',
+    executeTermDepositSheetWrite,
+  );
+  registerInvestmentTabWriteRoute<StockClosingPriceSheetPayload>(
+    '/api/sheets/write/closing-price',
+    executeClosingPriceSheetWrite,
+  );
+  registerInvestmentTabWriteRoute<InvestmentAccountSheetPayload>(
+    '/api/sheets/write/investment-account',
+    executeInvestmentAccountSheetWrite,
+  );
 
   app.get('/api/sheets/write/status/:idempotencyKey', (req: Request, res: Response) => {
     const key = String(req.params.idempotencyKey || '').trim();

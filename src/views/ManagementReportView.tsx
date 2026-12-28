@@ -3,24 +3,27 @@ import {
   AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
-  Building2,
   Calendar,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
+  Clock,
   Download,
-  FileBarChart2,
+  FileText,
   Lock,
-  MessageSquareText,
   Printer,
   ShieldAlert,
-  TrendingUp,
 } from 'lucide-react';
 import {
   Bar,
   BarChart,
   CartesianGrid,
+  Cell,
   Legend,
+  Pie,
+  PieChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -32,6 +35,7 @@ import {
   Card,
   KNA_CHART_COLORS,
   KNA_CHART_GRID_PROPS,
+  KNA_CHART_SERIES_PALETTE,
   KNA_CHART_TOOLTIP_CONTENT_STYLE,
   KNA_CHART_XAXIS_TICK,
   KNA_CHART_YAXIS_TICK,
@@ -39,6 +43,8 @@ import {
   SegmentedTabs,
 } from '../design-system/index.ts';
 import { useFinance } from '../context/FinanceContext.tsx';
+import { DEMO_MONTHLY_BCTC } from '../domain/demoData.ts';
+import { computeCeoExecutiveAnalytics } from '../domain/ceoReportEngine.ts';
 import { formatDateVN, formatVND } from '../domain/engine.ts';
 import {
   computeExecutiveManagementReport,
@@ -47,33 +53,32 @@ import {
   shiftMonthKey,
   type ReportGranularity,
 } from '../domain/managementReportEngine.ts';
-import type { ExecutiveNarrativeResponse } from '../server/executiveReportAi.ts';
 
 function formatNullableVND(val: number | null, compact = false): string {
-  if (val === null || !Number.isFinite(val)) return 'Chưa đủ dữ liệu';
+  if (val === null || !Number.isFinite(val)) return 'Thiếu BCTC';
   return formatVND(val, compact);
 }
 
 function formatDeltaBadge(deltaPct: number | null, invertGood = false) {
   if (deltaPct === null) {
-    return <span className="text-[11px] text-[#6B7280]">Chưa có kỳ so sánh</span>;
+    return <span className="text-xs text-[#64748B]">Chưa có kỳ so sánh</span>;
   }
   const positive = deltaPct > 0;
   const zero = deltaPct === 0;
   const isGood = zero ? null : invertGood ? !positive : positive;
   const toneClass =
     isGood === null
-      ? 'text-[#6B7280]'
+      ? 'text-[#64748B]'
       : isGood
         ? 'text-[#15803D]'
         : 'text-[#B91C1C]';
 
   return (
-    <span className={`inline-flex items-center gap-0.5 text-[11px] font-mono tabular-nums font-medium ${toneClass}`}>
+    <span className={`inline-flex items-center gap-0.5 text-xs font-mono tabular-nums font-medium ${toneClass}`}>
       {positive ? (
-        <ArrowUpRight className="w-3 h-3" />
+        <ArrowUpRight className="w-3.5 h-3.5" />
       ) : deltaPct < 0 ? (
-        <ArrowDownRight className="w-3 h-3" />
+        <ArrowDownRight className="w-3.5 h-3.5" />
       ) : null}
       {positive ? '+' : ''}
       {deltaPct.toFixed(1)}%
@@ -95,23 +100,31 @@ export default function ManagementReportView() {
     expenses,
     bankAccounts,
     transactions,
+    receiptAllocations,
     investments,
     investmentCashflows,
     allocationAnalysis,
     reconciliationOverrides,
     cfoAnalytics,
+    nineTabBundle,
+    contractTypeOverrides,
+    retainerRenewals,
+    projects,
+    collectionSchedules,
     entityFilter,
     cutoffDateISO,
     activeEntryMonthKey,
-    setActiveEntryMonthKey,
     closeMonthlyEntryPeriod,
-    openQuickEntry,
     effectivePermissions,
+    openArchiveView,
+    openProjectWorkspace,
     notify,
   } = useFinance();
 
-  const initialYear = Number(activeEntryMonthKey.slice(0, 4)) || Number(cutoffDateISO.slice(0, 4)) || 2026;
-  const initialMonth = Number(activeEntryMonthKey.slice(5, 7)) || Number(cutoffDateISO.slice(5, 7)) || 12;
+  const initialYear =
+    Number(activeEntryMonthKey.slice(0, 4)) || Number(cutoffDateISO.slice(0, 4)) || 2026;
+  const initialMonth =
+    Number(activeEntryMonthKey.slice(5, 7)) || Number(cutoffDateISO.slice(5, 7)) || 12;
 
   const [granularity, setGranularity] = useState<ReportGranularity>('month');
   const [selectedYear, setSelectedYear] = useState<number>(initialYear);
@@ -119,12 +132,8 @@ export default function ManagementReportView() {
   const [selectedQuarter, setSelectedQuarter] = useState<1 | 2 | 3 | 4>(() =>
     getDefaultQuarterFromDate(cutoffDateISO),
   );
-  const [annualChartMode, setAnnualChartMode] = useState<'quarters' | 'months'>('quarters');
-
-  const [aiNarrative, setAiNarrative] = useState<ExecutiveNarrativeResponse | null>(null);
-  const [aiNarrativePeriodKey, setAiNarrativePeriodKey] = useState<string>('');
-  const [isGeneratingAi, setIsGeneratingAi] = useState(false);
-
+  const [planHorizon, setPlanHorizon] = useState<'6m' | '12m'>('6m');
+  const [showDetailedTables, setShowDetailedTables] = useState(false);
   const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
   const [isClosingPeriod, setIsClosingPeriod] = useState(false);
 
@@ -170,9 +179,47 @@ export default function ManagementReportView() {
     ],
   );
 
-  const currentPeriodSignature = `${report.period.periodKey}::${entityFilter}`;
-  const activeAiNarrative =
-    aiNarrative && aiNarrativePeriodKey === currentPeriodSignature ? aiNarrative : null;
+  // V3.0 Section 10: CEO Executive Report Analytics (strict BCTC vs Cash separation)
+  const monthlyBctcRecords = useMemo(
+    () => (mode === 'live' ? nineTabBundle?.monthlyBctc ?? [] : DEMO_MONTHLY_BCTC),
+    [mode, nineTabBundle],
+  );
+
+  const ceoReport = useMemo(
+    () =>
+      computeCeoExecutiveAnalytics({
+        report,
+        monthlyBctcRecords,
+        contracts,
+        expenses,
+        transactions,
+        receiptAllocations,
+        allocationAnalysis,
+        reconciliationOverrides,
+        contractTypeOverrides,
+        retainerRenewals,
+        projects,
+        collectionSchedules,
+        entityFilter,
+        cutoffDateISO,
+      }),
+    [
+      report,
+      monthlyBctcRecords,
+      contracts,
+      expenses,
+      transactions,
+      receiptAllocations,
+      allocationAnalysis,
+      reconciliationOverrides,
+      contractTypeOverrides,
+      retainerRenewals,
+      projects,
+      collectionSchedules,
+      entityFilter,
+      cutoffDateISO,
+    ],
+  );
 
   const availableYears = useMemo(() => {
     const yearSet = new Set<number>([2025, 2026, 2027, selectedYear]);
@@ -180,12 +227,8 @@ export default function ManagementReportView() {
       const y = Number(tx.date?.slice(0, 4));
       if (y >= 2020 && y <= 2035) yearSet.add(y);
     }
-    for (const exp of expenses) {
-      const y = Number((exp.incurredDate || exp.dueDate)?.slice(0, 4));
-      if (y >= 2020 && y <= 2035) yearSet.add(y);
-    }
     return Array.from(yearSet).sort((a, b) => b - a);
-  }, [transactions, expenses, selectedYear]);
+  }, [transactions, selectedYear]);
 
   const handleStepPeriod = (delta: -1 | 1) => {
     if (granularity === 'month') {
@@ -215,7 +258,8 @@ export default function ManagementReportView() {
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    const entitySlug = entityFilter === 'ALL' ? 'HopNhat' : entityFilter.replace(/[^a-zA-Z0-9_-]/g, '');
+    const entitySlug =
+      entityFilter === 'ALL' ? 'HopNhat' : entityFilter.replace(/[^a-zA-Z0-9_-]/g, '');
     const modeSlug = mode === 'demo' ? '_DuLieuMau' : '';
     a.href = url;
     a.download = `KNA_BaoCaoQuanTri_${report.period.periodKey}_${entitySlug}${modeSlug}.csv`;
@@ -225,83 +269,32 @@ export default function ManagementReportView() {
     URL.revokeObjectURL(url);
     notify(
       'success',
-      `Đã xuất file CSV Báo cáo quản trị ${report.period.label} (${report.scopeLabel}${mode === 'demo' ? ' · Dữ liệu mẫu' : ''}).`,
+      `Đã xuất file CSV Báo cáo quản trị ${report.period.label} (${report.scopeLabel}).`,
     );
   };
 
-  const handlePrintPdf = () => {
+  const handlePrintA4Summary = () => {
     if (!effectivePermissions.canExportData) {
-      notify('error', 'Tài khoản hiện tại không được cấp quyền xuất hoặc in PDF báo cáo.');
+      notify('error', 'Tài khoản hiện tại không được cấp quyền in hoặc xuất PDF báo cáo.');
       return;
     }
+    document.body.classList.add('kna-print-a4-summary');
+    const cleanup = () => {
+      document.body.classList.remove('kna-print-a4-summary');
+      window.removeEventListener('afterprint', cleanup);
+    };
+    window.addEventListener('afterprint', cleanup);
     window.print();
+    setTimeout(cleanup, 1200);
   };
 
-  const handleGenerateAiBrief = async () => {
-    if (isGeneratingAi) return;
-    setIsGeneratingAi(true);
-    try {
-      const res = await fetch('/api/reports/executive-narrative', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          periodLabel: report.period.label,
-          comparisonLabel: report.period.comparison.label,
-          scopeLabel: report.scopeLabel,
-          periodCloseLabel: report.periodCloseLabel,
-          verificationLabel: report.dataVerification.verificationBadgeLabel,
-          actualInflow: report.kpis.actualInflow.current,
-          actualOutflow: report.kpis.actualOutflow.current,
-          netCashflow: report.kpis.netCashflow.current,
-          inflowDeltaPct: report.kpis.actualInflow.deltaPct,
-          outflowDeltaPct: report.kpis.actualOutflow.deltaPct,
-          bookCashBalance: report.kpis.bookCashBalance,
-          verifiedAvailableCash: report.kpis.verifiedAvailableCash,
-          potentialInvestableCash: report.kpis.potentialInvestableCash,
-          idleCashEligible: report.kpis.idleCashEligible,
-          investmentCurrentValue: report.kpis.investmentCurrentValue,
-          investmentWeightedYieldPct: report.kpis.investmentWeightedYieldPct,
-          totalExpenseIncurred: report.expenseStructure.totalIncurred,
-          totalExpenseActualPaid: report.expenseStructure.totalActualPaid,
-          unplannedExpenseAmount: report.expenseStructure.unplannedAmount,
-          unplannedExpenseCount: report.expenseStructure.unplannedCount,
-          arTotalRemaining: report.liquidityAndRisk.arTotalRemaining,
-          arOverdueAmount: report.liquidityAndRisk.arOverdueAmount,
-          apTotalRemaining: report.liquidityAndRisk.apTotalRemaining,
-          topCategories: report.categoryBreakdown.slice(0, 6).map((c) => ({
-            category: c.category,
-            incurredAmount: c.incurredAmount,
-            sharePct: c.sharePct,
-            varianceAmount: c.varianceAmount,
-          })),
-          riskAlerts: report.executiveBrief.riskAlerts.map((r) => `${r.title}: ${r.detail}`),
-          deterministicSummary: report.executiveBrief.summaryParagraph,
-          deterministicRecommendations: report.executiveBrief.recommendations,
-        }),
-      });
-      if (!res.ok) {
-        throw new Error('Không thể gọi dịch vụ tổng hợp nhận xét điều hành.');
-      }
-      const json = (await res.json()) as {
-        ok?: boolean;
-        narrative?: ExecutiveNarrativeResponse;
-      };
-      if (json.ok && json.narrative) {
-        setAiNarrative(json.narrative);
-        setAiNarrativePeriodKey(currentPeriodSignature);
-        notify(
-          'success',
-          'Đã cập nhật bản nhận định điều hành theo số liệu kỳ báo cáo.',
-        );
-      }
-    } catch (err) {
-      notify(
-        'error',
-        err instanceof Error ? err.message : 'Không thể tổng hợp nhận xét điều hành lúc này.',
-      );
-    } finally {
-      setIsGeneratingAi(false);
+  const handlePrintFullReport = () => {
+    if (!effectivePermissions.canExportData) {
+      notify('error', 'Tài khoản hiện tại không được cấp quyền in hoặc xuất PDF báo cáo.');
+      return;
     }
+    document.body.classList.remove('kna-print-a4-summary');
+    window.print();
   };
 
   const handleCloseMonthFromReport = async () => {
@@ -320,46 +313,30 @@ export default function ManagementReportView() {
     }
   };
 
-  const chartSeries =
-    granularity === 'year' && annualChartMode === 'months'
-      ? report.annualMonthlyTrend
-      : report.cashflowTrend;
-
-  const totalStructBase = Math.max(
-    1,
-    report.expenseStructure.recurringAmount + report.expenseStructure.oneOffAmount,
-  );
-  const recurringSharePct = Math.round(
-    (report.expenseStructure.recurringAmount / totalStructBase) * 100,
-  );
-  const fixedSharePct = Math.round(
-    (report.expenseStructure.fixedAmount /
-      Math.max(1, report.expenseStructure.fixedAmount + report.expenseStructure.variableAmount)) *
-      100,
-  );
-  const plannedSharePct = Math.round(
-    (report.expenseStructure.plannedAmount /
-      Math.max(1, report.expenseStructure.plannedAmount + report.expenseStructure.unplannedAmount)) *
-      100,
-  );
-
-  const monthlyCycle = report.recurringExpenses.monthlyCycleStatus;
+  const actualVsPlanSeries =
+    planHorizon === '12m' ? ceoReport.actualVsPlan12m : ceoReport.actualVsPlan6m;
 
   return (
-    <div className="space-y-6 pb-10">
-      {/* Thanh điều khiển chọn kỳ báo cáo & xuất file (ẩn khi in PDF) */}
-      <Card padding="md" className="print:hidden space-y-4">
+    <div className="space-y-6 pb-10 min-w-0 max-w-full overflow-x-hidden">
+      {/* Thanh điều khiển kỳ báo cáo (ẩn khi in) */}
+      <Card padding="md" className="print:hidden space-y-4 min-w-0 max-w-full overflow-hidden">
         <PageHeader
-          title="Báo cáo quản trị tài chính"
+          title="Báo cáo quản trị điều hành (CEO)"
+          meta={
+            <span className="text-sm text-[#475569] break-words">
+              Kết quả BCTC hợp lệ, dòng tiền ròng, cơ cấu nguồn thu và tiến độ dự án · {report.scopeLabel}
+            </span>
+          }
           actions={
-            <>
+            <div className="w-full sm:w-auto flex flex-wrap items-center gap-2 min-w-0">
               {granularity === 'month' &&
                 report.periodCloseStatus !== 'closed' &&
                 currentUser.role === 'admin' && (
                   <Button
                     variant="subtle"
-                    size="md"
-                    leftIcon={<Lock className="w-3.5 h-3.5" />}
+                    size="sm"
+                    className="min-h-[40px]"
+                    leftIcon={<Lock className="w-4 h-4" />}
                     onClick={() => setConfirmCloseOpen((v) => !v)}
                   >
                     Chốt {report.period.shortLabel}
@@ -367,34 +344,46 @@ export default function ManagementReportView() {
                 )}
               <Button
                 variant="secondary"
-                size="md"
-                leftIcon={<Download className="w-3.5 h-3.5 text-[#1577AA]" />}
+                size="sm"
+                className="min-h-[40px]"
+                leftIcon={<Download className="w-4 h-4 text-[#1577AA]" />}
                 onClick={handleExportCsv}
               >
-                Xuất Excel (CSV)
+                Xuất CSV
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                className="min-h-[40px]"
+                leftIcon={<FileText className="w-4 h-4 text-[#232B78]" />}
+                onClick={handlePrintFullReport}
+              >
+                In đầy đủ
               </Button>
               <Button
                 variant="primary"
-                size="md"
-                leftIcon={<Printer className="w-3.5 h-3.5" />}
-                onClick={handlePrintPdf}
+                size="sm"
+                className="min-h-[40px] max-w-full"
+                leftIcon={<Printer className="w-4 h-4 shrink-0" />}
+                onClick={handlePrintA4Summary}
               >
-                In / Xuất PDF
+                <span className="sm:hidden">In tóm tắt A4</span>
+                <span className="hidden sm:inline">In tóm tắt A4 (1 trang)</span>
               </Button>
-            </>
+            </div>
           }
         />
 
-        {/* Bộ chọn cấp kỳ (Tháng / Quý / Năm) và kỳ cụ thể */}
+        {/* Chọn kỳ Tháng / Quý / Năm */}
         <div className="pt-3 border-t border-[#E6EBF7] flex flex-wrap items-center justify-between gap-3">
           <SegmentedTabs
             ariaLabel="Chọn cấp độ kỳ báo cáo quản trị"
             value={granularity}
             onChange={(next) => setGranularity(next)}
             items={[
-              { id: 'month', label: 'Báo cáo Tháng' },
-              { id: 'quarter', label: 'Báo cáo Quý' },
-              { id: 'year', label: 'Báo cáo Năm' },
+              { id: 'month', label: 'Tháng' },
+              { id: 'quarter', label: 'Quý' },
+              { id: 'year', label: 'Năm' },
             ]}
           />
 
@@ -403,7 +392,7 @@ export default function ManagementReportView() {
               type="button"
               onClick={() => handleStepPeriod(-1)}
               aria-label="Kỳ trước"
-              className="h-9 w-9 rounded-[7px] border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-[#232B78] flex items-center justify-center cursor-pointer"
+              className="h-9 w-9 rounded-lg border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-[#232B78] flex items-center justify-center cursor-pointer"
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
@@ -413,7 +402,7 @@ export default function ManagementReportView() {
                 aria-label="Chọn tháng báo cáo"
                 value={selectedMonth}
                 onChange={(e) => setSelectedMonth(Number(e.target.value))}
-                className="h-9 px-3 rounded-[7px] border border-[#DCE2F2] bg-[#F7F9FC] text-xs font-medium text-[#232B78] focus:outline-none focus:border-[#1577AA]"
+                className="h-9 px-3 rounded-lg border border-[#DCE2F2] bg-[#F7F9FC] text-sm font-medium text-[#232B78] focus:outline-none focus:border-[#1577AA]"
               >
                 {Array.from({ length: 12 }, (_, idx) => idx + 1).map((m) => (
                   <option key={m} value={m}>
@@ -424,13 +413,13 @@ export default function ManagementReportView() {
             )}
 
             {granularity === 'quarter' && (
-              <div className="inline-flex rounded-[7px] border border-[#DCE2F2] overflow-hidden bg-[#F7F9FC]">
+              <div className="inline-flex rounded-lg border border-[#DCE2F2] overflow-hidden bg-[#F7F9FC]">
                 {([1, 2, 3, 4] as const).map((q) => (
                   <button
                     key={q}
                     type="button"
                     onClick={() => setSelectedQuarter(q)}
-                    className={`h-9 px-3 text-xs font-semibold cursor-pointer ${
+                    className={`h-9 px-3 text-sm font-semibold cursor-pointer ${
                       selectedQuarter === q
                         ? 'bg-[#1577AA] text-white'
                         : 'text-[#4B5563] hover:text-[#232B78]'
@@ -446,7 +435,7 @@ export default function ManagementReportView() {
               aria-label="Chọn năm báo cáo"
               value={selectedYear}
               onChange={(e) => setSelectedYear(Number(e.target.value))}
-              className="h-9 px-3 rounded-[7px] border border-[#DCE2F2] bg-[#F7F9FC] text-xs font-semibold font-mono text-[#232B78] focus:outline-none focus:border-[#1577AA]"
+              className="h-9 px-3 rounded-lg border border-[#DCE2F2] bg-[#F7F9FC] text-sm font-semibold font-mono text-[#232B78] focus:outline-none focus:border-[#1577AA]"
             >
               {availableYears.map((y) => (
                 <option key={y} value={y}>
@@ -459,386 +448,340 @@ export default function ManagementReportView() {
               type="button"
               onClick={() => handleStepPeriod(1)}
               aria-label="Kỳ sau"
-              className="h-9 w-9 rounded-[7px] border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-[#232B78] flex items-center justify-center cursor-pointer"
+              className="h-9 w-9 rounded-lg border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-[#232B78] flex items-center justify-center cursor-pointer"
             >
               <ChevronRight className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        {/* Hộp xác nhận chốt kỳ tháng ngay trên trang Báo cáo */}
         {confirmCloseOpen && granularity === 'month' && currentUser.role === 'admin' && (
           <div className="rounded-lg bg-[#F7F9FC] border border-[#232B78]/25 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="text-xs text-[#374151] space-y-1">
+            <div className="text-sm text-[#374151] space-y-1">
               <div className="font-semibold text-[#232B78]">
-                Xác nhận chốt sổ {report.period.label} và chuyển kỳ nhập liệu sang{' '}
+                Xác nhận chốt sổ {report.period.label} và chuyển sang{' '}
                 {getMonthDateRange(shiftMonthKey(report.period.periodKey, 1)).label}?
               </div>
-              <p className="text-[11px] text-[#4B5563]">
+              <p className="text-xs text-[#475569]">
                 Chứng từ đến ngày <strong className="font-mono">{formatDateVN(report.period.endDate)}</strong> sẽ được khóa sổ có nhật ký kiểm toán.
-                {monthlyCycle && monthlyCycle.recurringPendingCount > 0
-                  ? ` Hiện còn ${monthlyCycle.recurringPendingCount}/${monthlyCycle.recurringTotalCount} khoản chi định kỳ chưa nhập.`
-                  : ' Toàn bộ khoản chi định kỳ đã được kiểm tra.'}
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setConfirmCloseOpen(false)}
-                className="px-3 py-1.5 rounded-[7px] border border-[#DCE2F2] bg-white text-xs text-[#4B5563] hover:bg-[#F7F9FC] cursor-pointer"
-              >
+              <Button variant="secondary" size="sm" onClick={() => setConfirmCloseOpen(false)}>
                 Hủy
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
                 disabled={isClosingPeriod}
                 onClick={handleCloseMonthFromReport}
-                className="px-3.5 py-1.5 rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white text-xs font-semibold disabled:opacity-60 cursor-pointer"
               >
                 {isClosingPeriod ? 'Đang chốt kỳ...' : `Xác nhận chốt ${report.period.shortLabel}`}
-              </button>
+              </Button>
             </div>
           </div>
         )}
       </Card>
 
       {/* ==================================================================== */}
-      {/* BẢN BÁO CÁO QUẢN TRỊ CHUẨN ĐIỀU HÀNH (XEM TRÊN WEB + IN PDF A4)      */}
+      {/* BẢN IN TÓM TẮT A4 MỘT TRANG (CHỈ HIỆN KHI BẤM "IN TÓM TẮT A4")       */}
       {/* ==================================================================== */}
-      <article id="executive-report-sheet" className="space-y-6">
-        {/* Đầu trang báo cáo doanh nghiệp */}
-        <section className="bg-white rounded-xl border border-[#DCE2F2] p-5 sm:p-6 print:border-[#232B78]/30 print:rounded-none print-avoid-break">
-          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-[#E6EBF7]">
-            <div className="space-y-2">
-              <KnaHorizontalLockup className="max-w-[260px]" />
-              <div>
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#1577AA]">
-                  Báo cáo quản trị điều hành định kỳ · {mode === 'demo' ? 'Dữ liệu mẫu minh họa' : 'Dữ liệu thực KNA Group'}
-                </p>
-                <h2 className="font-editorial text-2xl sm:text-3xl font-semibold text-[#232B78] mt-0.5">
-                  Báo cáo tài chính {report.period.label}
-                </h2>
-              </div>
+      <section
+        id="ceo-a4-summary-sheet"
+        aria-label="Bản in tóm tắt A4 một trang cho CEO"
+        className="hidden kna-a4-one-page-sheet bg-white text-[#111827] space-y-3 text-[11px]"
+      >
+        <div className="flex items-start justify-between border-b-2 border-[#232B78] pb-2">
+          <div>
+            <KnaHorizontalLockup className="max-w-[200px]" />
+            <h2 className="font-editorial text-lg font-bold text-[#232B78] mt-1">
+              Tóm tắt Quản trị Điều hành — {report.period.label}
+            </h2>
+          </div>
+          <div className="text-right space-y-0.5 text-[10px] text-[#374151]">
+            <div className="font-semibold text-[#232B78]">{report.scopeLabel}</div>
+            <div className="font-mono">
+              Kỳ: {formatDateVN(report.period.startDate)} → {formatDateVN(report.period.endDate)}
             </div>
+            <div>
+              {mode === 'demo' ? 'Dữ liệu mẫu minh họa' : 'Dữ liệu thực KNA Group'} · {report.periodCloseLabel}
+            </div>
+          </div>
+        </div>
 
-            <div className="text-xs text-[#374151] sm:text-right space-y-1.5 bg-[#F7F9FC] border border-[#E6EBF7] rounded-lg px-4 py-3 print:bg-white">
-              <div className="font-semibold text-[#232B78]">{report.scopeLabel}</div>
-              <div className="text-[11px] text-[#4B5563] font-mono tabular-nums">
-                Kỳ số liệu: {formatDateVN(report.period.startDate)} → {formatDateVN(report.period.endDate)}
-              </div>
-              <div className="text-[11px] text-[#4B5563]">
-                Kỳ so sánh: <strong>{report.period.comparison.label}</strong>
-              </div>
-              <div className="pt-1 flex flex-wrap sm:justify-end gap-2">
-                <span
-                  className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded ${
-                    report.periodCloseStatus === 'closed'
-                      ? 'bg-[#ECFDF5] text-[#15803D]'
-                      : 'bg-[#FEF6EE] text-[#9A4A10]'
-                  }`}
-                >
-                  {report.periodCloseStatus === 'closed' ? (
-                    <Lock className="w-3 h-3" />
-                  ) : (
-                    <Calendar className="w-3 h-3" />
-                  )}
-                  {report.periodCloseLabel}
+        {/* 3 nhận định điều hành */}
+        <div className="grid grid-cols-3 gap-2">
+          {ceoReport.insights.map((ins) => (
+            <div key={ins.kind} className="border border-[#DCE2F2] rounded p-2 space-y-0.5">
+              <div className="text-[10px] font-semibold text-[#1577AA]">{ins.label}</div>
+              <div className="font-semibold text-[#111827] leading-snug">{ins.headline}</div>
+              <p className="text-[10px] text-[#475569] leading-snug">{ins.detail}</p>
+            </div>
+          ))}
+        </div>
+
+        {/* 4 KPI BCTC + Dòng tiền */}
+        <div className="grid grid-cols-4 gap-2">
+          <div className="border border-[#DCE2F2] rounded p-2">
+            <div className="text-[10px] text-[#475569]">Doanh thu thuần (BCTC)</div>
+            <div className="text-sm font-bold font-mono text-[#232B78]">
+              {formatNullableVND(ceoReport.bctc.netRevenue, true)}
+            </div>
+          </div>
+          <div className="border border-[#DCE2F2] rounded p-2">
+            <div className="text-[10px] text-[#475569]">Lợi nhuận sau thuế (BCTC)</div>
+            <div className="text-sm font-bold font-mono text-[#232B78]">
+              {formatNullableVND(ceoReport.bctc.netProfit, true)}
+            </div>
+          </div>
+          <div className="border border-[#DCE2F2] rounded p-2">
+            <div className="text-[10px] text-[#475569]">Biên lợi nhuận ròng</div>
+            <div className="text-sm font-bold font-mono text-[#1577AA]">
+              {ceoReport.bctc.netMarginPct !== null ? `${ceoReport.bctc.netMarginPct}%` : 'Thiếu BCTC'}
+            </div>
+          </div>
+          <div className="border border-[#DCE2F2] rounded p-2">
+            <div className="text-[10px] text-[#475569]">Dòng tiền ròng thực tế</div>
+            <div className="text-sm font-bold font-mono text-[#232B78]">
+              {ceoReport.netCashflow >= 0 ? '+' : ''}
+              {formatVND(ceoReport.netCashflow, true)}
+            </div>
+          </div>
+        </div>
+
+        {ceoReport.bctc.status !== 'valid' && (
+          <div className="border border-[#F59E0B] bg-[#FFFBEB] rounded px-2.5 py-1.5 text-[10px] text-[#92400E]">
+            <strong>Cảnh báo nguồn BCTC:</strong> {ceoReport.bctc.statusMessage}
+          </div>
+        )}
+
+        {/* Cơ cấu Retainer/Project + Dự án & Gia hạn */}
+        <div className="grid grid-cols-2 gap-3">
+          <div className="border border-[#DCE2F2] rounded p-2.5 space-y-1">
+            <div className="font-semibold text-[#232B78]">Cơ cấu nguồn thu Retainer &amp; Project</div>
+            {ceoReport.retainerVsProjectMix.map((row) => (
+              <div key={row.key} className="flex justify-between font-mono text-[10px]">
+                <span className="font-sans text-[#374151]">
+                  {row.label} ({row.contractCount} HĐ)
                 </span>
-                <span
-                  className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded ${
-                    report.dataVerification.verificationTone === 'verified'
-                      ? 'bg-[#EDF7FD] text-[#1577AA]'
-                      : 'bg-[#FEF2F2] text-[#991B1B]'
-                  }`}
-                >
-                  {report.dataVerification.verificationBadgeLabel}
+                <span>
+                  {formatVND(row.contractValue, true)} ({row.sharePct}%)
                 </span>
               </div>
+            ))}
+          </div>
+
+          <div className="border border-[#DCE2F2] rounded p-2.5 space-y-1">
+            <div className="font-semibold text-[#232B78]">Tiến độ dự án &amp; Gia hạn 90 ngày</div>
+            <div className="flex justify-between text-[10px]">
+              <span>Hoàn thành dự án đúng hạn</span>
+              <strong className="font-mono">
+                {ceoReport.projectDelivery.onTimeCompletionPct !== null
+                  ? `${ceoReport.projectDelivery.onTimeCompletionPct}% (${ceoReport.projectDelivery.completedOnTimeCount}/${ceoReport.projectDelivery.completedProjectsCount})`
+                  : 'Chưa có dự án hoàn tất'}
+              </strong>
+            </div>
+            <div className="flex justify-between text-[10px]">
+              <span>Dự án đang chờ nghiệm thu</span>
+              <strong className="font-mono">{ceoReport.projectDelivery.awaitingAcceptanceCount} dự án</strong>
+            </div>
+            <div className="flex justify-between text-[10px]">
+              <span>Hợp đồng sắp đến hạn gia hạn (≤90 ngày)</span>
+              <strong className="font-mono">{ceoReport.projectDelivery.upcomingRenewalCount} hợp đồng</strong>
+            </div>
+          </div>
+        </div>
+
+        {/* Top hợp đồng có nguy cơ chậm thu */}
+        <div className="border border-[#DCE2F2] rounded p-2.5 space-y-1.5">
+          <div className="font-semibold text-[#232B78]">Top hợp đồng có nguy cơ chậm thu</div>
+          <table className="w-full text-[10px] border-collapse">
+            <thead>
+              <tr className="border-b border-[#DCE2F2] text-[#475569]">
+                <th className="text-left py-1">Mã HĐ</th>
+                <th className="text-left py-1">Khách hàng</th>
+                <th className="text-right py-1">Quá hạn</th>
+                <th className="text-right py-1">Còn phải thu</th>
+                <th className="text-left py-1 pl-2">Nguyên nhân</th>
+              </tr>
+            </thead>
+            <tbody>
+              {ceoReport.topDelayedContracts.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="py-2 text-center text-[#64748B]">
+                    Không ghi nhận hợp đồng có nguy cơ chậm thu trong kỳ.
+                  </td>
+                </tr>
+              ) : (
+                ceoReport.topDelayedContracts.slice(0, 5).map((row) => (
+                  <tr key={row.contractId} className="border-b border-[#F1F5F9]">
+                    <td className="py-1 font-mono font-semibold text-[#232B78]">{row.contractCode}</td>
+                    <td className="py-1">{row.customerName}</td>
+                    <td className="py-1 text-right font-mono text-[#B91C1C]">
+                      {formatVND(row.overdueAmount, true)}
+                    </td>
+                    <td className="py-1 text-right font-mono">{formatVND(row.remainingAmount, true)}</td>
+                    <td className="py-1 pl-2 text-[#475569]">{row.reason}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="pt-2 border-t border-[#E6EBF7] flex items-center justify-between text-[9px] text-[#64748B]">
+          <span>
+            Nguyên tắc kế toán: Doanh thu &amp; Lợi nhuận chỉ lấy từ BCTC hợp lệ — không thay bằng thực thu hoặc chênh lệch thu chi.
+          </span>
+          <KCapitalSignature />
+        </div>
+      </section>
+
+      {/* ==================================================================== */}
+      {/* BÁO CÁO QUẢN TRỊ ĐẦY ĐỦ TRÊN WEB & IN ĐẦY ĐỦ                        */}
+      {/* ==================================================================== */}
+      <article id="executive-report-sheet" className="kna-full-report-body space-y-6 min-w-0 max-w-full">
+        {/* 1. ĐẦU TRANG & BA NHẬN ĐỊNH QUAN TRỌNG CHO CEO */}
+        <section className="bg-white rounded-xl border border-[#DCE2F2] p-4 sm:p-6 space-y-5 print-avoid-break min-w-0 max-w-full overflow-hidden">
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-[#E6EBF7]">
+            <div className="space-y-1.5">
+              <KnaHorizontalLockup className="max-w-[240px]" />
+              <h2 className="font-editorial text-2xl font-semibold text-[#232B78]">
+                Báo cáo điều hành {report.period.label}
+              </h2>
+              <p className="text-sm text-[#475569]">
+                {report.scopeLabel} · Kỳ {formatDateVN(report.period.startDate)} – {formatDateVN(report.period.endDate)} ·{' '}
+                {report.periodCloseLabel}
+              </p>
+            </div>
+            <div className="text-sm text-[#475569] sm:text-right space-y-1">
+              <div className="font-medium text-[#232B78]">
+                {mode === 'demo' ? 'Chế độ Dữ liệu mẫu' : 'Dữ liệu thực KNA Group'}
+              </div>
+              <div className="text-xs">{report.dataVerification.verificationBadgeLabel}</div>
             </div>
           </div>
 
-          {/* 1. DẢI 6 CHỈ SỐ ĐIỀU HÀNH CỐT LÕI */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3.5 pt-5">
-            <div className="rounded-lg border border-[#DCE2F2] bg-[#FBFDFE] p-4 space-y-1">
-              <div className="flex items-center justify-between text-[11px] text-[#4B5563]">
-                <span>Thực thu trong kỳ</span>
-                {formatDeltaBadge(report.kpis.actualInflow.deltaPct)}
+          {/* Ba nhận định quan trọng: Kết quả · Rủi ro · Quyết định */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            {ceoReport.insights.map((ins) => {
+              const boxClass =
+                ins.tone === 'danger'
+                  ? 'border-[#FECACA] bg-[#FEF2F2]'
+                  : ins.tone === 'warning'
+                    ? 'border-[#FDE68A] bg-[#FFFBEB]'
+                    : ins.tone === 'positive'
+                      ? 'border-[#BBF7D0] bg-[#F0FDF4]'
+                      : 'border-[#DCE2F2] bg-[#F7F9FC]';
+              return (
+                <div key={ins.kind} className={`rounded-xl border p-4 space-y-1.5 ${boxClass}`}>
+                  <div className="text-xs font-semibold text-[#232B78]">{ins.label}</div>
+                  <p className="text-sm font-semibold text-[#111827] leading-snug">{ins.headline}</p>
+                  <p className="text-sm text-[#475569] leading-relaxed">{ins.detail}</p>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Cảnh báo minh bạch nếu thiếu hoặc lỗi BCTC hợp lệ */}
+          {ceoReport.bctc.status !== 'valid' && (
+            <div className="rounded-xl border border-[#F59E0B]/50 bg-[#FFFBEB] px-4 py-3 text-sm text-[#92400E] flex items-start gap-2.5">
+              <AlertTriangle className="w-5 h-5 text-[#D97706] shrink-0 mt-0.5" />
+              <div>
+                <strong className="font-semibold">Thông báo nguồn BCTC: </strong>
+                {ceoReport.bctc.statusMessage}
               </div>
-              <div className="text-xl font-bold font-mono tabular-nums text-[#232B78]">
-                {formatNullableVND(report.kpis.actualInflow.current, true)}
+            </div>
+          )}
+
+          {/* 4 KPI ĐIỀU HÀNH: Doanh thu (BCTC) · Lợi nhuận (BCTC) · Biên lợi nhuận · Dòng tiền ròng (Thực tế) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            <div className="rounded-xl border border-[#DCE2F2] bg-[#FBFDFE] p-4 space-y-1">
+              <span className="text-xs font-medium text-[#475569]">Doanh thu thuần (từ BCTC hợp lệ)</span>
+              <div className="text-2xl font-bold font-mono tabular-nums text-[#232B78]">
+                {formatNullableVND(ceoReport.bctc.netRevenue, true)}
               </div>
-              <div className="text-[11px] text-[#6B7280] font-mono tabular-nums">
-                Kỳ trước ({report.period.comparison.shortLabel}):{' '}
-                {formatNullableVND(report.kpis.actualInflow.previous, true)}
+              <div className="text-xs text-[#64748B]">
+                {ceoReport.bctc.validRecordCount > 0
+                  ? `${ceoReport.bctc.validRecordCount} bản ghi BCTC khớp`
+                  : 'Không thay bằng Thực thu'}
               </div>
             </div>
 
-            <div className="rounded-lg border border-[#DCE2F2] bg-[#FBFDFE] p-4 space-y-1">
-              <div className="flex items-center justify-between text-[11px] text-[#4B5563]">
-                <span>Thực chi trong kỳ</span>
-                {formatDeltaBadge(report.kpis.actualOutflow.deltaPct, true)}
+            <div className="rounded-xl border border-[#DCE2F2] bg-[#FBFDFE] p-4 space-y-1">
+              <span className="text-xs font-medium text-[#475569]">Lợi nhuận sau thuế (từ BCTC hợp lệ)</span>
+              <div
+                className={`text-2xl font-bold font-mono tabular-nums ${
+                  ceoReport.bctc.netProfit === null
+                    ? 'text-[#9A4A10]'
+                    : ceoReport.bctc.netProfit >= 0
+                      ? 'text-[#15803D]'
+                      : 'text-[#B91C1C]'
+                }`}
+              >
+                {formatNullableVND(ceoReport.bctc.netProfit, true)}
               </div>
-              <div className="text-xl font-bold font-mono tabular-nums text-[#232B78]">
-                {formatNullableVND(report.kpis.actualOutflow.current, true)}
-              </div>
-              <div className="text-[11px] text-[#6B7280] font-mono tabular-nums">
-                Kỳ trước ({report.period.comparison.shortLabel}):{' '}
-                {formatNullableVND(report.kpis.actualOutflow.previous, true)}
-              </div>
+              <div className="text-xs text-[#64748B]">Không thay bằng Chênh lệch thu – chi</div>
             </div>
 
-            <div className="rounded-lg border border-[#DCE2F2] bg-[#FBFDFE] p-4 space-y-1">
-              <div className="flex items-center justify-between text-[11px] text-[#4B5563]">
-                <span>Dòng tiền ròng</span>
+            <div className="rounded-xl border border-[#DCE2F2] bg-[#FBFDFE] p-4 space-y-1">
+              <span className="text-xs font-medium text-[#475569]">Biên lợi nhuận ròng (BCTC)</span>
+              <div className="text-2xl font-bold font-mono tabular-nums text-[#1577AA]">
+                {ceoReport.bctc.netMarginPct !== null
+                  ? `${ceoReport.bctc.netMarginPct.toFixed(1)}%`
+                  : 'Thiếu BCTC'}
+              </div>
+              <div className="text-xs text-[#64748B]">Lợi nhuận sau thuế / Doanh thu thuần</div>
+            </div>
+
+            <div className="rounded-xl border border-[#DCE2F2] bg-[#FBFDFE] p-4 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[#475569]">Dòng tiền ròng (Cơ sở tiền thực)</span>
                 {formatDeltaBadge(report.kpis.netCashflow.deltaPct)}
               </div>
               <div
-                className={`text-xl font-bold font-mono tabular-nums ${
-                  (report.kpis.netCashflow.current ?? 0) >= 0
-                    ? 'text-[#15803D]'
-                    : 'text-[#B91C1C]'
+                className={`text-2xl font-bold font-mono tabular-nums ${
+                  ceoReport.netCashflow >= 0 ? 'text-[#15803D]' : 'text-[#B91C1C]'
                 }`}
               >
-                {(report.kpis.netCashflow.current ?? 0) > 0 ? '+' : ''}
-                {formatNullableVND(report.kpis.netCashflow.current, true)}
+                {ceoReport.netCashflow > 0 ? '+' : ''}
+                {formatVND(ceoReport.netCashflow, true)}
               </div>
-              <div className="text-[11px] text-[#6B7280] font-mono tabular-nums">
-                {report.kpis.transactionCountInPeriod} giao dịch · Luân chuyển nội bộ:{' '}
-                {formatVND(report.kpis.internalTransferVolume, true)}
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-[#DCE2F2] bg-[#FBFDFE] p-4 space-y-1">
-              <div className="flex items-center justify-between text-[11px] text-[#4B5563]">
-                <span>Thanh khoản khả dụng xác minh (A1)</span>
-                <span className="text-[10px] font-mono text-[#6B7280]">
-                  Sổ sách: {formatNullableVND(report.kpis.bookCashBalance, true)}
-                </span>
-              </div>
-              <div
-                className={`text-xl font-bold font-mono tabular-nums ${
-                  report.kpis.verifiedAvailableCash !== null
-                    ? 'text-[#1577AA]'
-                    : 'text-[#9A4A10]'
-                }`}
-              >
-                {formatNullableVND(report.kpis.verifiedAvailableCash, true)}
-              </div>
-              <div className="text-[11px] text-[#6B7280]">
-                {report.dataVerification.verificationBadgeLabel}
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-[#DCE2F2] bg-[#FBFDFE] p-4 space-y-1">
-              <div className="flex items-center justify-between text-[11px] text-[#4B5563]">
-                <span>Hạn mức tiền nhàn rỗi (A2)</span>
-                <span
-                  className={`text-[10px] font-semibold ${
-                    report.kpis.idleCashEligible ? 'text-[#15803D]' : 'text-[#B91C1C]'
-                  }`}
-                >
-                  {report.kpis.idleCashEligible ? 'Đủ điều kiện' : 'Đang khóa'}
-                </span>
-              </div>
-              <div
-                className={`text-xl font-bold font-mono tabular-nums ${
-                  report.kpis.potentialInvestableCash !== null
-                    ? 'text-[#232B78]'
-                    : 'text-[#991B1B]'
-                }`}
-              >
-                {formatNullableVND(report.kpis.potentialInvestableCash, true)}
-              </div>
-              <div className="text-[11px] text-[#6B7280] line-clamp-2">
-                {report.kpis.idleCashEligible
-                  ? report.kpis.idleCashDisclaimer
-                  : report.kpis.idleCashBlockedMessage}
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-[#DCE2F2] bg-[#FBFDFE] p-4 space-y-1">
-              <div className="flex items-center justify-between text-[11px] text-[#4B5563]">
-                <span>Danh mục đầu tư K Capital (NAV)</span>
-                <span className="text-[11px] font-mono tabular-nums text-[#1577AA] font-semibold">
-                  {report.kpis.investmentWeightedYieldPct !== null
-                    ? `${report.kpis.investmentWeightedYieldPct}%/năm`
-                    : 'Chưa đủ dữ liệu'}
-                </span>
-              </div>
-              <div className="text-xl font-bold font-mono tabular-nums text-[#232B78]">
-                {formatVND(report.kpis.investmentCurrentValue, true)}
-              </div>
-              <div className="text-[11px] text-[#6B7280] font-mono tabular-nums">
-                {report.kpis.activeInvestmentCount} khoản · Vốn gốc:{' '}
-                {formatVND(report.kpis.investmentTotalPrincipal, true)}
+              <div className="text-xs text-[#64748B] font-mono tabular-nums">
+                Thu {formatVND(report.kpis.actualInflow.current ?? 0, true)} · Chi{' '}
+                {formatVND(report.kpis.actualOutflow.current ?? 0, true)}
               </div>
             </div>
           </div>
         </section>
 
-        {/* 2. NHẬN XÉT ĐIỀU HÀNH TỰ ĐỘNG & CẢNH BÁO RỦI RO */}
-        <section className="bg-white rounded-xl border border-[#DCE2F2] p-5 sm:p-6 space-y-4 print-avoid-break">
+        {/* 2. BIỂU ĐỒ THỰC TẾ SO KẾ HOẠCH 6–12 THÁNG */}
+        <section className="bg-white rounded-xl border border-[#DCE2F2] p-4 sm:p-6 space-y-4 print-avoid-break min-w-0 max-w-full overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E6EBF7] pb-3">
-            <h3 className="text-base font-semibold text-[#232B78]">
-              1. Nhận định điều hành &amp; Cảnh báo rủi ro
-            </h3>
-            <button
-              type="button"
-              disabled={isGeneratingAi}
-              onClick={handleGenerateAiBrief}
-              className="print:hidden h-8 px-3 rounded-[7px] border border-[#1577AA]/35 bg-[#EDF7FD] hover:bg-[#DCEFF9] text-[#1577AA] text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer whitespace-nowrap"
-            >
-              {isGeneratingAi
-                ? 'Đang tổng hợp...'
-                : activeAiNarrative
-                  ? 'Cập nhật nhận định'
-                  : 'Tổng hợp nhận định'}
-            </button>
-          </div>
-
-          {/* Đoạn tóm tắt điều hành */}
-          <div className="rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] p-4 space-y-2">
-            <div className="flex items-center justify-between gap-2 text-[11px]">
-              <span className="font-semibold text-[#232B78]">
-                Tóm tắt điều hành
-              </span>
-              {activeAiNarrative && (
-                <span className="text-[#64748B]">
-                  Tổng hợp từ số liệu kỳ báo cáo
-                </span>
-              )}
+            <div>
+              <h3 className="text-base font-semibold text-[#232B78]">
+                Thực tế so với Kế hoạch ({planHorizon === '6m' ? '6 tháng gần nhất' : '12 tháng gần nhất'})
+              </h3>
+              <p className="text-sm text-[#475569] mt-0.5">
+                So sánh thực thu – kế hoạch thu theo lịch đợt hợp đồng và thực chi – kế hoạch chi phí.
+              </p>
             </div>
-            <p className="text-sm text-[#1F2937] leading-relaxed">
-              {activeAiNarrative
-                ? activeAiNarrative.executiveSummary
-                : report.executiveBrief.summaryParagraph}
-            </p>
-            {activeAiNarrative && activeAiNarrative.keyTakeaways.length > 0 && (
-              <ul className="pt-2 border-t border-[#E6EBF7] space-y-1 text-xs text-[#374151] list-disc pl-5">
-                {activeAiNarrative.keyTakeaways.map((item, idx) => (
-                  <li key={idx}>{item}</li>
-                ))}
-              </ul>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {/* Điểm nhấn số liệu */}
-            <div className="space-y-2.5">
-              <div className="text-xs font-semibold uppercase tracking-wide text-[#1577AA]">
-                Điểm nhấn tài chính kỳ này
-              </div>
-              {report.executiveBrief.highlights.map((h) => (
-                <div
-                  key={h.id}
-                  className="rounded-lg border border-[#E6EBF7] bg-white p-3.5 space-y-1"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold text-[#1577AA]">{h.section}</span>
-                  </div>
-                  <div className="text-xs font-semibold text-[#111827]">{h.title}</div>
-                  <p className="text-xs text-[#4B5563] leading-relaxed">{h.detail}</p>
-                </div>
-              ))}
-            </div>
-
-            {/* Cảnh báo rủi ro & Khuyến nghị */}
-            <div className="space-y-2.5">
-              <div className="text-xs font-semibold uppercase tracking-wide text-[#9A4A10]">
-                Cảnh báo rủi ro &amp; Điểm cần xử lý
-              </div>
-              {report.executiveBrief.riskAlerts.length === 0 ? (
-                <div className="rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] p-3.5 text-xs text-[#166534] flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>Không phát sinh cảnh báo rủi ro trọng yếu trong kỳ báo cáo này.</span>
-                </div>
-              ) : (
-                report.executiveBrief.riskAlerts.map((r) => (
-                  <div
-                    key={r.id}
-                    className={`rounded-lg border p-3.5 space-y-1 ${
-                      r.severity === 'critical'
-                        ? 'border-[#FECACA] bg-[#FEF2F2]'
-                        : 'border-[#FDE68A] bg-[#FFFBEB]'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 text-[11px] font-semibold">
-                      {r.severity === 'critical' ? (
-                        <ShieldAlert className="w-3.5 h-3.5 text-[#B91C1C]" />
-                      ) : (
-                        <AlertTriangle className="w-3.5 h-3.5 text-[#B45309]" />
-                      )}
-                      <span
-                        className={
-                          r.severity === 'critical' ? 'text-[#991B1B]' : 'text-[#92400E]'
-                        }
-                      >
-                        {r.section}
-                      </span>
-                    </div>
-                    <div className="text-xs font-semibold text-[#111827]">{r.title}</div>
-                    <p className="text-xs text-[#4B5563] leading-relaxed">{r.detail}</p>
-                  </div>
-                ))
-              )}
-
-              <div className="rounded-lg border border-[#DCE2F2] bg-[#F7F9FC] p-3.5 space-y-1.5">
-                <div className="text-[11px] font-semibold uppercase tracking-wide text-[#232B78]">
-                  Khuyến nghị hành động ưu tiên
-                </div>
-                <ul className="space-y-1 text-xs text-[#374151] list-disc pl-4">
-                  {(activeAiNarrative?.priorityActions.length
-                    ? activeAiNarrative.priorityActions
-                    : report.executiveBrief.recommendations
-                  ).map((rec, idx) => (
-                    <li key={idx} className="leading-relaxed">
-                      {rec}
-                    </li>
-                  ))}
-                </ul>
-              </div>
+            <div className="print:hidden">
+              <SegmentedTabs
+                ariaLabel="Chọn khung thời gian thực tế so kế hoạch"
+                value={planHorizon}
+                onChange={setPlanHorizon}
+                items={[
+                  { id: '6m', label: '6 tháng' },
+                  { id: '12m', label: '12 tháng' },
+                ]}
+              />
             </div>
           </div>
-        </section>
 
-        {/* 3. BIỂU ĐỒ THU – CHI & BẢNG PHÂN TÍCH CHI PHÍ THEO HẠNG MỤC */}
-        <section className="bg-white rounded-xl border border-[#DCE2F2] p-5 sm:p-6 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E6EBF7] pb-3">
-            <h3 className="text-base font-semibold text-[#232B78]">
-              2. Diễn biến dòng tiền &amp; Cơ cấu chi phí
-            </h3>
-            {granularity === 'year' && (
-              <div className="print:hidden inline-flex p-0.5 rounded-md bg-[#F0F4FA] text-xs">
-                <button
-                  type="button"
-                  onClick={() => setAnnualChartMode('quarters')}
-                  className={`px-2.5 py-1 rounded font-medium cursor-pointer ${
-                    annualChartMode === 'quarters'
-                      ? 'bg-[#232B78] text-white'
-                      : 'text-[#4B5563]'
-                  }`}
-                >
-                  Theo 4 Quý
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAnnualChartMode('months')}
-                  className={`px-2.5 py-1 rounded font-medium cursor-pointer ${
-                    annualChartMode === 'months'
-                      ? 'bg-[#232B78] text-white'
-                      : 'text-[#4B5563]'
-                  }`}
-                >
-                  Theo 12 Tháng
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Biểu đồ xu hướng dòng tiền */}
-          <div className="h-[260px] w-full print-avoid-break">
+          <div className="h-[290px] w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={chartSeries} margin={{ top: 8, right: 12, left: 4, bottom: 4 }}>
+              <BarChart data={actualVsPlanSeries} margin={{ top: 10, right: 12, left: 4, bottom: 4 }}>
                 <CartesianGrid {...KNA_CHART_GRID_PROPS} />
                 <XAxis
                   dataKey="label"
@@ -851,7 +794,7 @@ export default function ManagementReportView() {
                   axisLine={false}
                   tickLine={false}
                   tickFormatter={(v: number) => formatVND(v, true)}
-                  width={76}
+                  width={78}
                 />
                 <Tooltip
                   formatter={(value: unknown, name: unknown) => [
@@ -861,616 +804,403 @@ export default function ManagementReportView() {
                   contentStyle={KNA_CHART_TOOLTIP_CONTENT_STYLE}
                 />
                 <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Bar dataKey="inflow" name="Thực thu" fill={KNA_CHART_COLORS.inflowDeep} radius={[4, 4, 0, 0]} />
-                <Bar dataKey="outflow" name="Thực chi" fill={KNA_CHART_COLORS.accent} radius={[4, 4, 0, 0]} />
-                <Bar dataKey="net" name="Dòng tiền ròng" fill={KNA_CHART_COLORS.balance} radius={[4, 4, 0, 0]} />
+                <Bar dataKey="plannedInflow" name="Kế hoạch thu" fill="#93C5FD" radius={[4, 4, 0, 0]} />
+                <Bar
+                  dataKey="actualInflow"
+                  name="Thực thu"
+                  fill={KNA_CHART_COLORS.inflowDeep}
+                  radius={[4, 4, 0, 0]}
+                />
+                <Bar dataKey="plannedOutflow" name="Kế hoạch chi" fill="#FCD34D" radius={[4, 4, 0, 0]} />
+                <Bar
+                  dataKey="actualOutflow"
+                  name="Thực chi"
+                  fill={KNA_CHART_COLORS.accent}
+                  radius={[4, 4, 0, 0]}
+                />
               </BarChart>
             </ResponsiveContainer>
           </div>
-
-          {/* Thanh tỷ trọng cơ cấu chi phí */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1 print-avoid-break">
-            <div className="rounded-lg border border-[#E6EBF7] bg-[#F7F9FC] p-3 space-y-1.5">
-              <div className="flex justify-between text-[11px] font-medium text-[#374151]">
-                <span>Chi định kỳ vs Một lần</span>
-                <span className="font-mono tabular-nums text-[#232B78]">{recurringSharePct}% định kỳ</span>
-              </div>
-              <div className="h-2 rounded-full bg-[#DCE2F2] overflow-hidden">
-                <div className="h-full bg-[#232B78]" style={{ width: `${recurringSharePct}%` }} />
-              </div>
-              <div className="flex justify-between text-[11px] text-[#6B7280] font-mono tabular-nums">
-                <span>Định kỳ: {formatVND(report.expenseStructure.recurringAmount, true)}</span>
-                <span>Một lần: {formatVND(report.expenseStructure.oneOffAmount, true)}</span>
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-[#E6EBF7] bg-[#F7F9FC] p-3 space-y-1.5">
-              <div className="flex justify-between text-[11px] font-medium text-[#374151]">
-                <span>Định phí vs Biến phí</span>
-                <span className="font-mono tabular-nums text-[#1577AA]">{fixedSharePct}% cố định</span>
-              </div>
-              <div className="h-2 rounded-full bg-[#DCE2F2] overflow-hidden">
-                <div className="h-full bg-[#1577AA]" style={{ width: `${fixedSharePct}%` }} />
-              </div>
-              <div className="flex justify-between text-[11px] text-[#6B7280] font-mono tabular-nums">
-                <span>Cố định: {formatVND(report.expenseStructure.fixedAmount, true)}</span>
-                <span>Biến đổi: {formatVND(report.expenseStructure.variableAmount, true)}</span>
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-[#E6EBF7] bg-[#F7F9FC] p-3 space-y-1.5">
-              <div className="flex justify-between text-[11px] font-medium text-[#374151]">
-                <span>Theo kế hoạch vs Ngoài KH</span>
-                <span className="font-mono tabular-nums text-[#9A4A10]">
-                  {100 - plannedSharePct}% ngoài KH
-                </span>
-              </div>
-              <div className="h-2 rounded-full bg-[#FDE68A] overflow-hidden">
-                <div className="h-full bg-[#15803D]" style={{ width: `${plannedSharePct}%` }} />
-              </div>
-              <div className="flex justify-between text-[11px] text-[#6B7280] font-mono tabular-nums">
-                <span>Kế hoạch: {formatVND(report.expenseStructure.plannedAmount, true)}</span>
-                <span>Ngoài KH: {formatVND(report.expenseStructure.unplannedAmount, true)}</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Bảng chi tiết từng hạng mục chi phí */}
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs border-collapse">
-              <thead>
-                <tr className="border-y border-[#DCE2F2] bg-[#F7F9FC] text-[#232B78]">
-                  <th className="text-left py-2.5 px-3 font-semibold">Hạng mục chi phí</th>
-                  <th className="text-right py-2.5 px-2.5 font-semibold">Khoản</th>
-                  <th className="text-right py-2.5 px-2.5 font-semibold">Dự kiến (KH)</th>
-                  <th className="text-right py-2.5 px-2.5 font-semibold">Phát sinh</th>
-                  <th className="text-right py-2.5 px-2.5 font-semibold">Đã chi</th>
-                  <th className="text-right py-2.5 px-2.5 font-semibold">Còn phải trả</th>
-                  <th className="text-right py-2.5 px-2.5 font-semibold">Lệch vs KH</th>
-                  <th className="text-right py-2.5 px-2.5 font-semibold">Tỷ trọng</th>
-                  <th className="text-right py-2.5 px-3 font-semibold">
-                    So kỳ trước ({report.period.comparison.shortLabel})
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#EEF1F9]">
-                {report.categoryBreakdown.length === 0 ? (
-                  <tr>
-                    <td colSpan={9} className="py-6 text-center text-[#6B7280]">
-                      Chưa phát sinh khoản chi phí nào trong {report.period.label} cho phạm vi {report.scopeLabel}.
-                    </td>
-                  </tr>
-                ) : (
-                  report.categoryBreakdown.map((row) => (
-                    <tr key={row.category} className="hover:bg-[#F7F9FC]/70">
-                      <td className="py-2.5 px-3 font-medium text-[#111827]">
-                        <div>{row.category}</div>
-                        {(row.recurringCount > 0 || row.unplannedCount > 0) && (
-                          <div className="text-[10px] text-[#6B7280]">
-                            {row.recurringCount > 0 ? `${row.recurringCount} định kỳ` : ''}
-                            {row.recurringCount > 0 && row.unplannedCount > 0 ? ' · ' : ''}
-                            {row.unplannedCount > 0 ? `${row.unplannedCount} ngoài KH` : ''}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-[#4B5563]">
-                        {row.itemCount}
-                      </td>
-                      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-[#4B5563]">
-                        {formatVND(row.plannedAmount)}
-                      </td>
-                      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-medium text-[#111827]">
-                        {formatVND(row.incurredAmount)}
-                      </td>
-                      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-[#15803D]">
-                        {formatVND(row.actualPaidAmount)}
-                      </td>
-                      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-[#9A4A10]">
-                        {formatVND(row.remainingAmount)}
-                      </td>
-                      <td
-                        className={`py-2.5 px-2.5 text-right font-mono tabular-nums font-medium ${
-                          row.varianceAmount > 0
-                            ? 'text-[#B91C1C]'
-                            : row.varianceAmount < 0
-                              ? 'text-[#15803D]'
-                              : 'text-[#6B7280]'
-                        }`}
-                      >
-                        {row.varianceAmount > 0 ? '+' : ''}
-                        {formatVND(row.varianceAmount)}
-                      </td>
-                      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-[#232B78] font-semibold">
-                        {row.sharePct.toFixed(1)}%
-                      </td>
-                      <td className="py-2.5 px-3 text-right">
-                        {formatDeltaBadge(row.deltaPct, true)}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-              {report.categoryBreakdown.length > 0 && (
-                <tfoot>
-                  <tr className="border-t-2 border-[#232B78]/20 bg-[#F7F9FC] font-semibold text-[#232B78]">
-                    <td className="py-2.5 px-3">Tổng cộng chi phí trong kỳ</td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
-                      {report.expenseStructure.totalCount}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
-                      {formatVND(report.expenseStructure.totalPlanned)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
-                      {formatVND(report.expenseStructure.totalIncurred)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-[#15803D]">
-                      {formatVND(report.expenseStructure.totalActualPaid)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-[#9A4A10]">
-                      {formatVND(report.expenseStructure.totalRemaining)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
-                      {formatVND(
-                        report.expenseStructure.totalIncurred - report.expenseStructure.totalPlanned,
-                      )}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">100.0%</td>
-                    <td className="py-2.5 px-3" />
-                  </tr>
-                </tfoot>
-              )}
-            </table>
-          </div>
         </section>
 
-        {/* 4. CHI PHÍ THƯỜNG XUYÊN (CHỊ A) & TIẾN ĐỘ HOÀN TẤT KỲ NHẬP */}
-        <section className="bg-white rounded-xl border border-[#DCE2F2] p-5 sm:p-6 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E6EBF7] pb-3">
+        {/* 3. CƠ CẤU NGUỒN THU: RETAINER VS PROJECT & THEO NHÓM DỊCH VỤ */}
+        <section className="grid grid-cols-1 lg:grid-cols-2 gap-5 print-avoid-break">
+          {/* Retainer vs Project */}
+          <div className="bg-white rounded-xl border border-[#DCE2F2] p-4 sm:p-5 space-y-4 min-w-0 max-w-full overflow-hidden">
             <div>
               <h3 className="text-base font-semibold text-[#232B78]">
-                3. Tổng hợp Chi phí thường xuyên (Chị A) &amp; Nhà cung cấp trọng yếu
+                Cơ cấu nguồn thu Retainer &amp; Project
               </h3>
-              <p className="text-xs text-[#6B7280] mt-0.5">
-                Theo dõi các nhà cung cấp chi lớn nhất trong kỳ và mức độ hoàn tất các khoản chi định kỳ trước khi chốt sổ.
+              <p className="text-sm text-[#475569] mt-0.5">
+                Phân bổ tổng giá trị hợp đồng hiệu lực giữa tư vấn thường xuyên và dự án.
               </p>
             </div>
-            {monthlyCycle && monthlyCycle.recurringPendingCount > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveEntryMonthKey(monthlyCycle.monthKey);
-                  openQuickEntry('expense');
-                }}
-                className="print:hidden h-8 px-3 rounded-[7px] bg-[#1577AA] hover:bg-[#0F5E88] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <MessageSquareText className="w-3.5 h-3.5" />
-                Nhập bổ sung {monthlyCycle.recurringPendingCount} khoản định kỳ
-              </button>
-            )}
-          </div>
-
-          {monthlyCycle && monthlyCycle.recurringTotalCount > 0 && (
-            <div className="rounded-lg border border-[#DCE2F2] bg-[#F7F9FC] p-4 space-y-3 print-avoid-break">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs font-semibold text-[#232B78]">
-                  Tiến độ hoàn tất khoản định kỳ {monthlyCycle.label}:{' '}
-                  <span className="font-mono tabular-nums text-[#1577AA]">
-                    {monthlyCycle.recurringCompletedCount}/{monthlyCycle.recurringTotalCount} khoản (
-                    {monthlyCycle.recurringCompletionPct ?? 0}%)
-                  </span>
-                </div>
-                <span
-                  className={`text-[11px] font-semibold ${
-                    monthlyCycle.recurringPendingCount === 0
-                      ? 'text-[#15803D]'
-                      : 'text-[#9A4A10]'
-                  }`}
-                >
-                  {monthlyCycle.recurringPendingCount === 0
-                    ? 'Đầy đủ — sẵn sàng chốt kỳ'
-                    : `Còn thiếu ${monthlyCycle.recurringPendingCount} khoản định kỳ`}
-                </span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                {monthlyCycle.recurringChecklist.slice(0, 9).map((item) => (
-                  <div
-                    key={item.signature}
-                    className={`rounded-md border px-3 py-2 text-[11px] flex items-center justify-between gap-2 ${
-                      item.enteredInCurrentMonth
-                        ? 'bg-white border-[#BBF7D0]'
-                        : 'bg-[#FFFBEB] border-[#FDE68A]'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="font-semibold text-[#111827] truncate">{item.vendor}</div>
-                      <div className="text-[10px] text-[#6B7280] truncate">
-                        {item.entityShortName} ·{' '}
-                        <span className="font-mono tabular-nums">
-                          {formatVND(item.matchedCurrentAmount ?? item.referenceAmount, true)}
-                        </span>
-                      </div>
-                    </div>
-                    <span
-                      className={`text-[10px] font-semibold shrink-0 ${
-                        item.enteredInCurrentMonth ? 'text-[#15803D]' : 'text-[#9A4A10]'
-                      }`}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+              <div className="h-[200px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={ceoReport.retainerVsProjectMix}
+                      dataKey="contractValue"
+                      nameKey="label"
+                      innerRadius={52}
+                      outerRadius={80}
+                      paddingAngle={2}
                     >
-                      {item.enteredInCurrentMonth ? 'Đã nhập' : 'Chưa nhập'}
-                    </span>
+                      {ceoReport.retainerVsProjectMix.map((entry, idx) => (
+                        <Cell
+                          key={entry.key}
+                          fill={KNA_CHART_SERIES_PALETTE[idx % KNA_CHART_SERIES_PALETTE.length]}
+                        />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      formatter={(val: unknown) => formatVND(Number(val) || 0)}
+                      contentStyle={KNA_CHART_TOOLTIP_CONTENT_STYLE}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
+              <div className="space-y-3">
+                {ceoReport.retainerVsProjectMix.map((row, idx) => (
+                  <div key={row.key} className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-sm">
+                      <span className="inline-flex items-center gap-2 font-medium text-[#111827]">
+                        <span
+                          className="w-2.5 h-2.5 rounded-sm shrink-0"
+                          style={{
+                            backgroundColor:
+                              KNA_CHART_SERIES_PALETTE[idx % KNA_CHART_SERIES_PALETTE.length],
+                          }}
+                        />
+                        {row.label}
+                      </span>
+                      <span className="font-mono tabular-nums font-semibold text-[#232B78]">
+                        {row.sharePct}%
+                      </span>
+                    </div>
+                    <div className="text-xs text-[#475569] font-mono tabular-nums">
+                      {row.contractCount} HĐ · Giá trị {formatVND(row.contractValue, true)} · Đã thu{' '}
+                      {formatVND(row.receivedAmount, true)}
+                    </div>
                   </div>
                 ))}
               </div>
             </div>
-          )}
-
-          {/* Top nhà cung cấp */}
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs border-collapse">
-              <thead>
-                <tr className="border-y border-[#DCE2F2] bg-[#F7F9FC] text-[#232B78]">
-                  <th className="text-left py-2.5 px-3 font-semibold">Nhà cung cấp / Đối tác chi</th>
-                  <th className="text-left py-2.5 px-2.5 font-semibold">Hạng mục</th>
-                  <th className="text-left py-2.5 px-2.5 font-semibold">Pháp nhân</th>
-                  <th className="text-right py-2.5 px-2.5 font-semibold">Số lần</th>
-                  <th className="text-right py-2.5 px-2.5 font-semibold">Dự kiến</th>
-                  <th className="text-right py-2.5 px-2.5 font-semibold">Đã thanh toán</th>
-                  <th className="text-right py-2.5 px-3 font-semibold">Còn phải trả</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#EEF1F9]">
-                {report.recurringExpenses.topVendors.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="py-5 text-center text-[#6B7280]">
-                      Chưa có dữ liệu nhà cung cấp trong kỳ báo cáo.
-                    </td>
-                  </tr>
-                ) : (
-                  report.recurringExpenses.topVendors.map((v, idx) => (
-                    <tr key={`${v.vendor}-${idx}`} className="hover:bg-[#F7F9FC]/70">
-                      <td className="py-2 px-3 font-medium text-[#111827]">{v.vendor}</td>
-                      <td className="py-2 px-2.5 text-[#4B5563]">{v.category}</td>
-                      <td className="py-2 px-2.5 text-[#4B5563]">{v.entityShortName}</td>
-                      <td className="py-2 px-2.5 text-right font-mono tabular-nums">{v.count}</td>
-                      <td className="py-2 px-2.5 text-right font-mono tabular-nums text-[#4B5563]">
-                        {formatVND(v.plannedAmount)}
-                      </td>
-                      <td className="py-2 px-2.5 text-right font-mono tabular-nums text-[#15803D] font-medium">
-                        {formatVND(v.actualPaidAmount)}
-                      </td>
-                      <td className="py-2 px-3 text-right font-mono tabular-nums text-[#9A4A10]">
-                        {formatVND(v.remainingAmount)}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
           </div>
-        </section>
 
-        {/* 5. BÁO CÁO ĐẦU TƯ TIỀN NHÀN RỖI (K CAPITAL) */}
-        <section className="bg-white rounded-xl border border-[#DCE2F2] p-5 sm:p-6 space-y-4 print-avoid-break">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E6EBF7] pb-3">
+          {/* Cơ cấu theo nhóm dịch vụ */}
+          <div className="bg-white rounded-xl border border-[#DCE2F2] p-4 sm:p-5 space-y-4 min-w-0 max-w-full overflow-hidden">
             <div>
-              <h3 className="text-base font-semibold text-[#232B78] flex items-center gap-2">
-                <TrendingUp className="w-4 h-4 text-[#1577AA]" />
-                4. Danh mục Đầu tư tiền nhàn rỗi (K Capital)
+              <h3 className="text-base font-semibold text-[#232B78]">
+                Cơ cấu nguồn thu theo nhóm dịch vụ
               </h3>
-              <p className="text-xs text-[#6B7280] mt-0.5">
-                Phân bổ tài sản đang hiệu lực, thu nhập đã thực nhận, giải ngân mới trong kỳ và lịch đáo hạn 60 ngày tới.
+              <p className="text-sm text-[#475569] mt-0.5">
+                Đóng góp giá trị hợp đồng và tỷ trọng từng mảng dịch vụ chính.
               </p>
             </div>
-            <span className="text-[11px] font-mono tabular-nums text-[#4B5563]">
-              Thu nhập thực nhận lũy kế: <strong className="text-[#15803D]">{formatVND(report.kpis.investmentRealizedIncome)}</strong>
-            </span>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs border-collapse">
-              <thead>
-                <tr className="border-y border-[#DCE2F2] bg-[#F7F9FC] text-[#232B78]">
-                  <th className="text-left py-2.5 px-3 font-semibold">Loại tài sản</th>
-                  <th className="text-right py-2.5 px-2.5 font-semibold">Số khoản</th>
-                  <th className="text-right py-2.5 px-2.5 font-semibold">Vốn gốc</th>
-                  <th className="text-right py-2.5 px-2.5 font-semibold">Giá trị hiện tại (NAV)</th>
-                  <th className="text-right py-2.5 px-2.5 font-semibold">Chênh lệch định giá</th>
-                  <th className="text-right py-2.5 px-2.5 font-semibold">Lợi suất BQ</th>
-                  <th className="text-right py-2.5 px-3 font-semibold">Tỷ trọng</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#EEF1F9]">
-                {report.investmentsReport.byAssetClass.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="py-5 text-center text-[#6B7280]">
-                      Chưa có khoản đầu tư tài chính đang hiệu lực cho phạm vi {report.scopeLabel}.
-                    </td>
-                  </tr>
-                ) : (
-                  report.investmentsReport.byAssetClass.map((row) => (
-                    <tr key={row.assetClass}>
-                      <td className="py-2.5 px-3 font-medium text-[#111827]">{row.label}</td>
-                      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">{row.count}</td>
-                      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-[#4B5563]">
-                        {formatVND(row.principalAmount)}
-                      </td>
-                      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-[#232B78]">
-                        {formatVND(row.currentValue)}
-                      </td>
-                      <td
-                        className={`py-2.5 px-2.5 text-right font-mono tabular-nums ${
-                          row.unrealizedGain >= 0 ? 'text-[#15803D]' : 'text-[#B91C1C]'
-                        }`}
-                      >
-                        {row.unrealizedGain > 0 ? '+' : ''}
-                        {formatVND(row.unrealizedGain)}
-                      </td>
-                      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-[#1577AA]">
-                        {row.weightedYieldPct !== null
-                          ? `${row.weightedYieldPct.toFixed(2)}%`
-                          : 'Chưa đủ dữ liệu'}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold">
-                        {row.sharePct.toFixed(1)}%
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-1">
-            <div className="rounded-lg border border-[#E6EBF7] p-3.5 space-y-2">
-              <div className="text-xs font-semibold text-[#232B78]">
-                Giải ngân đầu tư mới trong {report.period.shortLabel} ({report.investmentsReport.newInvestmentsInPeriod.length})
-              </div>
-              {report.investmentsReport.newInvestmentsInPeriod.length === 0 ? (
-                <p className="text-xs text-[#6B7280]">Không có khoản đầu tư mới giải ngân trong kỳ này.</p>
-              ) : (
-                <div className="space-y-1.5">
-                  {report.investmentsReport.newInvestmentsInPeriod.slice(0, 5).map((inv) => (
-                    <div
-                      key={inv.id}
-                      className="flex items-center justify-between gap-2 text-xs py-1 border-t border-[#F1F5F9]"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-medium text-[#111827] truncate">{inv.name}</div>
-                        <div className="text-[11px] text-[#6B7280]">
-                          {inv.institution} · Bắt đầu {formatDateVN(inv.startDate)} · {inv.expectedYieldPct}%/năm
-                        </div>
-                      </div>
-                      <span className="font-mono tabular-nums font-semibold text-[#232B78] shrink-0">
-                        {formatVND(inv.principalAmount, true)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="rounded-lg border border-[#E6EBF7] p-3.5 space-y-2">
-              <div className="text-xs font-semibold text-[#232B78]">
-                Khoản sắp đáo hạn (trong kỳ &amp; 60 ngày kế tiếp · {report.investmentsReport.maturingInPeriodOrSoon.length})
-              </div>
-              {report.investmentsReport.maturingInPeriodOrSoon.length === 0 ? (
-                <p className="text-xs text-[#6B7280]">Không có khoản đầu tư nào đáo hạn trong 60 ngày tới.</p>
-              ) : (
-                <div className="space-y-1.5">
-                  {report.investmentsReport.maturingInPeriodOrSoon.slice(0, 5).map((inv) => (
-                    <div
-                      key={inv.id}
-                      className="flex items-center justify-between gap-2 text-xs py-1 border-t border-[#F1F5F9]"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-medium text-[#111827] truncate">{inv.name}</div>
-                        <div className="text-[11px] text-[#9A4A10]">
-                          Đáo hạn {formatDateVN(inv.maturityDate)} · Phương án:{' '}
-                          {inv.maturityAction === 'withdraw' ? 'Rút về tiền mặt' : 'Tái tục gốc'}
-                        </div>
-                      </div>
-                      <span className="font-mono tabular-nums font-semibold text-[#232B78] shrink-0">
-                        {formatVND(inv.principalAmount, true)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
+            <div className="h-[220px] w-full min-w-0">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={ceoReport.serviceGroupMix.slice(0, 6)}
+                  layout="vertical"
+                  margin={{ top: 4, right: 12, left: 4, bottom: 4 }}
+                >
+                  <CartesianGrid {...KNA_CHART_GRID_PROPS} />
+                  <XAxis
+                    type="number"
+                    tick={KNA_CHART_XAXIS_TICK}
+                    tickFormatter={(v: number) => formatVND(v, true)}
+                    axisLine={{ stroke: '#DCE2F2' }}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    type="category"
+                    dataKey="label"
+                    width={96}
+                    tick={KNA_CHART_YAXIS_TICK}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <Tooltip
+                    formatter={(val: unknown, _name: unknown, item) => [
+                      `${formatVND(Number(val) || 0)} (${item?.payload?.sharePct ?? 0}%)`,
+                      'Giá trị hợp đồng',
+                    ]}
+                    contentStyle={KNA_CHART_TOOLTIP_CONTENT_STYLE}
+                  />
+                  <Bar
+                    dataKey="contractValue"
+                    name="Giá trị hợp đồng"
+                    fill={KNA_CHART_COLORS.balance}
+                    radius={[0, 4, 4, 0]}
+                    barSize={18}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
             </div>
           </div>
-
-          <p className="text-[11px] text-[#6B7280] italic">
-            Lưu ý quản trị (A2): {report.kpis.idleCashDisclaimer}
-          </p>
         </section>
 
-        {/* 6. THANH KHOẢN (A1), CÔNG NỢ & MA TRẬN TỪNG PHÁP NHÂN */}
-        <section className="bg-white rounded-xl border border-[#DCE2F2] p-5 sm:p-6 space-y-5">
-          <div className="border-b border-[#E6EBF7] pb-3">
-            <h3 className="text-base font-semibold text-[#232B78] flex items-center gap-2">
-              <Building2 className="w-4 h-4 text-[#1577AA]" />
-              5. Thanh khoản chuẩn hóa (A1), Công nợ &amp; Phân tách theo từng pháp nhân
-            </h3>
-            <p className="text-xs text-[#6B7280] mt-0.5">
-              Đánh giá độc lập từng pháp nhân — không gộp ngang tiền mặt hay bù trừ nghĩa vụ giữa các công ty thành viên.
+        {/* 4. TIẾN ĐỘ DỰ ÁN, CHỜ NGHIỆM THU & HỢP ĐỒNG SẮP GIA HẠN */}
+        <section className="grid grid-cols-1 lg:grid-cols-3 gap-5 print-avoid-break">
+          <div className="bg-white rounded-xl border border-[#DCE2F2] p-5 space-y-2">
+            <div className="flex items-center justify-between text-sm text-[#475569]">
+              <span>Tỷ lệ hoàn thành dự án đúng hạn</span>
+              <CheckCircle2 className="w-4 h-4 text-[#15803D]" />
+            </div>
+            <div className="text-3xl font-bold font-mono tabular-nums text-[#232B78]">
+              {ceoReport.projectDelivery.onTimeCompletionPct !== null
+                ? `${ceoReport.projectDelivery.onTimeCompletionPct}%`
+                : '—'}
+            </div>
+            <p className="text-sm text-[#475569]">
+              {ceoReport.projectDelivery.completedProjectsCount > 0
+                ? `${ceoReport.projectDelivery.completedOnTimeCount}/${ceoReport.projectDelivery.completedProjectsCount} dự án hoàn tất đúng hạn`
+                : `Đang theo dõi ${ceoReport.projectDelivery.totalTrackedProjects} dự án đang triển khai`}
             </p>
           </div>
 
-          {/* 8 chỉ số A1 dạng lưới gọn */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 print-avoid-break">
-            {report.liquidityAndRisk.liquidityMetrics.map((m) => (
-              <div
-                key={m.key}
-                className="rounded-lg border border-[#E6EBF7] bg-[#FBFDFE] p-3 space-y-1"
-              >
-                <div className="text-[11px] font-medium text-[#4B5563] leading-snug">
-                  {m.order}. {m.label}
-                </div>
-                <div
-                  className={`text-sm font-bold font-mono tabular-nums ${
-                    m.value === null ? 'text-[#9A4A10]' : 'text-[#232B78]'
-                  }`}
-                >
-                  {m.value === null ? m.nullDisplayText : formatVND(m.value, true)}
-                </div>
-                <div className="text-[10px] text-[#6B7280]">{m.statusLabel}</div>
+          <div className="bg-white rounded-xl border border-[#DCE2F2] p-5 space-y-2.5">
+            <div className="flex items-center justify-between text-sm text-[#475569]">
+              <span>Dự án đang chờ nghiệm thu</span>
+              <Clock className="w-4 h-4 text-[#1577AA]" />
+            </div>
+            <div className="text-3xl font-bold font-mono tabular-nums text-[#1577AA]">
+              {ceoReport.projectDelivery.awaitingAcceptanceCount}
+            </div>
+            {ceoReport.projectDelivery.awaitingAcceptanceProjects.length === 0 ? (
+              <p className="text-sm text-[#64748B]">Không có dự án đang chờ khách hàng ký nghiệm thu.</p>
+            ) : (
+              <div className="space-y-1.5 pt-1 border-t border-[#EEF1F9]">
+                {ceoReport.projectDelivery.awaitingAcceptanceProjects.slice(0, 3).map((p) => (
+                  <button
+                    key={p.projectId}
+                    type="button"
+                    onClick={() => openProjectWorkspace(p.projectId, 'overview')}
+                    className="w-full text-left text-xs hover:text-[#1577AA] flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <span className="truncate font-medium text-[#111827]">
+                      <strong className="font-mono text-[#232B78]">{p.contractCode}</strong> · {p.customerName}
+                    </span>
+                    <span className="shrink-0 text-[#64748B]">{p.leadName}</span>
+                  </button>
+                ))}
               </div>
-            ))}
+            )}
           </div>
 
-          {/* Tóm tắt Công nợ Phải thu & Phải trả */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 print-avoid-break">
-            <div className="rounded-lg border border-[#DCE2F2] p-4 space-y-2">
-              <div className="text-xs font-semibold text-[#232B78]">Công nợ Phải thu (AR)</div>
-              <div className="grid grid-cols-2 gap-3 text-xs">
-                <div>
-                  <span className="text-[#6B7280] block text-[11px]">Tổng còn phải thu</span>
-                  <strong className="font-mono tabular-nums text-sm text-[#232B78]">
-                    {formatVND(report.liquidityAndRisk.arTotalRemaining)}
-                  </strong>
-                </div>
-                <div>
-                  <span className="text-[#6B7280] block text-[11px]">
-                    Quá hạn ({report.liquidityAndRisk.arOverdueCount} đợt)
-                  </span>
-                  <strong
-                    className={`font-mono tabular-nums text-sm ${
-                      report.liquidityAndRisk.arOverdueAmount > 0
-                        ? 'text-[#B91C1C]'
-                        : 'text-[#15803D]'
-                    }`}
-                  >
-                    {formatVND(report.liquidityAndRisk.arOverdueAmount)}
-                  </strong>
-                </div>
-              </div>
+          <div className="bg-white rounded-xl border border-[#DCE2F2] p-5 space-y-2.5">
+            <div className="flex items-center justify-between text-sm text-[#475569]">
+              <span>Hợp đồng sắp gia hạn (≤ 90 ngày)</span>
+              <Calendar className="w-4 h-4 text-[#DF8B42]" />
             </div>
-
-            <div className="rounded-lg border border-[#DCE2F2] p-4 space-y-2">
-              <div className="text-xs font-semibold text-[#232B78]">Công nợ Phải trả (AP)</div>
-              <div className="grid grid-cols-2 gap-3 text-xs">
-                <div>
-                  <span className="text-[#6B7280] block text-[11px]">Tổng còn phải trả</span>
-                  <strong className="font-mono tabular-nums text-sm text-[#232B78]">
-                    {formatVND(report.liquidityAndRisk.apTotalRemaining)}
-                  </strong>
-                </div>
-                <div>
-                  <span className="text-[#6B7280] block text-[11px]">
-                    Quá hạn ({report.liquidityAndRisk.apOverdueCount} khoản)
-                  </span>
-                  <strong
-                    className={`font-mono tabular-nums text-sm ${
-                      report.liquidityAndRisk.apOverdueAmount > 0
-                        ? 'text-[#B91C1C]'
-                        : 'text-[#15803D]'
-                    }`}
+            <div className="text-3xl font-bold font-mono tabular-nums text-[#9A4A10]">
+              {ceoReport.projectDelivery.upcomingRenewalCount}
+            </div>
+            {ceoReport.projectDelivery.upcomingRenewals.length === 0 ? (
+              <p className="text-sm text-[#64748B]">Không có hợp đồng hết hạn trong 90 ngày tới.</p>
+            ) : (
+              <div className="space-y-1.5 pt-1 border-t border-[#EEF1F9]">
+                {ceoReport.projectDelivery.upcomingRenewals.slice(0, 3).map((r) => (
+                  <button
+                    key={r.contractId}
+                    type="button"
+                    onClick={() =>
+                      openArchiveView({
+                        subTab: 'contracts',
+                        search: r.contractCode,
+                        returnContext: {
+                          fromTab: 'reports',
+                          fromLabel: 'Báo cáo quản trị',
+                          note: `Gia hạn hợp đồng ${r.contractCode}`,
+                        },
+                      })
+                    }
+                    className="w-full text-left text-xs hover:text-[#1577AA] flex items-center justify-between gap-2 cursor-pointer"
                   >
-                    {formatVND(report.liquidityAndRisk.apOverdueAmount)}
-                  </strong>
-                </div>
+                    <span className="truncate font-medium text-[#111827]">
+                      <strong className="font-mono text-[#232B78]">{r.contractCode}</strong> · {r.customerName}
+                    </span>
+                    <span className="shrink-0 font-mono text-[#9A4A10]">
+                      Còn {r.daysRemaining} ngày
+                    </span>
+                  </button>
+                ))}
               </div>
+            )}
+          </div>
+        </section>
+
+        {/* 5. TOP HỢP ĐỒNG CÓ NGUY CƠ CHẬM THU */}
+        <section className="bg-white rounded-xl border border-[#DCE2F2] p-4 sm:p-6 space-y-4 print-avoid-break min-w-0 max-w-full overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E6EBF7] pb-3">
+            <div>
+              <h3 className="text-base font-semibold text-[#232B78] flex items-center gap-2">
+                <ShieldAlert className="w-4 h-4 text-[#DC2626] shrink-0" />
+                Top hợp đồng có nguy cơ chậm thu
+              </h3>
+              <p className="text-sm text-[#475569] mt-0.5">
+                Xếp hạng theo số tiền quá hạn, số ngày trễ dự kiến và vướng mắc đối soát.
+              </p>
             </div>
           </div>
 
-          {/* Bảng ma trận từng pháp nhân */}
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs border-collapse">
+          <div className="overflow-x-auto -mx-1 px-1 max-w-full">
+            <table className="w-full min-w-[640px] text-sm border-collapse">
               <thead>
-                <tr className="border-y border-[#DCE2F2] bg-[#F7F9FC] text-[#232B78]">
-                  <th className="text-left py-2.5 px-3 font-semibold">Pháp nhân</th>
-                  <th className="text-right py-2.5 px-2.5 font-semibold">Thực thu kỳ</th>
-                  <th className="text-right py-2.5 px-2.5 font-semibold">Thực chi kỳ</th>
-                  <th className="text-right py-2.5 px-2.5 font-semibold">Ròng kỳ</th>
-                  <th className="text-right py-2.5 px-2.5 font-semibold">Tiền theo sổ</th>
-                  <th className="text-right py-2.5 px-2.5 font-semibold">Khả dụng xác minh</th>
-                  <th className="text-right py-2.5 px-2.5 font-semibold">Hạn mức ĐT (A2)</th>
-                  <th className="text-right py-2.5 px-2.5 font-semibold">Sao kê</th>
-                  <th className="text-right py-2.5 px-3 font-semibold">Đầu tư (NAV)</th>
+                <tr className="border-y border-[#DCE2F2] bg-[#F7F9FC] text-[#232B78] text-xs">
+                  <th className="text-left py-2.5 px-3 font-semibold">Hợp đồng</th>
+                  <th className="text-left py-2.5 px-3 font-semibold">Khách hàng</th>
+                  <th className="text-left py-2.5 px-3 font-semibold">Phụ trách</th>
+                  <th className="text-right py-2.5 px-3 font-semibold">Quá hạn</th>
+                  <th className="text-right py-2.5 px-3 font-semibold">Còn phải thu</th>
+                  <th className="text-left py-2.5 px-3 font-semibold">Tình trạng &amp; Nguyên nhân</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EEF1F9]">
-                {report.entityMatrix.map((ent) => (
-                  <tr key={ent.entityId} className="hover:bg-[#F7F9FC]/70">
-                    <td className="py-2.5 px-3 font-semibold text-[#232B78]">
-                      {ent.entityShortName}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-[#15803D]">
-                      {formatVND(ent.actualInflow, true)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-[#4B5563]">
-                      {formatVND(ent.actualOutflow, true)}
-                    </td>
-                    <td
-                      className={`py-2.5 px-2.5 text-right font-mono tabular-nums font-medium ${
-                        ent.netCashflow >= 0 ? 'text-[#15803D]' : 'text-[#B91C1C]'
-                      }`}
-                    >
-                      {ent.netCashflow > 0 ? '+' : ''}
-                      {formatVND(ent.netCashflow, true)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-[#111827]">
-                      {formatNullableVND(ent.bookCashBalance, true)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-[#1577AA]">
-                      {formatNullableVND(ent.verifiedAvailableCash, true)}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-[#232B78]">
-                      {ent.idleCashEligible
-                        ? formatNullableVND(ent.potentialInvestableCash, true)
-                        : 'Chưa đủ ĐK'}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-[#4B5563]">
-                      {ent.bankReconciledLabel}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#232B78]">
-                      {formatVND(ent.investmentCurrentValue, true)}
+                {ceoReport.topDelayedContracts.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-6 text-center text-[#64748B]">
+                      Chưa ghi nhận hợp đồng có nguy cơ chậm thu trong phạm vi đang chọn.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  ceoReport.topDelayedContracts.map((row) => (
+                    <tr
+                      key={row.contractId}
+                      onClick={() =>
+                        openArchiveView({
+                          subTab: 'contracts',
+                          search: row.contractCode,
+                          returnContext: {
+                            fromTab: 'reports',
+                            fromLabel: 'Báo cáo quản trị',
+                            note: `Theo dõi công nợ ${row.contractCode}`,
+                          },
+                        })
+                      }
+                      className="hover:bg-[#F7F9FC] cursor-pointer"
+                    >
+                      <td className="py-2.5 px-3 font-mono font-semibold text-[#232B78]">
+                        {row.contractCode}
+                      </td>
+                      <td className="py-2.5 px-3 font-medium text-[#111827]">{row.customerName}</td>
+                      <td className="py-2.5 px-3 text-[#475569]">{row.owner}</td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-[#B91C1C]">
+                        {formatVND(row.overdueAmount, true)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#232B78]">
+                        {formatVND(row.remainingAmount, true)}
+                      </td>
+                      <td className="py-2.5 px-3 text-[#475569] text-xs">{row.reason}</td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
         </section>
 
-        {/* Khung ký duyệt chỉ hiển thị khi in PDF bản điều hành */}
-        <section className="hidden print:block pt-8 print-avoid-break">
-          <div className="grid grid-cols-3 gap-8 text-center text-xs text-[#111827]">
-            <div className="space-y-16">
-              <div>
-                <div className="font-semibold uppercase text-[#232B78]">Người lập báo cáo</div>
-                <div className="text-[11px] text-[#6B7280] mt-0.5">(Ký, ghi rõ họ tên)</div>
-              </div>
-              <div className="border-t border-dotted border-[#9CA3AF] pt-1 text-[11px] text-[#4B5563]">
-                {currentUser.displayName}
-              </div>
+        {/* 6. BẢNG PHÂN TÍCH CHI TIẾT THEO HẠNG MỤC & PHÁP NHÂN (MỞ RỘNG KHI CẦN) */}
+        <section className="bg-white rounded-xl border border-[#DCE2F2] overflow-hidden print:block">
+          <button
+            type="button"
+            onClick={() => setShowDetailedTables((v) => !v)}
+            className="print:hidden w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-[#F7F9FC] cursor-pointer"
+          >
+            <div>
+              <h3 className="text-base font-semibold text-[#232B78]">
+                Phụ lục chi tiết: Cơ cấu chi phí &amp; Ma trận từng pháp nhân
+              </h3>
+              <p className="text-xs text-[#475569] mt-0.5">
+                {report.categoryBreakdown.length} hạng mục chi phí · {report.entityMatrix.length} pháp nhân thành viên
+              </p>
             </div>
-            <div className="space-y-16">
-              <div>
-                <div className="font-semibold uppercase text-[#232B78]">Giám đốc Tài chính (CFO)</div>
-                <div className="text-[11px] text-[#6B7280] mt-0.5">(Kiểm soát &amp; xác nhận)</div>
-              </div>
-              <div className="border-t border-dotted border-[#9CA3AF] pt-1 text-[11px] text-[#4B5563]">
-                Ban Tài chính K Capital
-              </div>
-            </div>
-            <div className="space-y-16">
-              <div>
-                <div className="font-semibold uppercase text-[#232B78]">Tổng Giám đốc (CEO)</div>
-                <div className="text-[11px] text-[#6B7280] mt-0.5">(Phê duyệt điều hành)</div>
-              </div>
-              <div className="border-t border-dotted border-[#9CA3AF] pt-1 text-[11px] text-[#4B5563]">
-                Ban Lãnh đạo KNA Group
-              </div>
-            </div>
-          </div>
-          <div className="mt-8 pt-3 border-t border-[#DCE2F2] flex items-center justify-between text-[10px] text-[#6B7280]">
-            <span>
-              Xuất từ KNA Finance Hub · Ngày chốt số liệu: {formatDateVN(report.cutoffDateISO)}
+            <span className="inline-flex items-center gap-1.5 text-sm font-medium text-[#1577AA]">
+              {showDetailedTables ? 'Thu gọn' : 'Mở rộng'}
+              {showDetailedTables ? (
+                <ChevronUp className="w-4 h-4" />
+              ) : (
+                <ChevronDown className="w-4 h-4" />
+              )}
             </span>
-            <div className="w-40">
-              <KCapitalSignature caption="K Capital · KNA Group" />
+          </button>
+
+          {showDetailedTables && (
+            <div className="px-5 pb-5 pt-2 border-t border-[#E6EBF7] space-y-5">
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm border-collapse">
+                  <thead>
+                    <tr className="border-y border-[#DCE2F2] bg-[#F7F9FC] text-[#232B78] text-xs">
+                      <th className="text-left py-2.5 px-3 font-semibold">Hạng mục chi phí</th>
+                      <th className="text-right py-2.5 px-3 font-semibold">Dự kiến</th>
+                      <th className="text-right py-2.5 px-3 font-semibold">Phát sinh</th>
+                      <th className="text-right py-2.5 px-3 font-semibold">Đã chi</th>
+                      <th className="text-right py-2.5 px-3 font-semibold">Tỷ trọng</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EEF1F9]">
+                    {report.categoryBreakdown.map((row) => (
+                      <tr key={row.category}>
+                        <td className="py-2 px-3 font-medium text-[#111827]">{row.category}</td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-[#475569]">
+                          {formatVND(row.plannedAmount)}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums font-medium text-[#111827]">
+                          {formatVND(row.incurredAmount)}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-[#15803D]">
+                          {formatVND(row.actualPaidAmount)}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-[#232B78] font-semibold">
+                          {row.sharePct.toFixed(1)}%
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm border-collapse">
+                  <thead>
+                    <tr className="border-y border-[#DCE2F2] bg-[#F7F9FC] text-[#232B78] text-xs">
+                      <th className="text-left py-2.5 px-3 font-semibold">Pháp nhân</th>
+                      <th className="text-right py-2.5 px-3 font-semibold">Thực thu</th>
+                      <th className="text-right py-2.5 px-3 font-semibold">Thực chi</th>
+                      <th className="text-right py-2.5 px-3 font-semibold">Dòng tiền ròng</th>
+                      <th className="text-right py-2.5 px-3 font-semibold">Số dư sổ sách</th>
+                      <th className="text-right py-2.5 px-3 font-semibold">AR còn lại</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EEF1F9]">
+                    {report.entityMatrix.map((row) => (
+                      <tr key={row.entityId}>
+                        <td className="py-2 px-3 font-medium text-[#111827]">{row.entityShortName}</td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-[#1577AA]">
+                          {formatVND(row.actualInflow, true)}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-[#9A4A10]">
+                          {formatVND(row.actualOutflow, true)}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-[#232B78]">
+                          {row.netCashflow >= 0 ? '+' : ''}
+                          {formatVND(row.netCashflow, true)}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-[#232B78]">
+                          {row.bookCashBalance !== null ? formatVND(row.bookCashBalance, true) : '—'}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-[#475569]">
+                          {formatVND(row.arRemaining, true)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
-          </div>
+          )}
         </section>
       </article>
     </div>

@@ -1,34 +1,30 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Bell, CheckCheck, ExternalLink, ShieldAlert } from 'lucide-react';
 import { useFinance, type MainTabId } from '../context/FinanceContext.tsx';
-import type { IamModuleId, IamNotificationRecord } from '../domain/iamV22.ts';
+import type { IamNotificationRecord } from '../domain/iamV22.ts';
+import type { SidebarTabId } from '../domain/tabAccessControl.ts';
 
-function mapTabToModule(tab: MainTabId): IamModuleId | null {
-  switch (tab) {
+function normalizeNotificationTargetTab(rawTab: string): SidebarTabId | null {
+  switch (rawTab) {
     case 'dashboard':
-      return 'executive_dashboard';
-    case 'archive':
-      return 'bank_transactions';
-    case 'common_fund':
-      return 'common_fund';
-    case 'investments':
-      return 'investment_portfolio';
-    case 'forecast':
-      return 'forecast';
     case 'reports':
-      return 'management_reports';
-    case 'approvals':
-      return 'approval_center';
-    case 'workspace':
-      return null;
-    case 'feedback':
-      return null;
-    case 'admin':
-      return 'user_management';
+    case 'forecast':
+    case 'investments':
+    case 'archive':
+    case 'common_fund':
     case 'project_control':
     case 'my_projects':
     case 'my_tasks':
-      return 'contracts';
+    case 'approvals':
+    case 'workspace':
+    case 'admin':
+      return rawTab;
+    case 'approval_center':
+      return 'approvals';
+    case 'feedback':
+      return 'workspace';
+    default:
+      return null;
   }
 }
 
@@ -39,6 +35,7 @@ export function NotificationBell() {
     markNotificationRead,
     markAllNotificationsRead,
     setActiveTab,
+    evaluateTabAccess,
     canPerformModuleAction,
     notify,
   } = useFinance();
@@ -69,17 +66,30 @@ export function NotificationBell() {
       await markNotificationRead(item.id);
     }
     if (item.targetTab) {
-      const targetTab = item.targetTab as MainTabId;
-      const requiredModule = item.requiredModule ?? mapTabToModule(targetTab);
-      if (requiredModule && !canPerformModuleAction(requiredModule, 'view')) {
-        notify(
-          'error',
-          'Quyền truy cập của bạn hiện không cho phép mở mục đích của thông báo này.',
-        );
-        setOpen(false);
-        return;
+      const normalizedTab = normalizeNotificationTargetTab(item.targetTab);
+      if (normalizedTab) {
+        const tabAccess = evaluateTabAccess(normalizedTab);
+        if (!tabAccess.allowed) {
+          notify(
+            'error',
+            'Quyền truy cập của bạn hiện không cho phép mở mục đích của thông báo này.',
+          );
+          setOpen(false);
+          return;
+        }
+        setActiveTab(normalizedTab as MainTabId);
+      } else {
+        const fallbackModule = item.requiredModule ?? null;
+        if (fallbackModule && !canPerformModuleAction(fallbackModule, 'view')) {
+          notify(
+            'error',
+            'Quyền truy cập của bạn hiện không cho phép mở mục đích của thông báo này.',
+          );
+          setOpen(false);
+          return;
+        }
+        setActiveTab(item.targetTab as MainTabId);
       }
-      setActiveTab(targetTab);
     }
     setOpen(false);
   };
@@ -111,7 +121,7 @@ export function NotificationBell() {
             <div>
               <h3 className="text-xs font-semibold text-[#232B78]">Trung tâm Thông báo</h3>
               <p className="text-[11px] text-[#6B7280]">
-                Cô lập theo tài khoản · {unreadNotificationsCount} chưa đọc
+                {unreadNotificationsCount} thông báo chưa đọc
               </p>
             </div>
             {unreadNotificationsCount > 0 && (
@@ -168,7 +178,7 @@ export function NotificationBell() {
           <div className="px-4 py-2.5 border-t border-[#E6EBF7] bg-[#F7F9FC] flex items-center justify-between text-[11px]">
             <span className="inline-flex items-center gap-1 text-[#6B7280]">
               <ShieldAlert className="w-3.5 h-3.5 text-[#1577AA]" />
-              Kiểm tra quyền trước khi điều hướng
+              Mở trực tiếp việc cần xử lý
             </span>
             <button
               type="button"

@@ -1948,5 +1948,63 @@ service cloud.firestore {
       allow update: if isValidId(requestId) && isEffectiveAdmin();
       allow delete: if false;
     }
+
+    // ==================== V3.1.1 STOCK PORTFOLIO PERSISTENCE (ISOLATED BY INVESTMENT ACCESS) ====================
+    match /stock_transactions/{txId} {
+      allow read: if isValidId(txId) && hasInvestmentReadAccess();
+      allow create, update: if isValidId(txId)
+        && hasInvestmentReadAccess()
+        && request.resource.data.id == txId
+        && request.resource.data.type in ['BUY', 'SELL', 'DIVIDEND_CASH', 'DIVIDEND_STOCK', 'FEE_TAX', 'CASH_DEPOSIT', 'CASH_WITHDRAW']
+        && request.resource.data.date is string
+        && request.resource.data.date.matches('^\\d{4}-\\d{2}-\\d{2}$');
+      allow delete: if isValidId(txId) && isEffectiveAdmin();
+    }
+
+    match /stock_closing_prices/{priceId} {
+      allow read: if isValidId(priceId) && hasInvestmentReadAccess();
+      allow create, update: if isValidId(priceId)
+        && hasInvestmentReadAccess()
+        && request.resource.data.ticker is string
+        && request.resource.data.ticker.size() >= 1
+        && request.resource.data.ticker.size() <= 20;
+      allow delete: if isValidId(priceId) && isEffectiveAdmin();
+    }
+
+    match /investment_accounts/{accountId} {
+      allow read: if isValidId(accountId) && hasInvestmentReadAccess();
+      allow create, update: if isValidId(accountId)
+        && hasInvestmentReadAccess()
+        && request.resource.data.id == accountId
+        && request.resource.data.accountCode is string
+        && request.resource.data.accountCode.size() >= 1;
+      allow delete: if isValidId(accountId) && isEffectiveAdmin();
+    }
+
+    // ==================== V3.1.1 DURABLE SHEET SYNC LEDGER & ROW RESERVATIONS ====================
+    match /sheet_sync_ledger/{idempotencyKey} {
+      allow read: if isValidBusinessKeyDocId(idempotencyKey) && (
+        isEffectiveAdmin()
+        || (resource.data.targetFile == 'KNA_Quy_chi_chung' && hasCommonFundAccess())
+        || (resource.data.targetFile == 'KNA_Dau_tu' && hasInvestmentReadAccess())
+      );
+      allow create, update: if isValidBusinessKeyDocId(idempotencyKey)
+        && request.resource.data.idempotencyKey == idempotencyKey
+        && request.resource.data.targetFile in ['KNA_Quy_chi_chung', 'KNA_Dau_tu']
+        && (
+          isEffectiveAdmin()
+          || (request.resource.data.targetFile == 'KNA_Quy_chi_chung' && hasCommonFundAccess())
+          || (request.resource.data.targetFile == 'KNA_Dau_tu' && hasInvestmentReadAccess())
+        );
+      allow delete: if false;
+    }
+
+    match /sheet_row_reservations/{slotKey} {
+      allow read: if isValidBusinessKeyDocId(slotKey) && (hasCommonFundAccess() || hasInvestmentReadAccess());
+      allow create, update: if isValidBusinessKeyDocId(slotKey)
+        && request.resource.data.slotKey == slotKey
+        && (hasCommonFundAccess() || hasInvestmentReadAccess());
+      allow delete: if isValidBusinessKeyDocId(slotKey) && isEffectiveAdmin();
+    }
   }
 }
