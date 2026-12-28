@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { CashflowSplitCharts } from '../components/CashflowSplitCharts.tsx';
+import { ChartFrame } from '../components/charts/ChartKit.tsx';
 import { DataCompletenessBanner } from '../components/DataCompletenessBanner.tsx';
 import { InfoTooltip } from '../components/InfoTooltip.tsx';
 import { ReportScopeBar } from '../components/ReportScopeBar.tsx';
@@ -109,6 +110,7 @@ export default function ForecastView() {
     pendingOverdueAssessmentKey,
     clearPendingOverdueAssessmentKey,
     cfoAnalytics,
+    cfoSafetyBufferAmount,
     projectForecastInputs,
     collectionForecastChanges,
     projects,
@@ -681,16 +683,24 @@ export default function ForecastView() {
               </span>
             )}
           </div>
-          <CashflowSplitCharts
-            buckets={scenarioForecast.buckets}
-            baselineBuckets={isCustomScenarioActive ? baselineForecast.buckets : undefined}
-            balanceSeriesLabel={
-              isCustomScenarioActive
-                ? 'Số dư tiền theo sổ cuối tuần (Kịch bản mô phỏng)'
-                : 'Số dư tiền theo sổ cuối tuần'
-            }
-            syncId="forecast-13w-split"
-          />
+          <ChartFrame title="Dự báo dòng tiền 13 tuần" tools={<span>Chọn tuần để xem dòng tương ứng trong bảng chi tiết.</span>}>
+            {(expanded, close) => (
+              <CashflowSplitCharts
+                buckets={scenarioForecast.buckets}
+                baselineBuckets={isCustomScenarioActive ? baselineForecast.buckets : undefined}
+                balanceSeriesLabel={isCustomScenarioActive ? 'Số dư tiền theo sổ cuối tuần (mô phỏng)' : 'Số dư tiền theo sổ cuối tuần'}
+                syncId="forecast-13w-split"
+                reserve={cfoSafetyBufferAmount ?? 0}
+                expanded={expanded}
+                onSelectWeek={bucket => {
+                  if (expanded) close();
+                  const row = document.getElementById('forecast-week-' + bucket.weekIndex);
+                  row?.focus({ preventScroll: true });
+                  row?.scrollIntoView({ block: 'center', inline: 'nearest' });
+                }}
+              />
+            )}
+          </ChartFrame>
         </section>
 
         {/* Cột chọn kịch bản mô phỏng — tách bạch hoàn toàn với Đánh giá nghiệp vụ đã lưu */}
@@ -1334,7 +1344,8 @@ export default function ForecastView() {
               {scenarioForecast.buckets.map((b) => {
                 const invNet = b.forecastInvestmentInflow - b.forecastInvestmentOutflow;
                 return (
-                  <tr key={b.weekIndex} className="hover:bg-[#EDF7FD]/40">
+                  <tr key={b.weekIndex} id={'forecast-week-' + b.weekIndex} tabIndex={-1}
+                    className="hover:bg-[#EDF7FD]/40 focus:bg-[#DDF2FF] focus:outline-[#1577AA]">
                     <td className="px-4 py-2.5 font-sans">
                       <span className="font-semibold text-[#232B78]">{b.label}</span>
                       <span className="ml-2 text-[#6B7280] font-mono">

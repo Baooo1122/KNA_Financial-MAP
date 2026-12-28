@@ -165,6 +165,8 @@ export function DashboardKpiDrilldownDrawer({
     return actionItems.filter((item) => item.severity === actionSeverityFilter);
   }, [actionItems, actionSeverityFilter]);
 
+  const alertCategories = useMemo(() => summarizeAlertCategories(actionItems), [actionItems]);
+
   if (!openKind) return null;
 
   const activeWeekBucket = selectedBucket ?? lowestBucket;
@@ -178,8 +180,6 @@ export function DashboardKpiDrilldownDrawer({
           subtitle: 'Cấu thành Thu – Chi dự kiến của tuần bạn vừa chọn trên biểu đồ',
         }
       : DRAWER_TITLES[openKind];
-
-  const alertCategories = useMemo(() => summarizeAlertCategories(actionItems), [actionItems]);
 
   const txSheetLink = resolveExternalSourceLinkMeta({
     sheetUrl: workspace.liveSheetUrl,
