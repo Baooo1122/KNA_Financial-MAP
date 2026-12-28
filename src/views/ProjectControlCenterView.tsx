@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { ProjectExposure } from '../components/charts/ProjectExposure.tsx';
 import {
   ArrowUpRight,
   Bell,
@@ -420,6 +421,9 @@ export default function ProjectControlCenterView() {
           </SelectInput>
         </div>
       </div>
+
+      <ProjectExposure rows={filteredRows} contracts={contracts} reference={referenceDateISO}
+        open={id => openProjectWorkspace(id, 'collection_plan')} />
 
       {/* BẢNG CHI TIẾT 14 CỘT (SECTION 13) */}
       <DataTableContainer>

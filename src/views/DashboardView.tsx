@@ -10,28 +10,12 @@ import {
   ShieldCheck,
   TrendingDown,
 } from 'lucide-react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  ComposedChart,
-  Legend,
-  Line,
-  ReferenceLine,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
+import { Sparkline, red } from '../components/charts/ChartKit.tsx';
+import { ForecastChart } from '../components/charts/ForecastChart.tsx';
+import { CashBridge, ReceivableChart } from '../components/charts/CashBridgeAndReceivables.tsx';
 import {
   Button,
-  KNA_CHART_COLORS,
-  KNA_CHART_GRID_PROPS,
   KNA_CHART_SERIES_PALETTE,
-  KNA_CHART_TOOLTIP_CONTENT_STYLE,
-  KNA_CHART_XAXIS_TICK,
-  KNA_CHART_YAXIS_TICK,
   PageHeader,
   SegmentedTabs,
 } from '../design-system/index.ts';
@@ -100,11 +84,9 @@ function formatMoneyUnit(value: number | null, unit: DisplayUnit, signed = false
 
 function formatAxisByUnit(value: number, unit: DisplayUnit): string {
   if (!Number.isFinite(value)) return '0';
-  if (unit === 'billion') return `${(value / 1_000_000_000).toFixed(1)} tỷ`;
-  if (unit === 'million') return `${Math.round(value / 1_000_000)} tr`;
-  if (Math.abs(value) >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(1)} tỷ`;
-  if (Math.abs(value) >= 1_000_000) return `${Math.round(value / 1_000_000)} tr`;
-  return `${Math.round(value)}`;
+  if (unit === 'billion' && Math.abs(value) >= 10_000_000) return formatMoneyUnit(value, 'billion');
+  if (unit === 'million' && Math.abs(value) >= 100_000) return formatMoneyUnit(value, 'million');
+  return formatVND(value, true);
 }
 
 export default function DashboardView() {
@@ -778,17 +760,22 @@ export default function DashboardView() {
                 </div>
                 <ArrowUpRight className="w-4 h-4 text-[#94A3B8] group-hover:text-[#1577AA] shrink-0" />
               </div>
-              <p
-                className={`mt-2 text-2xl font-bold font-mono tabular-nums ${
-                  lowestPoint && lowestPoint.amount < 0
-                    ? 'text-[#DC2626]'
-                    : isLowestBelowBuffer
-                      ? 'text-[#9A4A10]'
-                      : 'text-[#232B78]'
-                }`}
-              >
-                {lowestPoint ? formatMoneyUnit(lowestPoint.amount, unit) : '—'}
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-x-2">
+                <p
+                  className={`mt-2 text-2xl font-bold font-mono tabular-nums ${
+                    lowestPoint && lowestPoint.amount < 0
+                      ? 'text-[#DC2626]'
+                      : isLowestBelowBuffer
+                        ? 'text-[#9A4A10]'
+                        : 'text-[#232B78]'
+                  }`}
+                >
+                  {lowestPoint ? formatMoneyUnit(lowestPoint.amount, unit) : '—'}
+                </p>
+                <Sparkline label="Xu hướng số dư cuối tuần theo kịch bản đang chọn"
+                  color={isLowestBelowBuffer ? red : KNA_CHART_SERIES_PALETTE[0]}
+                  values={forecastChartData.map(p => p.closingBalance)} />
+              </div>
               <p className="mt-1.5 text-xs text-[#475569] leading-snug">
                 {lowestPoint ? (
                   <>
@@ -905,99 +892,12 @@ export default function DashboardView() {
                 </div>
               </div>
 
-              <div className="h-[310px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <ComposedChart
-                    data={forecastChartData}
-                    margin={{ top: 12, right: 12, left: 4, bottom: 4 }}
-                    onClick={(state) => {
-                      const idx =
-                        typeof state?.activeTooltipIndex === 'number'
-                          ? state.activeTooltipIndex
-                          : null;
-                      if (idx !== null && forecastChartData[idx]) {
-                        setSelectedWeekIndex(forecastChartData[idx].weekIndex);
-                        setDrilldownKind('lowest_13w');
-                      }
-                    }}
-                  >
-                    <CartesianGrid {...KNA_CHART_GRID_PROPS} />
-                    <XAxis
-                      dataKey="label"
-                      tick={KNA_CHART_XAXIS_TICK}
-                      axisLine={{ stroke: '#DCE2F2' }}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      tick={KNA_CHART_YAXIS_TICK}
-                      axisLine={false}
-                      tickLine={false}
-                      tickFormatter={(v: number) => formatAxisByUnit(v, unit)}
-                      width={72}
-                    />
-                    <Tooltip
-                      contentStyle={KNA_CHART_TOOLTIP_CONTENT_STYLE}
-                      labelFormatter={(_label, payload) =>
-                        payload?.[0]?.payload?.fullLabel || String(_label)
-                      }
-                      formatter={(val: unknown, name: unknown) => [
-                        formatMoneyUnit(Number(val) || 0, unit),
-                        String(name),
-                      ]}
-                    />
-                    <Legend wrapperStyle={{ fontSize: 12 }} />
-                    {safetyBuffer > 0 && (
-                      <ReferenceLine
-                        y={safetyBuffer}
-                        stroke="#DF8B42"
-                        strokeDasharray="5 4"
-                        label={{
-                          value: `Ngưỡng dự trữ (${formatMoneyUnit(safetyBuffer, unit)})`,
-                          position: 'insideTopRight',
-                          fill: '#9A4A10',
-                          fontSize: 11,
-                        }}
-                      />
-                    )}
-                    <ReferenceLine y={0} stroke="#CBD5E1" />
-                    <Bar
-                      dataKey="inflow"
-                      name="Dự thu"
-                      fill={KNA_CHART_COLORS.inflow}
-                      radius={[4, 4, 0, 0]}
-                      barSize={14}
-                    />
-                    <Bar
-                      dataKey="outflow"
-                      name="Dự chi"
-                      fill={KNA_CHART_COLORS.accent}
-                      radius={[4, 4, 0, 0]}
-                      barSize={14}
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="closingBalance"
-                      name="Số dư cuối tuần"
-                      stroke={KNA_CHART_COLORS.balance}
-                      strokeWidth={2.5}
-                      dot={(dotProps) => {
-                        const isLow = Boolean(dotProps.payload?.isLowest);
-                        return (
-                          <circle
-                            key={`dot-${dotProps.index}`}
-                            cx={dotProps.cx}
-                            cy={dotProps.cy}
-                            r={isLow ? 6 : 3.5}
-                            fill={isLow ? '#DC2626' : '#232B78'}
-                            stroke="#FFFFFF"
-                            strokeWidth={2}
-                          />
-                        );
-                      }}
-                    />
-                  </ComposedChart>
-                </ResponsiveContainer>
-              </div>
+              <ForecastChart data={forecastChartData} reserve={Math.max(0, safetyBuffer)}
+                money={v => formatMoneyUnit(v, unit)} axis={v => formatAxisByUnit(v, unit)}
+                onSelect={week => {
+                  setSelectedWeekIndex(week);
+                  setDrilldownKind('lowest_13w');
+                }} />
 
               <div className="pt-2 border-t border-[#E6EBF7] flex flex-wrap items-center justify-between gap-2 text-xs text-[#475569]">
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -1108,11 +1008,12 @@ export default function DashboardView() {
                 <div>
                   <h2 className="text-base font-semibold text-[#232B78]">Waterfall dòng tiền</h2>
                   <p className="text-xs text-[#475569] mt-0.5">
-                    Cầu biến động tiền mặt kỳ {executiveOverview.selectedMonthKey} (chống cộng trùng luân chuyển nội bộ)
+                    Kỳ {executiveOverview.selectedMonthKey} · {executiveOverview.cashFlowBridge.reconciliationLabel}
                   </p>
                 </div>
                 <button
                   type="button"
+                  disabled={executiveOverview.cashFlowBridge.openingTotalCash === null}
                   onClick={() => setShowWaterfallDetail((v) => !v)}
                   className="text-xs font-medium text-[#1577AA] hover:text-[#232B78] whitespace-nowrap cursor-pointer"
                 >
@@ -1120,50 +1021,10 @@ export default function DashboardView() {
                 </button>
               </div>
 
-              <div className="h-[250px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={waterfallData} margin={{ top: 10, right: 12, left: 4, bottom: 4 }}>
-                    <CartesianGrid {...KNA_CHART_GRID_PROPS} />
-                    <XAxis
-                      dataKey="label"
-                      tick={KNA_CHART_XAXIS_TICK}
-                      axisLine={{ stroke: '#DCE2F2' }}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      tick={KNA_CHART_YAXIS_TICK}
-                      axisLine={false}
-                      tickLine={false}
-                      tickFormatter={(v: number) => formatAxisByUnit(v, unit)}
-                      width={70}
-                    />
-                    <Tooltip
-                      contentStyle={KNA_CHART_TOOLTIP_CONTENT_STYLE}
-                      formatter={(_val: unknown, _name: unknown, item) => [
-                        formatMoneyUnit(Number(item?.payload?.amount) || 0, unit, true),
-                        String(item?.payload?.label || ''),
-                      ]}
-                    />
-                    <Bar dataKey="base" stackId="wf" fill="transparent" />
-                    <Bar dataKey="delta" stackId="wf" radius={[4, 4, 0, 0]} maxBarSize={44}>
-                      {waterfallData.map((step) => (
-                        <Cell
-                          key={step.id}
-                          fill={
-                            step.tone === 'balance'
-                              ? KNA_CHART_COLORS.balance
-                              : step.tone === 'positive'
-                                ? KNA_CHART_COLORS.inflow
-                                : KNA_CHART_COLORS.accent
-                          }
-                        />
-                      ))}
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
+              <CashBridge steps={executiveOverview.cashFlowBridge.openingTotalCash === null ? [] : waterfallData}
+                money={value => formatMoneyUnit(value, unit)} />
 
-              {showWaterfallDetail && (
+              {showWaterfallDetail && executiveOverview.cashFlowBridge.openingTotalCash !== null && (
                 <div className="pt-2 border-t border-[#E6EBF7] divide-y divide-[#EEF1F9] text-xs">
                   {waterfallData.map((step) => (
                     <div key={step.id} className="py-1.5 flex items-center justify-between gap-2">
@@ -1211,38 +1072,9 @@ export default function DashboardView() {
                 </button>
               </div>
 
-              <div className="h-[250px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={arAgingData} margin={{ top: 10, right: 12, left: 4, bottom: 4 }}>
-                    <CartesianGrid {...KNA_CHART_GRID_PROPS} />
-                    <XAxis
-                      dataKey="label"
-                      tick={KNA_CHART_XAXIS_TICK}
-                      axisLine={{ stroke: '#DCE2F2' }}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      tick={KNA_CHART_YAXIS_TICK}
-                      axisLine={false}
-                      tickLine={false}
-                      tickFormatter={(v: number) => formatAxisByUnit(v, unit)}
-                      width={70}
-                    />
-                    <Tooltip
-                      contentStyle={KNA_CHART_TOOLTIP_CONTENT_STYLE}
-                      formatter={(val: unknown, _name: unknown, item) => [
-                        `${formatMoneyUnit(Number(val) || 0, unit)} (${item?.payload?.count ?? 0} đợt)`,
-                        'Còn phải thu',
-                      ]}
-                    />
-                    <Bar dataKey="amount" name="Còn phải thu" radius={[4, 4, 0, 0]} maxBarSize={48}>
-                      {arAgingData.map((row) => (
-                        <Cell key={row.key} fill={row.color} />
-                      ))}
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
+              <ReceivableChart aging={arAgingData} summaries={contractSummaries}
+                cutoff={cutoffDateISO} total={arAgingSummary.overdueAmount}
+                money={value => formatMoneyUnit(value, unit)} />
             </article>
           </section>
 

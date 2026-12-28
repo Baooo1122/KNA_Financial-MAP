@@ -19,6 +19,8 @@ import {
 import {
   Bar,
   BarChart,
+  ComposedChart,
+  Line,
   CartesianGrid,
   Cell,
   Legend,
@@ -29,6 +31,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { CashExplorer } from '../components/charts/CashExplorer.tsx';
 import { KCapitalSignature, KnaHorizontalLockup } from '../components/KnaBrandAssets.tsx';
 import {
   Button,
@@ -760,10 +763,10 @@ export default function ManagementReportView() {
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E6EBF7] pb-3">
             <div>
               <h3 className="text-base font-semibold text-[#232B78]">
-                Thực tế so với Kế hoạch ({planHorizon === '6m' ? '6 tháng gần nhất' : '12 tháng gần nhất'})
+                Thu chi hoạt động ({planHorizon === '6m' ? '6 tháng gần nhất' : '12 tháng gần nhất'})
               </h3>
               <p className="text-sm text-[#475569] mt-0.5">
-                So sánh thực thu – kế hoạch thu theo lịch đợt hợp đồng và thực chi – kế hoạch chi phí.
+                Thực tế so với kế hoạch, lịch giao dịch và cơ cấu tiền thực thu theo dịch vụ.
               </p>
             </div>
             <div className="print:hidden">
@@ -779,9 +782,10 @@ export default function ManagementReportView() {
             </div>
           </div>
 
-          <div className="h-[290px] w-full">
+          <CashExplorer data={actualVsPlanSeries} transactions={transactions}
+            allocations={allocationAnalysis.transactionSummaries} entity={entityFilter}>
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={actualVsPlanSeries} margin={{ top: 10, right: 12, left: 4, bottom: 4 }}>
+              <ComposedChart data={actualVsPlanSeries} margin={{ top: 12, right: 12, left: 0, bottom: 4 }}>
                 <CartesianGrid {...KNA_CHART_GRID_PROPS} />
                 <XAxis
                   dataKey="label"
@@ -804,23 +808,25 @@ export default function ManagementReportView() {
                   contentStyle={KNA_CHART_TOOLTIP_CONTENT_STYLE}
                 />
                 <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Bar dataKey="plannedInflow" name="Kế hoạch thu" fill="#93C5FD" radius={[4, 4, 0, 0]} />
                 <Bar
                   dataKey="actualInflow"
                   name="Thực thu"
                   fill={KNA_CHART_COLORS.inflowDeep}
                   radius={[4, 4, 0, 0]}
                 />
-                <Bar dataKey="plannedOutflow" name="Kế hoạch chi" fill="#FCD34D" radius={[4, 4, 0, 0]} />
                 <Bar
                   dataKey="actualOutflow"
                   name="Thực chi"
                   fill={KNA_CHART_COLORS.accent}
                   radius={[4, 4, 0, 0]}
                 />
-              </BarChart>
+                <Line type="linear" dataKey="plannedInflow" name="Kế hoạch thu"
+                  stroke={KNA_CHART_COLORS.balance} strokeWidth={2} strokeDasharray="5 4" dot={{ r: 3 }} />
+                <Line type="linear" dataKey="plannedOutflow" name="Kế hoạch chi"
+                  stroke="#A8521B" strokeWidth={2} strokeDasharray="5 4" dot={{ r: 3 }} />
+              </ComposedChart>
             </ResponsiveContainer>
-          </div>
+          </CashExplorer>
         </section>
 
         {/* 3. CƠ CẤU NGUỒN THU: RETAINER VS PROJECT & THEO NHÓM DỊCH VỤ */}
@@ -829,14 +835,18 @@ export default function ManagementReportView() {
           <div className="bg-white rounded-xl border border-[#DCE2F2] p-4 sm:p-5 space-y-4 min-w-0 max-w-full overflow-hidden">
             <div>
               <h3 className="text-base font-semibold text-[#232B78]">
-                Cơ cấu nguồn thu Retainer &amp; Project
+                Giá trị hợp đồng theo loại
               </h3>
               <p className="text-sm text-[#475569] mt-0.5">
                 Phân bổ tổng giá trị hợp đồng hiệu lực giữa tư vấn thường xuyên và dự án.
               </p>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
-              <div className="h-[200px] w-full">
+              <div className="h-[200px] w-full relative">
+                <div className="absolute inset-0 grid place-content-center text-center pointer-events-none">
+                  <b className="text-[#232B78] text-xl">{ceoReport.retainerVsProjectMix.reduce((s, c) => s + c.contractCount, 0)}</b>
+                  <small className="text-[#475569]">hợp đồng</small>
+                </div>
                 <ResponsiveContainer width="100%" height="100%">
                   <PieChart>
                     <Pie
@@ -893,7 +903,7 @@ export default function ManagementReportView() {
           <div className="bg-white rounded-xl border border-[#DCE2F2] p-4 sm:p-5 space-y-4 min-w-0 max-w-full overflow-hidden">
             <div>
               <h3 className="text-base font-semibold text-[#232B78]">
-                Cơ cấu nguồn thu theo nhóm dịch vụ
+                Giá trị hợp đồng theo nhóm dịch vụ
               </h3>
               <p className="text-sm text-[#475569] mt-0.5">
                 Đóng góp giá trị hợp đồng và tỷ trọng từng mảng dịch vụ chính.

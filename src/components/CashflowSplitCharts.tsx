@@ -5,6 +5,7 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  ReferenceArea,
   ReferenceDot,
   ReferenceLine,
   ResponsiveContainer,
@@ -26,6 +27,8 @@ interface CashflowSplitChartsProps {
   buckets: WeeklyForecastBucket[];
   /** Đường số dư kịch bản cơ sở để đối chiếu khi đang xem kịch bản khác (tùy chọn). */
   baselineBuckets?: WeeklyForecastBucket[];
+  reserve?: number;
+  expanded?: boolean;
   /** Nhãn chuỗi số dư chính (mặc định: "Số dư tiền theo sổ cuối tuần"). */
   balanceSeriesLabel?: string;
   /** Tiêu đề phụ giải thích giả định đang áp dụng (tùy chọn). */
@@ -66,6 +69,8 @@ function formatAxisTick(value: number, useBillion: boolean): string {
 export function CashflowSplitCharts({
   buckets,
   baselineBuckets,
+  reserve = 0,
+  expanded = false,
   balanceSeriesLabel = 'Số dư tiền theo sổ cuối tuần',
   subtitleNote,
   syncId = 'kna-cashflow-13w',
@@ -149,8 +154,13 @@ export function CashflowSplitCharts({
     );
   }
 
-  const flowHeight = compact ? 'h-[175px]' : 'h-[195px]';
-  const balanceHeight = compact ? 'h-[165px]' : 'h-[185px]';
+  const flowHeight = expanded ? 'h-[28vh]' : compact ? 'h-[175px]' : 'h-[195px]';
+  const balanceHeight = expanded ? 'h-[32vh]' : compact ? 'h-[165px]' : 'h-[185px]';
+  const floor = Math.max(0, reserve) / (balanceUseBillion ? 1_000_000_000 : 1_000_000);
+  const min = Math.min(...data.map(p => Math.min(p.closingScaled, p.baselineScaled ?? p.closingScaled)));
+  const max = Math.max(...data.map(p => Math.max(p.closingScaled, p.baselineScaled ?? p.closingScaled)));
+  const pad = Math.max((max - min) * .12, Math.abs(max) * .01, .01);
+  const lower = min - pad, upper = max + pad;
   const flowUnitLabel = flowUseBillion ? 'Đơn vị: Tỷ VND' : 'Đơn vị: Triệu VND';
   const balanceUnitLabel = balanceUseBillion ? 'Đơn vị: Tỷ VND' : 'Đơn vị: Triệu VND';
 
@@ -164,13 +174,16 @@ export function CashflowSplitCharts({
             Thu tiền mặt
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-xs bg-[#DC2626]" aria-hidden="true" />
+            <span className="w-2.5 h-2.5 rounded-xs bg-[#DF8B42]" aria-hidden="true" />
             Chi tiền mặt
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="w-3 h-0.5 bg-[#232B78]" aria-hidden="true" />
             {balanceSeriesLabel}
           </span>
+          {reserve > 0 && (
+            <span className="text-[#A0383C]">Dự trữ {formatVND(reserve, true)} · {data.filter(p => p.closingRaw < reserve).length} tuần dưới ngưỡng</span>
+          )}
           {showBaseline && (
             <span className="inline-flex items-center gap-1.5 text-[#6B7280]">
               <span className="w-3 h-0.5 border-t border-dashed border-[#94A3B8]" aria-hidden="true" />
@@ -214,7 +227,7 @@ export function CashflowSplitCharts({
               syncId={syncId}
               margin={{ top: 6, right: 12, left: 4, bottom: 0 }}
               onClick={(state) => {
-                if (!onSelectWeek || !state || state.activeTooltipIndex === undefined) return;
+                if (!onSelectWeek || state?.activeTooltipIndex == null) return;
                 const idx = Number(state.activeTooltipIndex);
                 if (Number.isInteger(idx) && buckets[idx]) {
                   onSelectWeek(buckets[idx]);
@@ -242,7 +255,7 @@ export function CashflowSplitCharts({
                   const point = payload[0]?.payload as SplitChartPoint | undefined;
                   if (!point) return null;
                   return (
-                    <div className={KNA_CHART_TOOLTIP_CLASS}>
+                    <div className={KNA_CHART_TOOLTIP_CLASS + ' kna-week-tooltip'}>
                       <p className="font-semibold text-[#232B78]">
                         {point.label} · {point.fullRange}
                       </p>
@@ -251,7 +264,7 @@ export function CashflowSplitCharts({
                         <strong className="text-[#232B78]">{formatVND(point.inflowRaw)}</strong>
                       </div>
                       <div className="flex items-center justify-between gap-4 font-mono tabular-nums">
-                        <span className="text-[#DC2626]">Chi tiền mặt:</span>
+                        <span className="text-[#9A4A10]">Chi tiền mặt:</span>
                         <strong className="text-[#232B78]">{formatVND(point.outflowRaw)}</strong>
                       </div>
                       <div className="pt-1 border-t border-[#E6EBF7] flex items-center justify-between gap-4 font-mono tabular-nums">
@@ -275,7 +288,7 @@ export function CashflowSplitCharts({
               <Bar
                 dataKey="outflowScaled"
                 name="Chi tiền mặt"
-                fill={KNA_CHART_COLORS.outflow}
+                fill={KNA_CHART_COLORS.accent}
                 radius={[3, 3, 0, 0]}
                 maxBarSize={20}
               />
@@ -302,7 +315,7 @@ export function CashflowSplitCharts({
               syncId={syncId}
               margin={{ top: 10, right: 12, left: 4, bottom: 0 }}
               onClick={(state) => {
-                if (!onSelectWeek || !state || state.activeTooltipIndex === undefined) return;
+                if (!onSelectWeek || state?.activeTooltipIndex == null) return;
                 const idx = Number(state.activeTooltipIndex);
                 if (Number.isInteger(idx) && buckets[idx]) {
                   onSelectWeek(buckets[idx]);
@@ -328,7 +341,11 @@ export function CashflowSplitCharts({
                 axisLine={false}
                 tickLine={false}
                 tickFormatter={(v) => formatAxisTick(Number(v), balanceUseBillion)}
+                domain={[lower, upper]}
               />
+              {floor > lower && <ReferenceArea y1={lower} y2={Math.min(upper, floor)}
+                fill={KNA_CHART_COLORS.negative} fillOpacity={.07} />}
+              {reserve > 0 && <ReferenceLine y={floor} stroke={KNA_CHART_COLORS.negative} strokeDasharray="5 4" />}
               <Tooltip
                 content={({ active, payload }) => {
                   if (!active || !payload || payload.length === 0) return null;
@@ -336,7 +353,7 @@ export function CashflowSplitCharts({
                   if (!point) return null;
                   const isLowest = lowestPoint && point.weekIndex === lowestPoint.weekIndex;
                   return (
-                    <div className={KNA_CHART_TOOLTIP_CLASS}>
+                    <div className={KNA_CHART_TOOLTIP_CLASS + ' kna-week-tooltip'}>
                       <p className="font-semibold text-[#232B78]">
                         {point.label} · {point.fullRange}
                         {isLowest ? ' (Số dư thấp nhất)' : ''}
@@ -367,7 +384,7 @@ export function CashflowSplitCharts({
               )}
               {showBaseline && (
                 <Area
-                  type="monotone"
+                  type="linear"
                   dataKey="baselineScaled"
                   name="Kịch bản Cơ sở"
                   stroke={KNA_CHART_COLORS.baseline}
@@ -378,7 +395,7 @@ export function CashflowSplitCharts({
                 />
               )}
               <Area
-                type="monotone"
+                type="linear"
                 dataKey="closingScaled"
                 name={balanceSeriesLabel}
                 stroke={KNA_CHART_COLORS.balance}
@@ -398,7 +415,7 @@ export function CashflowSplitCharts({
                   y={lowestChartPoint.closingScaled}
                   r={6}
                   fill={
-                    lowestChartPoint.closingRaw < 0
+                    lowestChartPoint.closingRaw < reserve
                       ? KNA_CHART_COLORS.negative
                       : KNA_CHART_COLORS.accent
                   }
