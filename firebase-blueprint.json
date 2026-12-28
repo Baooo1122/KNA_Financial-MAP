@@ -976,6 +976,61 @@
         "revertReason": { "type": "string", "maxLength": 500 }
       },
       "required": ["id", "sourceKind", "sourceRecordId", "entityId", "contractId", "contractCode", "originalInstallmentCode", "targetInstallmentCode", "reconciledAmount", "reason", "status", "reconciledByUid", "reconciledByEmail", "reconciledByName", "reconciledAt"]
+    },
+    "CommonFundProposal": {
+      "title": "CommonFundProposal",
+      "description": "Đề xuất chi Quỹ chi chung nhân viên tạo qua thanh chat, chờ chị A duyệt kèm thông báo quỹ còn/hết và liên kết mã Q-xxxxxx sau khi ghi Nhật ký quỹ.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "code": { "type": "string", "maxLength": 64 },
+        "requesterUid": { "type": "string", "maxLength": 128 },
+        "requesterEmail": { "type": "string", "maxLength": 180 },
+        "requesterName": { "type": "string", "maxLength": 120 },
+        "rawChatMessage": { "type": "string", "maxLength": 2000 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "entityId": { "type": "string", "maxLength": 64 },
+        "description": { "type": "string", "maxLength": 240 },
+        "amount": { "type": "number" },
+        "expenseGroup": { "type": "string", "maxLength": 80 },
+        "beneficiaryUnit": { "type": "string", "maxLength": 80 },
+        "vendor": { "type": "string", "maxLength": 160 },
+        "note": { "type": "string", "maxLength": 400 },
+        "voucherLink": { "type": "string", "maxLength": 500 },
+        "requestedFundingMode": { "type": "string", "enum": ["personal_advance", "fund_cash"] },
+        "alreadyPaidByEmployee": { "type": "boolean" },
+        "status": {
+          "type": "string",
+          "enum": ["pending_review", "approved_personal_advance", "approved_fund_cash", "reimbursed", "rejected"]
+        },
+        "fundAvailabilityNotice": {
+          "type": "string",
+          "enum": ["fund_empty_advance_first", "fund_available_pay_direct"]
+        },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "sheetFixedRowId": { "type": "string", "maxLength": 40 },
+        "reimbursementSheetFixedRowId": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "id",
+        "code",
+        "requesterUid",
+        "requesterEmail",
+        "requesterName",
+        "date",
+        "entityId",
+        "description",
+        "amount",
+        "expenseGroup",
+        "beneficiaryUnit",
+        "requestedFundingMode",
+        "alreadyPaidByEmployee",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1142,6 +1197,10 @@
     "/reconciliation_overrides/{overrideId}": {
       "schema": { "$ref": "#/entities/ReconciliationOverride" },
       "description": "Lớp đối soát và phân bổ nội bộ (chỉ Admin tạo/hoàn tác) cho chứng từ sai mã đợt; không bao giờ ghi đè Google Sheets gốc."
+    },
+    "/common_fund_proposals/{proposalId}": {
+      "schema": { "$ref": "#/entities/CommonFundProposal" },
+      "description": "Đề xuất chi Quỹ chi chung từ nhân viên gửi chị A duyệt, báo trạng thái quỹ còn/hết và liên kết mã Q-xxxxxx sau khi ghi Nhật ký quỹ."
     }
   }
 }

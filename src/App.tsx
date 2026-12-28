@@ -178,6 +178,7 @@ function AppShell() {
     evaluateTabAccess,
     openPersonalFeedbackTab,
     dataIsolation,
+    commonFundProposals,
   } = useFinance();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -268,6 +269,11 @@ function AppShell() {
         t.status !== 'CANCELLED',
     ).length;
   }, [activeV22Member, projectTasks]);
+
+  const pendingCommonFundProposalCount = useMemo(() => {
+    if (!dataIsolation.canApproveCommonFund) return 0;
+    return commonFundProposals.filter((p) => p.status === 'pending_review').length;
+  }, [dataIsolation.canApproveCommonFund, commonFundProposals]);
 
   const canAccessAdminArea = evaluateTabAccess('admin').allowed;
 
@@ -444,7 +450,10 @@ function AppShell() {
                 const active =
                   activeTab === tab.id || (tab.id === 'workspace' && activeTab === 'feedback');
                 const access = evaluateTabAccess(tab.id);
-                const locked = access.locked;
+                const locked =
+                  tab.id === 'common_fund'
+                    ? !dataIsolation.canProposeCommonFund && access.locked
+                    : access.locked;
                 return (
                   <button
                     key={tab.id}
@@ -468,6 +477,16 @@ function AppShell() {
                     </span>
 
                     <span className="flex items-center gap-1.5 shrink-0">
+                      {!locked && tab.id === 'common_fund' && pendingCommonFundProposalCount > 0 && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded-md text-[11px] font-semibold font-mono tabular-nums ${
+                            active ? 'bg-white/20 text-white' : 'bg-[#DF8B42] text-white'
+                          }`}
+                          title={`${pendingCommonFundProposalCount} đề xuất Quỹ chung chờ duyệt`}
+                        >
+                          {pendingCommonFundProposalCount}
+                        </span>
+                      )}
                       {!locked && tab.id === 'my_tasks' && myPendingTaskCount > 0 && (
                         <span
                           className={`px-1.5 py-0.5 rounded-md text-[11px] font-semibold font-mono tabular-nums ${
@@ -670,7 +689,11 @@ function AppShell() {
     const effectiveTabId: SidebarTabId =
       activeTab === 'feedback' ? 'workspace' : (activeTab as SidebarTabId);
     const activeTabAccess = evaluateTabAccess(effectiveTabId);
-    if (activeTabAccess.locked) {
+    const isTabLocked =
+      effectiveTabId === 'common_fund'
+        ? !dataIsolation.canProposeCommonFund && activeTabAccess.locked
+        : activeTabAccess.locked;
+    if (isTabLocked) {
       return <LockedTabAccessCard tabId={effectiveTabId} />;
     }
 

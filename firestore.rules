@@ -2006,5 +2006,51 @@ service cloud.firestore {
         && (hasCommonFundAccess() || hasInvestmentReadAccess());
       allow delete: if isValidBusinessKeyDocId(slotKey) && isEffectiveAdmin();
     }
+
+    // ==================== COMMON FUND EMPLOYEE PROPOSALS & CHỊ A APPROVAL QUEUE ====================
+    match /common_fund_proposals/{proposalId} {
+      function isValidCommonFundProposal(data) {
+        return data.keys().hasAll([
+            'id', 'code', 'requesterUid', 'requesterEmail', 'requesterName',
+            'date', 'entityId', 'description', 'amount', 'expenseGroup',
+            'beneficiaryUnit', 'requestedFundingMode', 'alreadyPaidByEmployee',
+            'status', 'createdAt', 'updatedAt'
+          ])
+          && isValidId(data.id)
+          && data.requesterUid is string && data.requesterUid.size() >= 1 && data.requesterUid.size() <= 128
+          && data.requesterEmail is string && data.requesterEmail.size() >= 3 && data.requesterEmail.size() <= 180
+          && data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 120
+          && data.date is string && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+          && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 64
+          && data.description is string && data.description.size() >= 1 && data.description.size() <= 240
+          && data.amount is number && data.amount > 0 && data.amount <= 10000000000
+          && data.requestedFundingMode in ['personal_advance', 'fund_cash']
+          && data.alreadyPaidByEmployee is bool
+          && data.status in ['pending_review', 'approved_personal_advance', 'approved_fund_cash', 'reimbursed', 'rejected']
+          && (!('rawChatMessage' in data) || (data.rawChatMessage is string && data.rawChatMessage.size() <= 2000))
+          && (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 500));
+      }
+
+      allow get: if isValidId(proposalId) && (
+        isEffectiveAdmin()
+        || hasCommonFundAccess()
+        || (hasEffectiveAccess() && resource.data.requesterUid == request.auth.uid)
+      );
+      allow list: if isEffectiveAdmin()
+        || hasCommonFundAccess()
+        || (hasEffectiveAccess() && resource.data.requesterUid == request.auth.uid);
+      allow create: if isValidId(proposalId)
+        && hasEffectiveAccess()
+        && isValidCommonFundProposal(request.resource.data)
+        && request.resource.data.id == proposalId
+        && request.resource.data.requesterUid == request.auth.uid
+        && request.resource.data.status == 'pending_review';
+      allow update: if isValidId(proposalId)
+        && isValidCommonFundProposal(request.resource.data)
+        && request.resource.data.id == proposalId
+        && request.resource.data.requesterUid == resource.data.requesterUid
+        && (isEffectiveAdmin() || hasCommonFundAccess());
+      allow delete: if isValidId(proposalId) && isEffectiveAdmin();
+    }
   }
 }

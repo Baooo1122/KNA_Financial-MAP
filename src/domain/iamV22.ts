@@ -651,6 +651,7 @@ export interface IamNotificationRecord {
   targetTab:
     | 'dashboard'
     | 'archive'
+    | 'common_fund'
     | 'forecast'
     | 'reports'
     | 'approvals'

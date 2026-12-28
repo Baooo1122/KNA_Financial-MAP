@@ -1,0 +1,134 @@
+.kna-viz {
+  min-width: 0;
+  max-width: 100%;
+  font-size: 12px;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+}
+.kna-viz dialog {
+  margin: auto;
+  padding: clamp(14px, 3vw, 32px);
+  width: min(1100px, 95vw);
+  max-width: 95vw;
+  max-height: 92dvh;
+  background: white;
+  color: inherit;
+  border: 1px solid #dae2f0;
+  border-radius: 18px;
+  box-shadow: 0 20px 80px #16215635;
+  container-type: inline-size;
+}
+.kna-viz dialog::backdrop { background: #1019418c; }
+.kna-viz dialog h3 { font-size: 18px; font-weight: 700; color: #232b78; margin-bottom: 12px; }
+.kna-viz-tools, .kna-caption { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+.kna-viz-tools, .kna-viz .kna-caption { margin: 0 0 12px; }
+.kna-caption { color: #51627a; font-size: 12px; }
+.kna-legend { display: inline-flex; align-items: center; gap: 6px; }
+.kna-legend i { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.kna-viz button:not(:disabled), .kna-viz select { cursor: pointer; }
+.kna-viz button:focus-visible, .kna-viz select:focus-visible { outline: 2px solid #1d95d2; outline-offset: -2px; }
+.kna-viz-tools > button, .kna-viz select {
+  min-height: 34px;
+  max-width: 100%;
+  padding: 6px 9px;
+  border-radius: 8px;
+  color: #232b78;
+  background-color: white;
+  border: 1px solid #dce2f2;
+  font-weight: 550;
+}
+.kna-viz-tools > button { display: grid; place-content: center; margin-left: auto; flex: none; }
+.kna-viz-tools > button:hover, .kna-pnl button:hover { background-color: #edf7fd; }
+.kna-switch {
+  display: flex;
+  flex-wrap: wrap;
+  border: 1px solid #e4eaf6;
+  background-color: #f4f7fb;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 9px;
+}
+.kna-switch button { padding: 6px 10px; border-radius: 6px; font-weight: 550; flex: auto; }
+.kna-switch [aria-pressed=true] { color: white; background-color: #232b78; }
+.kna-plot { width: 100%; min-width: 0; position: relative; }
+.kna-plot text { fill: #50617b; font-size: 11px; }
+.kna-hit { position: absolute; inset: 0; display: flex; }
+.kna-hit button { flex: 1 1 0; border: none; padding: 0; background: transparent; }
+.kna-hit button:hover { background: #16479808; border-radius: 6px; }
+.kna-spark { height: 31px; width: 86px; max-width: 37%; flex-shrink: 1; }
+.kna-flight {
+  z-index: 1;
+  position: absolute;
+  top: 0;
+  max-width: 98%;
+  min-width: min(100%, 210px);
+  background: #fffffff7;
+  border: 1px solid #dce2f2;
+  box-shadow: 0 10px 26px #232b781a;
+  border-radius: 12px;
+  padding: 12px;
+  pointer-events: none;
+}
+.kna-flight span { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 16px; margin-top: 5px; }
+.kna-flight b, .kna-readout b, .kna-ranks b, .kna-caption strong { color: #232b78; }
+.kna-danger { color: #b03640; }
+.kna-blank { display: grid; place-items: center; min-height: 180px; font-size: 13px; background: #f7f9fc; padding: 20px; color: #52627b; border-radius: 10px; }
+.kna-readout { background: #f4f8fc; padding: 12px 14px; border-radius: 10px; display: grid; gap: 4px; overflow-wrap: anywhere; }
+.kna-readout button { color: #1577aa; font-weight: 650; text-align: left; padding: 8px 0; }
+.kna-scroll { overflow-x: auto; }
+.kna-ranks { display: grid; gap: 14px; padding-top: 6px; }
+.kna-ranks > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 7px 12px; }
+.kna-ranks b { margin-left: auto; }
+.kna-ranks small { font-size: 11px; color: #62738e; }
+.kna-track { width: 100%; height: 9px; background-color: #f0f4fa; border-radius: 4px; overflow: hidden; }
+.kna-track i { display: block; height: 100%; border-radius: inherit; }
+.kna-viz dialog .kna-track { height: 19px; }
+.kna-pnl { overflow-y: auto; margin-bottom: 10px; }
+.kna-pnl button {
+  display: grid;
+  grid-template-columns: minmax(42px, 16%) 1fr minmax(78px, 24%);
+  gap: 8px;
+  align-items: center;
+  padding: 0 7px;
+  text-align: left;
+  min-height: 43px;
+  width: 100%;
+  border-radius: 6px;
+  color: #232b78;
+}
+.kna-pnl button[aria-pressed=true] { background: #eff5fc; }
+.kna-pnl strong { text-align: right; }
+.kna-pnl span { position: relative; height: 100%; }
+.kna-pnl span::before { content: ''; position: absolute; height: 100%; left: 50%; border-left: 1px solid #b3bfd2; }
+.kna-pnl i { position: absolute; top: calc(50% - 7px); height: 14px; border-radius: 3px; }
+.kna-calendar { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; text-align: center; margin-bottom: 12px; }
+.kna-calendar button { color: #334155; background: #e4eaf6; border: none; border-radius: 7px; padding: 6px 2px; min-height: 44px; }
+.kna-calendar button:disabled { background: #f5f7fb; color: #94a3b8; }
+.kna-calendar button[aria-pressed=true] { outline: 2px solid #232b78; outline-offset: 1px; }
+.kna-calendar strong { display: block; font-size: 12px; overflow-wrap: anywhere; }
+.kna-exposure { display: grid; grid-template-columns: minmax(0, 1fr) minmax(195px, 30%); align-items: center; gap: 20px; }
+.kna-exposure strong { font-size: 17px; }
+.kna-week-tooltip { max-width: min(365px, 64vw); white-space: normal; overflow-wrap: anywhere; }
+.kna-week-tooltip > div { flex-wrap: wrap; row-gap: 2px; column-gap: 8px; }
+.kna-week-tooltip strong { margin-left: auto; }
+@container (max-width: 650px) {
+  .kna-exposure { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .kna-calendar strong { display: none; }
+  .kna-calendar button:enabled { font-weight: 750; }
+  .kna-calendar { gap: 4px; }
+  .kna-viz-tools { gap: 6px 10px; }
+  .kna-switch button { padding: 6px 7px; font-size: 12px; }
+}
+@media (pointer: coarse) {
+  .kna-viz-tools > button, .kna-switch button, .kna-viz select, .kna-pnl button { min-height: 44px; min-width: 44px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .kna-plot svg, .kna-calendar { animation: kna-reveal .24s ease-out; }
+  .kna-pnl i, .kna-track i { transition: width .32s ease-out; }
+  .kna-viz button { transition: background-color .16s, color .16s; }
+}
+@keyframes kna-reveal { from { opacity: .35; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+@media print {
+  .kna-hit, .kna-flight, .kna-viz-tools > button, .kna-viz dialog { display: none; }
+}

@@ -188,6 +188,8 @@ import {
   saveLiveStockClosingPrice,
   saveLiveInvestmentAccount,
   upsertLiveSheetSyncLedgerRecord,
+  subscribeLiveCommonFundProposals,
+  saveLiveCommonFundProposal,
 } from '../lib/firestoreStore.ts';
 import {
   COMMON_FUND_TX_TYPES,
@@ -202,6 +204,12 @@ import {
   type CommonFundTxType,
   type CommonFundVoucherStatus,
 } from '../domain/commonFundSchema.ts';
+import {
+  buildDemoCommonFundProposals,
+  type BatchReimbursementSelectionItem,
+  type CommonFundFundingNotice,
+  type CommonFundProposalRecord,
+} from '../domain/commonFundChat.ts';
 import { INVESTMENT_TAB_DEFAULT_TITLES } from '../domain/investmentSheetsSchema.ts';
 import {
   buildDefaultKnaApprovalPolicies,
@@ -434,6 +442,7 @@ interface DemoPersistedSnapshot {
   stockClosingPrices?: StockClosingPriceRecord[];
   investmentAccounts?: InvestmentAccountRecord[];
   portfolioHistorySnapshots?: PortfolioHistorySnapshot[];
+  commonFundProposals?: CommonFundProposalRecord[];
 }
 
 const DEMO_STORAGE_KEY = 'kna_finance_hub_v3_demo_snapshot';
@@ -810,6 +819,9 @@ function loadInitialDemoSnapshot(): DemoPersistedSnapshot {
               portfolioHistorySnapshots: Array.isArray(parsed.portfolioHistorySnapshots)
                 ? parsed.portfolioHistorySnapshots
                 : structuredClone(DEMO_PORTFOLIO_HISTORY_SNAPSHOTS),
+              commonFundProposals: Array.isArray(parsed.commonFundProposals)
+                ? parsed.commonFundProposals
+                : buildDemoCommonFundProposals(DEMO_REFERENCE_DATE),
             };
           })(),
         };
@@ -867,6 +879,7 @@ function loadInitialDemoSnapshot(): DemoPersistedSnapshot {
     stockClosingPrices: structuredClone(DEMO_STOCK_CLOSING_PRICES),
     investmentAccounts: structuredClone(DEMO_INVESTMENT_ACCOUNTS),
     portfolioHistorySnapshots: structuredClone(DEMO_PORTFOLIO_HISTORY_SNAPSHOTS),
+    commonFundProposals: buildDemoCommonFundProposals(DEMO_REFERENCE_DATE),
   };
 }
 
@@ -1166,13 +1179,81 @@ interface FinanceContextValue {
     voucherStatus?: CommonFundVoucherStatus;
     paymentStatus?: 'paid' | 'pending';
     note?: string;
-  }) => Promise<{ ok: boolean; record?: ExpenseRecord; message: string }>;
-  retryCommonFundSheetWrite: (expenseId: string) => Promise<{ ok: boolean; message: string }>;
+  }) => Promise<{
+    ok: boolean;
+    record?: ExpenseRecord;
+    sheetFixedRowId?: string;
+    status?: ExpenseRecord['sheetWriteStatus'];
+    message: string;
+  }>;
+  retryCommonFundSheetWrite: (expenseId: string) => Promise<{
+    ok: boolean;
+    sheetFixedRowId?: string;
+    status?: ExpenseRecord['sheetWriteStatus'];
+    message: string;
+  }>;
   canConfirmCommonFundVoucher: boolean;
   updateCommonFundVoucherStatus: (
     expenseId: string,
     nextStatus: CommonFundVoucherStatus,
   ) => Promise<{ ok: boolean; message: string }>;
+  commonFundProposals: CommonFundProposalRecord[];
+  submitCommonFundProposal: (input: {
+    rawChatMessage: string;
+    date: string;
+    entityId: string;
+    description: string;
+    amount: number;
+    expenseGroup: CommonFundExpenseGroup;
+    beneficiaryUnit: CommonFundBeneficiaryUnit;
+    vendor?: string;
+    note?: string;
+    voucherLink?: string;
+    hasReceiptAttachment?: boolean;
+    receiptFileName?: string;
+    alreadyPaidByEmployee: boolean;
+    requestedFundingMode?: 'personal_advance' | 'fund_cash';
+  }) => Promise<{ ok: boolean; proposal?: CommonFundProposalRecord; message: string }>;
+  reviewCommonFundProposal: (input: {
+    proposalId: string;
+    decision: 'approve_personal_advance' | 'approve_fund_cash' | 'reject';
+    reviewNote?: string;
+    overrides?: {
+      date?: string;
+      entityId?: string;
+      description?: string;
+      amount?: number;
+      expenseGroup?: CommonFundExpenseGroup;
+      beneficiaryUnit?: CommonFundBeneficiaryUnit;
+      vendor?: string;
+      voucherLink?: string;
+      note?: string;
+      voucherStatus?: CommonFundVoucherStatus;
+    };
+  }) => Promise<{
+    ok: boolean;
+    proposal?: CommonFundProposalRecord;
+    sheetFixedRowId?: string;
+    message: string;
+  }>;
+  reimburseCommonFundAdvances: (
+    selections: BatchReimbursementSelectionItem[],
+    options?: {
+      reimbursementDate?: string;
+      note?: string;
+    },
+  ) => Promise<{
+    ok: boolean;
+    succeededCount: number;
+    failedCount: number;
+    results: Array<{
+      fixedId: string;
+      ok: boolean;
+      reimbursementFixedId?: string;
+      message: string;
+    }>;
+    message: string;
+  }>;
   createInvestmentWithSheetSync: (input: {
     date: string;
     entityId: string;
@@ -3839,6 +3920,11 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       retainerRenewals: demoProjectBundle.retainerRenewals,
       memberInviteRequests: demoProjectBundle.memberInviteRequests,
       projectReminderSettings: demoProjectBundle.projectReminderSettings,
+      stockTransactions: structuredClone(DEMO_STOCK_TRANSACTIONS),
+      stockClosingPrices: structuredClone(DEMO_STOCK_CLOSING_PRICES),
+      investmentAccounts: structuredClone(DEMO_INVESTMENT_ACCOUNTS),
+      portfolioHistorySnapshots: structuredClone(DEMO_PORTFOLIO_HISTORY_SNAPSHOTS),
+      commonFundProposals: buildDemoCommonFundProposals(DEMO_REFERENCE_DATE),
     });
     setActiveProjectWorkspace(null);
     setEntityFilter('ALL');
@@ -7076,6 +7162,54 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         : demoState.portfolioHistorySnapshots ?? DEMO_PORTFOLIO_HISTORY_SNAPSHOTS,
     [mode, livePortfolioSnapshots, demoState.portfolioHistorySnapshots],
   );
+
+  // Common Fund AI Chat Proposals — Live đồng bộ từ Firestore (`common_fund_proposals`), Demo từ snapshot
+  const [liveCommonFundProposals, setLiveCommonFundProposals] = useState<
+    CommonFundProposalRecord[]
+  >([]);
+
+  useEffect(() => {
+    if (mode !== 'live' || !liveUser || !liveUserActive) {
+      setLiveCommonFundProposals([]);
+      return;
+    }
+    const member = liveV22Members.find((m) => m.uid === liveUser.uid) ?? null;
+    const isolation = resolveMemberDataIsolation(member);
+    const canReadAll =
+      isolation.canApproveCommonFund ||
+      isolation.canReadCommonFund ||
+      liveUser.role === 'admin';
+    const unsub = subscribeLiveCommonFundProposals({
+      canReadAll,
+      requesterUid: liveUser.uid,
+      onProposals: (items) => setLiveCommonFundProposals(items),
+    });
+    return unsub;
+  }, [mode, liveUser, liveUserActive, liveV22Members]);
+
+  const commonFundProposals = useMemo<CommonFundProposalRecord[]>(() => {
+    const raw =
+      mode === 'live'
+        ? liveCommonFundProposals
+        : demoState.commonFundProposals ?? buildDemoCommonFundProposals(DEMO_REFERENCE_DATE);
+    const sorted = [...raw].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+    const isolation = resolveMemberDataIsolation(activeV22Member);
+    if (isolation.canApproveCommonFund || isolation.canReadCommonFund) {
+      return sorted;
+    }
+    const uid = activeV22Member?.uid || currentUser.uid;
+    const email = normalizeEmail(activeV22Member?.email || currentUser.email);
+    return sorted.filter(
+      (item) => item.requesterUid === uid || normalizeEmail(item.requesterEmail) === email,
+    );
+  }, [
+    mode,
+    liveCommonFundProposals,
+    demoState.commonFundProposals,
+    activeV22Member,
+    currentUser.uid,
+    currentUser.email,
+  ]);
 
   const memberInviteRequests = useMemo<MemberInviteRequestByLead[]>(
     () =>
@@ -10478,7 +10612,14 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   }, [activeV22Member, evaluateTabAccess]);
 
   const dispatchCommonFundServerWrite = useCallback(
-    async (record: ExpenseRecord): Promise<{ ok: boolean; message: string }> => {
+    async (
+      record: ExpenseRecord,
+    ): Promise<{
+      ok: boolean;
+      sheetFixedRowId?: string;
+      status?: ExpenseRecord['sheetWriteStatus'];
+      message: string;
+    }> => {
       if (!activeV22Member) {
         return { ok: false, message: 'Không xác định được tài khoản đang thực hiện.' };
       }
@@ -10486,7 +10627,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         const msg =
           'Khoản dự kiến chưa chi chỉ lưu tạm để theo dõi, không tự động ghi thành khoản chi thực tế vào Nhật ký quỹ.';
         notify('info', msg);
-        return { ok: true, message: msg };
+        return { ok: true, status: 'saved_local', message: msg };
       }
       if (record.sheetRetryLocked || record.sheetWriteStatus === 'needs_reconciliation') {
         const msg =
@@ -10633,6 +10774,11 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           }).catch(() => {});
         }
 
+        if (mode === 'live' && finalStatus === 'synced') {
+          // Đồng bộ lại ngay nguồn Google Sheets để màn hình đọc trực tiếp từ sổ gốc
+          void syncNineTabFinancialOverviewNow(true).catch(() => {});
+        }
+
         notify(
           finalStatus === 'synced'
             ? 'success'
@@ -10643,6 +10789,8 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         );
         return {
           ok: finalStatus === 'synced' || finalStatus === 'pending_sync',
+          sheetFixedRowId: data.sheetFixedRowId || record.sheetFixedRowId,
+          status: finalStatus,
           message: data.message || 'Hoàn tất.',
         };
       } catch (err) {
@@ -10656,7 +10804,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           sheetWriteError: msg,
         });
         notify('error', msg);
-        return { ok: false, message: msg };
+        return { ok: false, status: 'write_error', message: msg };
       }
     },
     [
@@ -10666,6 +10814,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       workspace,
       referenceDateISO,
       patchExpenseSheetState,
+      syncNineTabFinancialOverviewNow,
       notify,
     ],
   );
@@ -10806,7 +10955,17 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       }
 
       const writeRes = await dispatchCommonFundServerWrite(record);
-      return { ok: writeRes.ok, record, message: writeRes.message };
+      return {
+        ok: writeRes.ok,
+        record: {
+          ...record,
+          sheetFixedRowId: writeRes.sheetFixedRowId || record.sheetFixedRowId,
+          sheetWriteStatus: writeRes.status || record.sheetWriteStatus,
+        },
+        sheetFixedRowId: writeRes.sheetFixedRowId,
+        status: writeRes.status,
+        message: writeRes.message,
+      };
     },
     [
       dataIsolation.canWriteCommonFund,
@@ -10865,6 +11024,463 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       return { ok: true, message: `Đã cập nhật trạng thái chứng từ: ${nextStatus}` };
     },
     [canConfirmCommonFundVoucher, expenses, patchExpenseSheetState, notify],
+  );
+
+  const persistCommonFundProposal = useCallback(
+    async (proposal: CommonFundProposalRecord) => {
+      if (mode === 'live') {
+        await saveLiveCommonFundProposal(proposal);
+        setLiveCommonFundProposals((prev) => {
+          const exists = prev.some((p) => p.id === proposal.id);
+          return exists
+            ? prev.map((p) => (p.id === proposal.id ? proposal : p))
+            : [proposal, ...prev];
+        });
+      } else {
+        setDemoState((prev) => {
+          const list = prev.commonFundProposals ?? buildDemoCommonFundProposals(DEMO_REFERENCE_DATE);
+          const exists = list.some((p) => p.id === proposal.id);
+          return {
+            ...prev,
+            commonFundProposals: exists
+              ? list.map((p) => (p.id === proposal.id ? proposal : p))
+              : [proposal, ...list],
+          };
+        });
+      }
+    },
+    [mode],
+  );
+
+  const submitCommonFundProposal = useCallback(
+    async (input: {
+      rawChatMessage: string;
+      date: string;
+      entityId: string;
+      description: string;
+      amount: number;
+      expenseGroup: CommonFundExpenseGroup;
+      beneficiaryUnit: CommonFundBeneficiaryUnit;
+      vendor?: string;
+      note?: string;
+      voucherLink?: string;
+      hasReceiptAttachment?: boolean;
+      receiptFileName?: string;
+      alreadyPaidByEmployee: boolean;
+      requestedFundingMode?: 'personal_advance' | 'fund_cash';
+    }): Promise<{ ok: boolean; proposal?: CommonFundProposalRecord; message: string }> => {
+      if (!dataIsolation.canProposeCommonFund || !activeV22Member) {
+        const msg = 'Tài khoản chưa đủ điều kiện gửi đề xuất Quỹ chung.';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+      const amount = Math.round(Number(input.amount) || 0);
+      if (amount <= 0 || !input.description.trim()) {
+        const msg = 'Vui lòng cung cấp đủ nội dung chi và số tiền hợp lệ (> 0).';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+
+      const nowISO = new Date().toISOString();
+      const txDate = isValidCalendarDate(input.date) ? input.date : referenceDateISO;
+      const suffix = `${Date.now().toString(36).slice(-4)}${Math.random().toString(36).slice(2, 4)}`.toUpperCase();
+      const proposal: CommonFundProposalRecord = {
+        id: `cfp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        code: `DXQ-${txDate.slice(2, 7).replace('-', '')}-${suffix.slice(-4)}`,
+        requesterUid: activeV22Member.uid,
+        requesterEmail: activeV22Member.email,
+        requesterName: activeV22Member.displayName || currentUser.displayName,
+        rawChatMessage: input.rawChatMessage.trim().slice(0, 1500) || input.description.trim(),
+        date: txDate,
+        entityId: input.entityId || workspace.entities[0]?.id || 'KNA-HOLDINGS',
+        description: input.description.trim(),
+        amount,
+        expenseGroup: input.expenseGroup,
+        beneficiaryUnit: input.beneficiaryUnit,
+        vendor: input.vendor?.trim() || activeV22Member.displayName || currentUser.displayName,
+        note: input.note?.trim() || undefined,
+        voucherLink: input.voucherLink?.trim() || undefined,
+        hasReceiptAttachment: Boolean(input.hasReceiptAttachment),
+        receiptFileName: input.receiptFileName?.trim() || undefined,
+        requestedFundingMode:
+          input.requestedFundingMode ??
+          (input.alreadyPaidByEmployee ? 'personal_advance' : 'fund_cash'),
+        alreadyPaidByEmployee: Boolean(input.alreadyPaidByEmployee),
+        status: 'pending_review',
+        createdAt: nowISO,
+        updatedAt: nowISO,
+      };
+
+      await persistCommonFundProposal(proposal);
+
+      // Thông báo cho Chị A (FUND_MANAGER) và Root Admin/Admin có quyền duyệt Quỹ chung
+      const approvers = v22Members.filter((m) => {
+        if (m.status !== 'ACTIVE' || m.uid === activeV22Member.uid) return false;
+        const iso = resolveMemberDataIsolation(m);
+        return iso.canApproveCommonFund;
+      });
+      const recipientUids = Array.from(new Set(approvers.map((m) => m.uid)));
+      for (const uid of recipientUids) {
+        await pushIamNotification({
+          recipientUid: uid,
+          eventType: 'approval_pending',
+          title: `Đề xuất Quỹ chung mới · ${proposal.code}`,
+          summary: `${proposal.requesterName} đề xuất ${proposal.amount.toLocaleString('vi-VN')} ₫ — "${proposal.description}" (${
+            proposal.alreadyPaidByEmployee ? 'NV đã ứng trước' : 'Hỏi quỹ còn hay hết'
+          }).`,
+          priority: 'high',
+          targetTab: 'common_fund',
+          targetRecordId: proposal.id,
+        });
+      }
+
+      const msg = `Đã gửi đề xuất ${proposal.code} (${proposal.amount.toLocaleString('vi-VN')} ₫) tới Chị A duyệt và báo tình trạng quỹ.`;
+      notify('success', msg);
+      return { ok: true, proposal, message: msg };
+    },
+    [
+      dataIsolation.canProposeCommonFund,
+      activeV22Member,
+      currentUser.displayName,
+      referenceDateISO,
+      workspace.entities,
+      persistCommonFundProposal,
+      v22Members,
+      pushIamNotification,
+      notify,
+    ],
+  );
+
+  const reviewCommonFundProposal = useCallback(
+    async (input: {
+      proposalId: string;
+      decision: 'approve_personal_advance' | 'approve_fund_cash' | 'reject';
+      reviewNote?: string;
+      overrides?: {
+        date?: string;
+        entityId?: string;
+        description?: string;
+        amount?: number;
+        expenseGroup?: CommonFundExpenseGroup;
+        beneficiaryUnit?: CommonFundBeneficiaryUnit;
+        vendor?: string;
+        voucherLink?: string;
+        note?: string;
+        voucherStatus?: CommonFundVoucherStatus;
+      };
+    }): Promise<{
+      ok: boolean;
+      proposal?: CommonFundProposalRecord;
+      sheetFixedRowId?: string;
+      message: string;
+    }> => {
+      if (!dataIsolation.canApproveCommonFund || !activeV22Member) {
+        const msg = 'Chỉ phụ trách Quỹ chung (Chị A) hoặc Quản trị viên mới có quyền duyệt đề xuất Quỹ chung.';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+
+      const target = commonFundProposals.find((p) => p.id === input.proposalId);
+      if (!target) {
+        const msg = 'Không tìm thấy đề xuất Quỹ chung cần xử lý.';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+      if (target.status !== 'pending_review') {
+        const msg = `Đề xuất ${target.code} đã được xử lý trước đó.`;
+        notify('info', msg);
+        return { ok: false, proposal: target, message: msg };
+      }
+
+      const nowISO = new Date().toISOString();
+      const reviewNote = input.reviewNote?.trim() || undefined;
+
+      if (input.decision === 'reject') {
+        const updated: CommonFundProposalRecord = {
+          ...target,
+          status: 'rejected',
+          reviewNote: reviewNote || 'Chưa phù hợp quy định chi Quỹ chung.',
+          reviewedByUid: activeV22Member.uid,
+          reviewedByEmail: activeV22Member.email,
+          reviewedByName: activeV22Member.displayName || currentUser.displayName,
+          reviewedAt: nowISO,
+          updatedAt: nowISO,
+        };
+        await persistCommonFundProposal(updated);
+        if (target.requesterUid && target.requesterUid !== activeV22Member.uid) {
+          await pushIamNotification({
+            recipientUid: target.requesterUid,
+            eventType: 'approval_rejected',
+            title: `Từ chối đề xuất Quỹ chung ${target.code}`,
+            summary: `${updated.reviewedByName} đã từ chối khoản "${target.description}" (${target.amount.toLocaleString('vi-VN')} ₫). Lý do: ${updated.reviewNote}`,
+            priority: 'medium',
+            targetTab: 'common_fund',
+            targetRecordId: target.id,
+          });
+        }
+        const msg = `Đã từ chối đề xuất ${target.code} và thông báo cho ${target.requesterName}.`;
+        notify('info', msg);
+        return { ok: true, proposal: updated, message: msg };
+      }
+
+      // Duyệt & ghi trực tiếp vào Google Sheets (KNA_Quy_chi_chung · Nhật ký quỹ)
+      const isPersonalAdvance = input.decision === 'approve_personal_advance';
+      const fundAvailabilityNotice: CommonFundFundingNotice = isPersonalAdvance
+        ? 'fund_empty_advance_first'
+        : 'fund_available_pay_direct';
+      const mergedDate = input.overrides?.date || target.date;
+      const mergedEntityId = input.overrides?.entityId || target.entityId;
+      const mergedDescription = input.overrides?.description?.trim() || target.description;
+      const mergedAmount = Math.round(Number(input.overrides?.amount ?? target.amount) || 0);
+      const mergedGroup = input.overrides?.expenseGroup || target.expenseGroup;
+      const mergedUnit = input.overrides?.beneficiaryUnit || target.beneficiaryUnit;
+      const mergedVendor =
+        input.overrides?.vendor?.trim() ||
+        target.vendor ||
+        target.requesterName;
+      const mergedVoucherLink = input.overrides?.voucherLink?.trim() ?? target.voucherLink;
+      const mergedNote = [
+        input.overrides?.note?.trim() ?? target.note,
+        reviewNote ? `Chị A: ${reviewNote}` : '',
+        `Đề xuất ${target.code} (${target.requesterName})`,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+
+      const writeRes = await createCommonFundExpenseWithSheetSync({
+        date: mergedDate,
+        entityId: mergedEntityId,
+        operationKind: isPersonalAdvance ? 'personal_advance_expense' : 'actual_fund_expense',
+        txType: 'Chi',
+        expenseGroup: mergedGroup,
+        vendor: mergedVendor,
+        description: mergedDescription,
+        amount: mergedAmount,
+        paymentSource: isPersonalAdvance ? 'Ứng hộ cá nhân' : 'Tiền quỹ',
+        beneficiaryUnit: mergedUnit,
+        voucherLink: mergedVoucherLink,
+        voucherStatus: input.overrides?.voucherStatus ?? 'Chờ kiểm tra',
+        note: mergedNote,
+      });
+
+      const updated: CommonFundProposalRecord = {
+        ...target,
+        date: mergedDate,
+        entityId: mergedEntityId,
+        description: mergedDescription,
+        amount: mergedAmount,
+        expenseGroup: mergedGroup,
+        beneficiaryUnit: mergedUnit,
+        vendor: mergedVendor,
+        voucherLink: mergedVoucherLink,
+        status: isPersonalAdvance ? 'approved_personal_advance' : 'approved_fund_cash',
+        fundAvailabilityNotice,
+        reviewNote:
+          reviewNote ||
+          (isPersonalAdvance
+            ? 'Quỹ tạm hết — đã duyệt để nhân viên ứng trước, sẽ bù lại khi quỹ về.'
+            : 'Quỹ còn tiền — đã duyệt chi trực tiếp từ Tiền quỹ.'),
+        reviewedByUid: activeV22Member.uid,
+        reviewedByEmail: activeV22Member.email,
+        reviewedByName: activeV22Member.displayName || currentUser.displayName,
+        reviewedAt: nowISO,
+        linkedExpenseId: writeRes.record?.id,
+        sheetFixedRowId: writeRes.sheetFixedRowId || writeRes.record?.sheetFixedRowId,
+        sheetWriteStatus: writeRes.status || writeRes.record?.sheetWriteStatus,
+        updatedAt: nowISO,
+      };
+      await persistCommonFundProposal(updated);
+
+      if (target.requesterUid && target.requesterUid !== activeV22Member.uid) {
+        await pushIamNotification({
+          recipientUid: target.requesterUid,
+          eventType: 'approval_approved',
+          title: isPersonalAdvance
+            ? `Đã duyệt ${target.code} · Quỹ tạm hết (Ứng trước)`
+            : `Đã duyệt ${target.code} · Quỹ còn tiền (Chi quỹ)`,
+          summary: `${updated.reviewedByName}: ${updated.reviewNote}${
+            updated.sheetFixedRowId ? ` · Mã sổ ${updated.sheetFixedRowId}` : ''
+          }`,
+          priority: 'high',
+          targetTab: 'common_fund',
+          targetRecordId: target.id,
+        });
+      }
+
+      const msg = isPersonalAdvance
+        ? `Đã duyệt ${target.code} (Quỹ tạm hết · Nhân viên ứng trước) và ghi vào Nhật ký quỹ${
+            updated.sheetFixedRowId ? ` (${updated.sheetFixedRowId})` : ''
+          }.`
+        : `Đã duyệt ${target.code} (Quỹ còn tiền · Chi từ Tiền quỹ) và ghi vào Nhật ký quỹ${
+            updated.sheetFixedRowId ? ` (${updated.sheetFixedRowId})` : ''
+          }.`;
+      return {
+        ok: writeRes.ok,
+        proposal: updated,
+        sheetFixedRowId: updated.sheetFixedRowId,
+        message: writeRes.ok ? msg : `${msg} (${writeRes.message})`,
+      };
+    },
+    [
+      dataIsolation.canApproveCommonFund,
+      activeV22Member,
+      commonFundProposals,
+      currentUser.displayName,
+      persistCommonFundProposal,
+      pushIamNotification,
+      createCommonFundExpenseWithSheetSync,
+      notify,
+    ],
+  );
+
+  const reimburseCommonFundAdvances = useCallback(
+    async (
+      selections: BatchReimbursementSelectionItem[],
+      options?: {
+        reimbursementDate?: string;
+        note?: string;
+      },
+    ): Promise<{
+      ok: boolean;
+      succeededCount: number;
+      failedCount: number;
+      results: Array<{
+        fixedId: string;
+        ok: boolean;
+        reimbursementFixedId?: string;
+        message: string;
+      }>;
+      message: string;
+    }> => {
+      if (!dataIsolation.canApproveCommonFund || !activeV22Member) {
+        const msg = 'Chỉ phụ trách Quỹ chung (Chị A) hoặc Quản trị viên mới có quyền xác nhận bù ứng hộ.';
+        notify('error', msg);
+        return { ok: false, succeededCount: 0, failedCount: selections.length, results: [], message: msg };
+      }
+      if (!selections || selections.length === 0) {
+        const msg = 'Vui lòng tick chọn ít nhất 1 khoản nhân viên đã ứng trước cần hoàn.';
+        notify('error', msg);
+        return { ok: false, succeededCount: 0, failedCount: 0, results: [], message: msg };
+      }
+
+      const reimburseDate =
+        options?.reimbursementDate && isValidCalendarDate(options.reimbursementDate)
+          ? options.reimbursementDate
+          : referenceDateISO;
+      const results: Array<{
+        fixedId: string;
+        ok: boolean;
+        reimbursementFixedId?: string;
+        message: string;
+      }> = [];
+      let succeededCount = 0;
+      let failedCount = 0;
+
+      // Ghi tuần tự từng khoản để đảm bảo không tranh chấp slot Q-xxxxxx trên Google Sheets
+      for (const sel of selections) {
+        const cleanAmount = Math.round(Number(sel.amount) || 0);
+        if (cleanAmount <= 0) {
+          failedCount += 1;
+          results.push({
+            fixedId: sel.fixedId,
+            ok: false,
+            message: `Số tiền hoàn cho ${sel.fixedId} phải lớn hơn 0.`,
+          });
+          continue;
+        }
+        const desc = sel.description.toLowerCase().startsWith('bù ứng hộ')
+          ? sel.description
+          : `Bù ứng hộ (${sel.employeeOrVendor}): ${sel.description}`;
+        const writeRes = await createCommonFundExpenseWithSheetSync({
+          date: reimburseDate,
+          entityId: sel.entityId || workspace.entities[0]?.id || 'KNA-HOLDINGS',
+          operationKind: 'advance_reimbursement',
+          txType: 'Bù ứng hộ',
+          expenseGroup: sel.expenseGroup,
+          vendor: sel.employeeOrVendor,
+          description: desc,
+          amount: cleanAmount,
+          paymentSource: 'Tiền quỹ',
+          beneficiaryUnit: sel.beneficiaryUnit,
+          originalTxId: sel.fixedId,
+          voucherLink: sel.voucherLink,
+          voucherStatus: canConfirmCommonFundVoucher ? 'Đã xác nhận' : 'Chờ kiểm tra',
+          note: [sel.note, options?.note].filter(Boolean).join(' · ') || `Hoàn ứng cho ${sel.fixedId}`,
+        });
+
+        if (writeRes.ok) {
+          succeededCount += 1;
+          const nowISO = new Date().toISOString();
+          const linkedProposal = commonFundProposals.find(
+            (p) =>
+              (sel.linkedProposalId && p.id === sel.linkedProposalId) ||
+              (p.sheetFixedRowId && p.sheetFixedRowId === sel.fixedId),
+          );
+          if (linkedProposal) {
+            await persistCommonFundProposal({
+              ...linkedProposal,
+              status: 'reimbursed',
+              reimbursementExpenseId: writeRes.record?.id,
+              reimbursementSheetFixedRowId:
+                writeRes.sheetFixedRowId || writeRes.record?.sheetFixedRowId,
+              reimbursedAt: nowISO,
+              updatedAt: nowISO,
+            });
+          }
+          const notifyUid = sel.requesterUid || linkedProposal?.requesterUid;
+          if (notifyUid && notifyUid !== activeV22Member.uid) {
+            await pushIamNotification({
+              recipientUid: notifyUid,
+              eventType: 'approval_approved',
+              title: `Quỹ đã hoàn ứng ${cleanAmount.toLocaleString('vi-VN')} ₫`,
+              summary: `Chị A đã xác nhận bù ứng hộ cho khoản "${sel.description}" (gốc ${sel.fixedId}${
+                writeRes.sheetFixedRowId ? ` → bút toán ${writeRes.sheetFixedRowId}` : ''
+              }).`,
+              priority: 'medium',
+              targetTab: 'common_fund',
+              targetRecordId: linkedProposal?.id,
+            });
+          }
+          results.push({
+            fixedId: sel.fixedId,
+            ok: true,
+            reimbursementFixedId: writeRes.sheetFixedRowId || writeRes.record?.sheetFixedRowId,
+            message: writeRes.message,
+          });
+        } else {
+          failedCount += 1;
+          results.push({
+            fixedId: sel.fixedId,
+            ok: false,
+            message: writeRes.message,
+          });
+        }
+      }
+
+      const summaryMsg =
+        failedCount === 0
+          ? `Đã hoàn ứng thành công ${succeededCount}/${selections.length} khoản và ghi nhận Bù ứng hộ vào Nhật ký quỹ.`
+          : `Hoàn tất ${succeededCount}/${selections.length} khoản bù ứng hộ (${failedCount} khoản lỗi cần kiểm tra lại).`;
+      notify(failedCount === 0 ? 'success' : 'error', summaryMsg);
+      return {
+        ok: failedCount === 0,
+        succeededCount,
+        failedCount,
+        results,
+        message: summaryMsg,
+      };
+    },
+    [
+      dataIsolation.canApproveCommonFund,
+      activeV22Member,
+      referenceDateISO,
+      workspace.entities,
+      createCommonFundExpenseWithSheetSync,
+      commonFundProposals,
+      persistCommonFundProposal,
+      pushIamNotification,
+      notify,
+    ],
   );
 
   const patchInvestmentSheetState = useCallback(
@@ -11270,6 +11886,10 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     retryCommonFundSheetWrite,
     canConfirmCommonFundVoucher,
     updateCommonFundVoucherStatus,
+    commonFundProposals,
+    submitCommonFundProposal,
+    reviewCommonFundProposal,
+    reimburseCommonFundAdvances,
     createInvestmentWithSheetSync,
     retryInvestmentSheetWrite,
     createApprovalRequest,

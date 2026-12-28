@@ -2629,6 +2629,44 @@ export async function reserveLiveSheetRowWithTransaction(params: {
   }
 }
 
+export function subscribeLiveCommonFundProposals(params: {
+  canReadAll: boolean;
+  requesterUid: string;
+  onProposals: (items: import('../domain/commonFundChat.ts').CommonFundProposalRecord[]) => void;
+}): () => void {
+  const { canReadAll, requesterUid, onProposals } = params;
+  const colRef = collection(db, 'common_fund_proposals');
+  const q = canReadAll
+    ? query(colRef, orderBy('updatedAt', 'desc'), limit(200))
+    : query(colRef, where('requesterUid', '==', requesterUid), limit(100));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => d.data() as import('../domain/commonFundChat.ts').CommonFundProposalRecord)
+        .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+      onProposals(items);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'common_fund_proposals');
+    },
+  );
+}
+
+export async function saveLiveCommonFundProposal(
+  record: import('../domain/commonFundChat.ts').CommonFundProposalRecord,
+): Promise<void> {
+  try {
+    await setDoc(doc(db, 'common_fund_proposals', record.id), stripUndefined(record), {
+      merge: true,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `common_fund_proposals/${record.id}`);
+  }
+}
+
+
 
 
 

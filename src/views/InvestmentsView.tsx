@@ -12,6 +12,8 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import {
+  Area,
+  ComposedChart,
   Bar,
   BarChart,
   CartesianGrid,
@@ -24,13 +26,14 @@ import {
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
-  Treemap,
   XAxis,
   YAxis,
 } from 'recharts';
 import { DataCompletenessBanner } from '../components/DataCompletenessBanner.tsx';
 import { InfoTooltip } from '../components/InfoTooltip.tsx';
 import { SheetSyncStatusBadge } from '../components/SheetSyncStatusBadge.tsx';
+import { StockCharts } from '../components/charts/StockCharts.tsx';
+import { Fill, Sparkline } from '../components/charts/ChartKit.tsx';
 import {
   Button,
   KNA_CHART_COLORS,
@@ -67,76 +70,8 @@ type InvestmentSubTab =
   | 'closing_prices'
   | 'accounts';
 
-interface TreemapTileProps {
-  x?: number;
-  y?: number;
-  width?: number;
-  height?: number;
-  index?: number;
-  name?: string;
-  weightPct?: number;
-  unrealizedPnLPct?: number | null;
-}
-
-function StockTreemapTile(props: TreemapTileProps) {
-  const {
-    x = 0,
-    y = 0,
-    width = 0,
-    height = 0,
-    index = 0,
-    name = '',
-    weightPct = 0,
-    unrealizedPnLPct = null,
-  } = props;
-  if (width <= 6 || height <= 6) return null;
-  const fill = KNA_CHART_SERIES_PALETTE[index % KNA_CHART_SERIES_PALETTE.length];
-  const showDetails = width >= 72 && height >= 46;
-  return (
-    <g>
-      <rect
-        x={x + 1}
-        y={y + 1}
-        width={Math.max(0, width - 2)}
-        height={Math.max(0, height - 2)}
-        rx={6}
-        fill={fill}
-        stroke="#FFFFFF"
-        strokeWidth={2}
-      />
-      {width >= 42 && height >= 26 && (
-        <text
-          x={x + 10}
-          y={y + 20}
-          fill="#FFFFFF"
-          fontSize={13}
-          fontWeight={700}
-          fontFamily="JetBrains Mono, monospace"
-        >
-          {name}
-        </text>
-      )}
-      {showDetails && (
-        <>
-          <text
-            x={x + 10}
-            y={y + 37}
-            fill="#E0F2FE"
-            fontSize={11}
-            fontFamily="JetBrains Mono, monospace"
-          >
-            {weightPct.toFixed(1)}%
-            {unrealizedPnLPct !== null
-              ? ` · ${unrealizedPnLPct >= 0 ? '+' : ''}${unrealizedPnLPct}%`
-              : ''}
-          </text>
-        </>
-      )}
-    </g>
-  );
-}
-
 export default function InvestmentsView() {
+  const navFill = React.useId();
   const {
     workspace,
     investments,
@@ -565,9 +500,12 @@ export default function InvestmentsView() {
               content="Tính theo giá đóng cửa thực tế từ Google Sheets (tab Giá đóng cửa). Không cộng vào Tiền khả dụng."
             />
           </div>
-          <p className="text-xl font-bold font-mono tabular-nums text-[#232B78]">
-            {formatVND(portfolio.totalMarketValue, true)}
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <p className="text-xl font-bold font-mono tabular-nums text-[#232B78]">
+              {formatVND(portfolio.totalMarketValue, true)}
+            </p>
+            <Sparkline values={portfolio.historySeries.map(d => d.marketValue)} label="Lịch sử giá trị danh mục" />
+          </div>
           <p className="text-xs text-[#64748B]">
             {portfolio.valuedPositionCount}/{portfolio.holdings.length} mã đã có giá đóng cửa
           </p>
@@ -671,7 +609,8 @@ export default function InvestmentsView() {
               ) : (
                 <div className="h-[240px] w-full">
                   <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={portfolio.historySeries} margin={{ top: 8, right: 12, left: 4, bottom: 4 }}>
+                    <ComposedChart data={portfolio.historySeries} margin={{ top: 8, right: 12, left: 4, bottom: 4 }}>
+                      <defs><Fill id={navFill} color={KNA_CHART_COLORS.inflow} /></defs>
                       <CartesianGrid {...KNA_CHART_GRID_PROPS} />
                       <XAxis dataKey="label" tick={KNA_CHART_XAXIS_TICK} axisLine={{ stroke: '#DCE2F2' }} tickLine={false} />
                       <YAxis
@@ -686,8 +625,10 @@ export default function InvestmentsView() {
                         contentStyle={KNA_CHART_TOOLTIP_CONTENT_STYLE}
                       />
                       <Legend wrapperStyle={{ fontSize: 12 }} />
-                      <Line
-                        type="monotone"
+                      <Area
+                        fill={'url(#' + navFill + ')'}
+                        fillOpacity={1}
+                        type="linear"
                         dataKey="marketValue"
                         name="Giá trị thị trường"
                         stroke={KNA_CHART_COLORS.inflowDeep}
@@ -695,7 +636,7 @@ export default function InvestmentsView() {
                         dot={{ r: 3.5 }}
                       />
                       <Line
-                        type="monotone"
+                        type="linear"
                         dataKey="costBasis"
                         name="Tổng giá vốn"
                         stroke={KNA_CHART_COLORS.balance}
@@ -703,7 +644,7 @@ export default function InvestmentsView() {
                         strokeDasharray="5 4"
                         dot={{ r: 3 }}
                       />
-                    </LineChart>
+                    </ComposedChart>
                   </ResponsiveContainer>
                 </div>
               )}
@@ -766,94 +707,7 @@ export default function InvestmentsView() {
 
           {/* Hàng biểu đồ 2: Đóng góp lãi/lỗ từng mã + Treemap tỷ trọng cổ phiếu */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <article className="bg-white rounded-xl border border-[#DCE2F2] p-5 space-y-3">
-              <div>
-                <h2 className="text-base font-semibold text-[#232B78]">
-                  Đóng góp lãi / lỗ từng mã cổ phiếu
-                </h2>
-                <p className="text-xs text-[#475569] mt-0.5">
-                  Tổng hợp lãi/lỗ chưa chốt, đã chốt và cổ tức tiền mặt của từng mã.
-                </p>
-              </div>
-              {portfolio.pnlContribution.length === 0 ? (
-                <div className="h-[240px] flex items-center justify-center text-sm text-[#64748B] bg-[#F7F9FC] rounded-lg">
-                  Chưa có giao dịch cổ phiếu nào trong phạm vi đang lọc.
-                </div>
-              ) : (
-                <div className="h-[240px] w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart
-                      data={portfolio.pnlContribution.slice(0, 8)}
-                      layout="vertical"
-                      margin={{ top: 4, right: 16, left: 8, bottom: 4 }}
-                    >
-                      <CartesianGrid {...KNA_CHART_GRID_PROPS} />
-                      <XAxis
-                        type="number"
-                        tick={KNA_CHART_XAXIS_TICK}
-                        tickFormatter={(v: number) => formatVND(v, true)}
-                        axisLine={{ stroke: '#DCE2F2' }}
-                        tickLine={false}
-                      />
-                      <YAxis
-                        type="category"
-                        dataKey="ticker"
-                        width={68}
-                        tick={KNA_CHART_YAXIS_TICK}
-                        axisLine={false}
-                        tickLine={false}
-                      />
-                      <Tooltip
-                        formatter={(val: unknown) => [formatVND(Number(val) || 0), 'Tổng lãi / lỗ']}
-                        contentStyle={KNA_CHART_TOOLTIP_CONTENT_STYLE}
-                      />
-                      <ReferenceLine x={0} stroke="#94A3B8" />
-                      <Bar dataKey="totalPnL" name="Tổng đóng góp P&L" radius={[4, 4, 4, 4]} barSize={18}>
-                        {portfolio.pnlContribution.slice(0, 8).map((row) => (
-                          <Cell key={row.ticker} fill={row.totalPnL >= 0 ? '#15803D' : '#DC2626'} />
-                        ))}
-                      </Bar>
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              )}
-            </article>
-
-            <article className="bg-white rounded-xl border border-[#DCE2F2] p-5 space-y-3">
-              <div>
-                <h2 className="text-base font-semibold text-[#232B78]">
-                  Treemap tỷ trọng cổ phiếu
-                </h2>
-                <p className="text-xs text-[#475569] mt-0.5">
-                  Diện tích ô tương ứng tỷ trọng giá trị thị trường của từng mã trong danh mục cổ phiếu.
-                </p>
-              </div>
-              {portfolio.treemapNodes.length === 0 ? (
-                <div className="h-[240px] flex items-center justify-center text-sm text-[#64748B] bg-[#F7F9FC] rounded-lg">
-                  Chưa có cổ phiếu đang nắm giữ.
-                </div>
-              ) : (
-                <div className="h-[240px] w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <Treemap
-                      data={portfolio.treemapNodes}
-                      dataKey="size"
-                      aspectRatio={4 / 3}
-                      stroke="#FFFFFF"
-                      content={<StockTreemapTile />}
-                    >
-                      <Tooltip
-                        formatter={(val: unknown, _name: unknown, item) => [
-                          `${formatVND(Number(val) || 0)} (${item?.payload?.weightPct ?? 0}%)`,
-                          String(item?.payload?.name || ''),
-                        ]}
-                        contentStyle={KNA_CHART_TOOLTIP_CONTENT_STYLE}
-                      />
-                    </Treemap>
-                  </ResponsiveContainer>
-                </div>
-              )}
-            </article>
+            <StockCharts portfolio={portfolio} />
           </div>
 
           {/* Hàng biểu đồ 3: Cơ cấu ngành + Lịch đáo hạn tiền gửi có kỳ hạn */}

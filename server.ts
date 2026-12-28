@@ -32,6 +32,8 @@ import {
 } from './src/server/syncOrchestrator.ts';
 import type { QuickEntryDraft, QuickEntryMode } from './src/domain/quickEntryParser.ts';
 import { parseQuickEntryWithGeminiHybrid } from './src/server/quickEntryAi.ts';
+import type { CommonFundChatDraft } from './src/domain/commonFundChat.ts';
+import { parseCommonFundChatWithGeminiHybrid } from './src/server/commonFundChatAi.ts';
 import {
   generateExecutiveReportNarrative,
   type ExecutiveNarrativeInput,
@@ -1442,6 +1444,95 @@ export function createApiApp() {
       return;
     }
     res.json({ ok: true, requestId: res.locals.requestId, result: found });
+  });
+
+  /**
+   * Phân tích đoạn chat tự nhiên (kèm ảnh hóa đơn tùy chọn) cho Quỹ chi chung bằng Gemini Interactions API
+   * (gemini-helium, server-side) kết hợp bộ quy tắc chuẩn 6 nhóm chi & 9 đơn vị của KNA_Quy_chi_chung.
+   */
+  app.post('/api/common-fund/parse-chat', async (req: Request, res: Response) => {
+    try {
+      const body = req.body as {
+        message?: string;
+        imageBase64?: string | null;
+        imageMimeType?: string | null;
+        currentDraft?: CommonFundChatDraft | null;
+        entities?: WorkspaceConfig['entities'];
+        referenceDateISO?: string;
+        defaultEntityId?: string;
+        actorName?: string;
+        currentFundBalanceVnd?: number | null;
+      };
+
+      const message = typeof body?.message === 'string' ? body.message.trim() : '';
+      const hasImage = typeof body?.imageBase64 === 'string' && body.imageBase64.trim().length > 20;
+      if (!message && !hasImage) {
+        res.status(400).json({
+          ok: false,
+          requestId: res.locals.requestId,
+          error: 'Vui lòng nhập nội dung chat hoặc đính kèm ảnh hóa đơn để phân tích.',
+        });
+        return;
+      }
+
+      if (message.length > 2000) {
+        res.status(400).json({
+          ok: false,
+          requestId: res.locals.requestId,
+          error: 'Nội dung tin nhắn quá dài (tối đa 2.000 ký tự).',
+        });
+        return;
+      }
+
+      if (hasImage && body.imageBase64!.length > 6 * 1024 * 1024) {
+        res.status(400).json({
+          ok: false,
+          requestId: res.locals.requestId,
+          error: 'Ảnh hóa đơn vượt quá dung lượng cho phép (tối đa ~4MB).',
+        });
+        return;
+      }
+
+      const entities = Array.isArray(body?.entities) ? body.entities : [];
+      const referenceDateISO =
+        typeof body?.referenceDateISO === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.referenceDateISO)
+          ? body.referenceDateISO
+          : new Date().toISOString().slice(0, 10);
+      const defaultEntityId =
+        typeof body?.defaultEntityId === 'string' && body.defaultEntityId.trim()
+          ? body.defaultEntityId.trim()
+          : entities[0]?.id || 'KNA-HOLDINGS';
+
+      const result = await parseCommonFundChatWithGeminiHybrid({
+        message: message || 'Trích xuất thông tin khoản chi từ ảnh hóa đơn đính kèm',
+        imageBase64: hasImage ? body.imageBase64 : null,
+        imageMimeType: hasImage ? body.imageMimeType ?? 'image/jpeg' : null,
+        currentDraft: body?.currentDraft ?? null,
+        entities,
+        referenceDateISO,
+        defaultEntityId,
+        actorName: typeof body?.actorName === 'string' ? body.actorName.trim().slice(0, 100) : undefined,
+        currentFundBalanceVnd:
+          typeof body?.currentFundBalanceVnd === 'number' && Number.isFinite(body.currentFundBalanceVnd)
+            ? body.currentFundBalanceVnd
+            : null,
+      });
+
+      res.json({
+        ok: true,
+        requestId: res.locals.requestId,
+        result,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        requestId: res.locals.requestId,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Không thể phân tích nội dung chat Quỹ chung lúc này.',
+      });
+    }
   });
 
   return { app };

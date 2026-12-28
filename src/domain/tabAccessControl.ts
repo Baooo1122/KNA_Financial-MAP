@@ -145,7 +145,7 @@ export const SIDEBAR_TAB_DEFINITIONS: readonly SidebarTabDefinition[] = [
       'Quản lý quỹ chi chung, ghi nhận chi tiêu trực tiếp về tab Nhật ký quỹ (KNA_Quy_chi_chung) và theo dõi đồng bộ.',
     primaryModule: 'common_fund',
     mappedModules: ['common_fund'],
-    supportedActions: ['view', 'create', 'edit', 'reconcile', 'export'],
+    supportedActions: ['view', 'create', 'edit', 'approve', 'reconcile', 'export'],
   },
   {
     id: 'project_control',
@@ -666,6 +666,10 @@ export interface MemberDataIsolationFlags {
   /** Quyền đọc & ghi Quỹ chi chung (KNA_Quy_chi_chung) */
   canReadCommonFund: boolean;
   canWriteCommonFund: boolean;
+  /** Quyền nhân viên gửi đề xuất chi Quỹ chung qua thanh chat */
+  canProposeCommonFund: boolean;
+  /** Quyền chị A (Quản lý quỹ) / Root Admin duyệt đề xuất, báo trạng thái quỹ và tick bù ứng hộ */
+  canApproveCommonFund: boolean;
   /** Quyền đọc & ghi Đầu tư tài chính (KNA_Dau_tu) */
   canReadInvestments: boolean;
   canWriteInvestments: boolean;
@@ -689,6 +693,8 @@ export function resolveMemberDataIsolation(
       canReadBankLedgers: false,
       canReadCommonFund: false,
       canWriteCommonFund: false,
+      canProposeCommonFund: false,
+      canApproveCommonFund: false,
       canReadInvestments: false,
       canWriteInvestments: false,
       canReadOperatingExpenses: false,
@@ -706,6 +712,8 @@ export function resolveMemberDataIsolation(
       canReadBankLedgers: false,
       canReadCommonFund: false,
       canWriteCommonFund: false,
+      canProposeCommonFund: false,
+      canApproveCommonFund: false,
       canReadInvestments: false,
       canWriteInvestments: false,
       canReadOperatingExpenses: false,
@@ -725,6 +733,8 @@ export function resolveMemberDataIsolation(
       canReadBankLedgers: true,
       canReadCommonFund: true,
       canWriteCommonFund: true,
+      canProposeCommonFund: true,
+      canApproveCommonFund: true,
       canReadInvestments: true,
       canWriteInvestments: true,
       canReadOperatingExpenses: true,
@@ -761,6 +771,16 @@ export function resolveMemberDataIsolation(
   const canWriteCommonFund =
     canReadCommonFund &&
     (hasModuleActionPermission(eff, 'common_fund', 'create') ||
+      hasModuleActionPermission(eff, 'common_fund', 'edit'));
+
+  const canProposeCommonFund = eff.isActive;
+
+  const canApproveCommonFund =
+    canReadCommonFund &&
+    (member.roles.includes('FUND_MANAGER') ||
+      member.roles.includes('ADMINISTRATOR') ||
+      hasModuleActionPermission(eff, 'common_fund', 'approve') ||
+      hasModuleActionPermission(eff, 'common_fund', 'reconcile') ||
       hasModuleActionPermission(eff, 'common_fund', 'edit'));
 
   const canReadInvestments =
@@ -800,6 +820,8 @@ export function resolveMemberDataIsolation(
     canReadBankLedgers,
     canReadCommonFund,
     canWriteCommonFund,
+    canProposeCommonFund,
+    canApproveCommonFund,
     canReadInvestments,
     canWriteInvestments,
     canReadOperatingExpenses,
