@@ -1,16 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Bell,
   Briefcase,
   CheckCircle2,
   ClipboardList,
   Clock,
+  Eye,
+  EyeOff,
   KeyRound,
   MessageSquarePlus,
   ShieldCheck,
   UserCircle2,
 } from 'lucide-react';
-import { Card, PageHeader, SegmentedTabs } from '../design-system/index.ts';
+import { Button, Card, PageHeader, SegmentedTabs } from '../design-system/index.ts';
 import { useFinance } from '../context/FinanceContext.tsx';
 import { formatVND } from '../domain/engine.ts';
 import {
@@ -30,9 +33,10 @@ type WorkspaceSubTab =
 
 const MEMBER_STATUS_VI: Record<string, string> = {
   ACTIVE: 'Đang hoạt động',
-  INVITED: 'Đã gửi lời mời',
+  PENDING_ACTIVATION: 'Chờ kích hoạt',
+  INVITED: 'Chờ kích hoạt',
   PENDING: 'Chờ duyệt',
-  SUSPENDED: 'Tạm khóa',
+  SUSPENDED: 'Đã khóa',
   REVOKED: 'Đã thu hồi quyền',
   EXPIRED: 'Hết hạn truy cập',
   REJECTED: 'Đã từ chối',
@@ -53,8 +57,10 @@ const APPROVAL_STATUS_VI: Record<string, string> = {
 
 export default function PersonalWorkspaceView() {
   const {
+    mode,
     workspace,
     activeV22Member,
+    liveAuthProvider,
     effectivePermissions,
     v22ApprovalRequests,
     v22Notifications,
@@ -64,10 +70,20 @@ export default function PersonalWorkspaceView() {
     setActiveTab,
     personalWorkspaceInitialSubTab,
     clearPersonalWorkspaceInitialSubTab,
+    changeMyPassword,
   } = useFinance();
 
   const [subTab, setSubTab] = useState<WorkspaceSubTab>(
     personalWorkspaceInitialSubTab ?? 'profile',
+  );
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showCurrentPw, setShowCurrentPw] = useState(false);
+  const [showNewPw, setShowNewPw] = useState(false);
+  const [changingPw, setChangingPw] = useState(false);
+  const [pwFeedback, setPwFeedback] = useState<{ tone: 'error' | 'success'; message: string } | null>(
+    null,
   );
 
   useEffect(() => {
@@ -183,54 +199,208 @@ export default function PersonalWorkspaceView() {
       />
 
       {subTab === 'profile' && (
-        <div className="bg-white rounded-xl border border-[#DCE2F2] p-6 grid grid-cols-1 md:grid-cols-2 gap-5 text-xs">
-          <div className="space-y-2.5">
-            <h2 className="text-sm font-semibold text-[#232B78]">Định danh tài khoản KNA Group</h2>
-            <p><span className="text-[#6B7280]">Họ và tên:</span> <strong>{activeV22Member.displayName}</strong></p>
-            <p><span className="text-[#6B7280]">Email Google:</span> <strong className="font-mono">{activeV22Member.email}</strong></p>
-            <p><span className="text-[#6B7280]">Định danh chính (UID):</span> <strong className="font-mono">{activeV22Member.uid}</strong></p>
-            <p><span className="text-[#6B7280]">Phòng ban:</span> <strong>{activeV22Member.department}</strong></p>
-            <p><span className="text-[#6B7280]">Chức danh:</span> <strong>{activeV22Member.title}</strong></p>
+        <div className="space-y-4">
+          <div className="bg-white rounded-xl border border-[#DCE2F2] p-6 grid grid-cols-1 md:grid-cols-2 gap-5 text-xs">
+            <div className="space-y-2.5">
+              <h2 className="text-sm font-semibold text-[#232B78]">Định danh tài khoản KNA Group</h2>
+              <p><span className="text-[#6B7280]">Họ và tên:</span> <strong>{activeV22Member.displayName}</strong></p>
+              <p><span className="text-[#6B7280]">Email đăng nhập:</span> <strong className="font-mono">{activeV22Member.email}</strong></p>
+              <p>
+                <span className="text-[#6B7280]">Phương thức xác thực:</span>{' '}
+                <strong>
+                  {activeV22Member.roles.includes('ROOT_ADMIN') || liveAuthProvider === 'google'
+                    ? 'Google Sign-in (Quản trị viên)'
+                    : 'Email & mật khẩu website'}
+                </strong>
+              </p>
+              <p><span className="text-[#6B7280]">Phòng ban:</span> <strong>{activeV22Member.department}</strong></p>
+              <p><span className="text-[#6B7280]">Chức danh:</span> <strong>{activeV22Member.title}</strong></p>
+            </div>
+            <div className="space-y-2.5">
+              <h2 className="text-sm font-semibold text-[#232B78]">Trạng thái &amp; Phạm vi hiệu lực</h2>
+              <p>
+                <span className="text-[#6B7280]">Trạng thái thành viên:</span>{' '}
+                <strong className="text-[#047857]">
+                  {MEMBER_STATUS_VI[activeV22Member.status] ?? activeV22Member.status}
+                </strong>
+              </p>
+              <p>
+                <span className="text-[#6B7280]">Vai trò hiện tại:</span>{' '}
+                <strong>
+                  {activeV22Member.roles.map((r) => IAM_ROLE_DEFINITIONS[r]?.nameVi ?? r).join(', ')}
+                </strong>
+              </p>
+              <p>
+                <span className="text-[#6B7280]">Phạm vi pháp nhân:</span>{' '}
+                <strong>
+                  {effectivePermissions.allEntitiesAllowed
+                    ? 'Toàn hệ thống KNA Group'
+                    : effectivePermissions.allowedEntityIds
+                        .map((id) => workspace.entities.find((e) => e.id === id)?.shortName ?? id)
+                        .join(', ') || 'Chưa gán pháp nhân'}
+                </strong>
+              </p>
+              <p>
+                <span className="text-[#6B7280]">Quyền xuất dữ liệu (CSV / PDF):</span>{' '}
+                <strong>{effectivePermissions.canExportData ? 'Được phép' : 'Bị hạn chế'}</strong>
+              </p>
+              <p>
+                <span className="text-[#6B7280]">Thẩm quyền phê duyệt tài chính:</span>{' '}
+                <strong>
+                  {effectivePermissions.allowedMap.approval_center?.includes('approve') &&
+                  activeV22Member.roles.some((r) => r === 'EXECUTIVE' || r === 'FINANCE_MANAGER')
+                    ? effectivePermissions.approvalLimitVnd
+                      ? `Có · Hạn mức ${formatVND(effectivePermissions.approvalLimitVnd)}`
+                      : 'Có · Theo chính sách phê duyệt'
+                    : 'Không'}
+                </strong>
+              </p>
+            </div>
           </div>
-          <div className="space-y-2.5">
-            <h2 className="text-sm font-semibold text-[#232B78]">Trạng thái &amp; Phạm vi hiệu lực</h2>
-            <p>
-              <span className="text-[#6B7280]">Trạng thái thành viên:</span>{' '}
-              <span className="px-2 py-0.5 rounded bg-[#ECFDF5] text-[#047857] font-semibold">
-                {MEMBER_STATUS_VI[activeV22Member.status] ?? activeV22Member.status}
-              </span>
-            </p>
-            <p>
-              <span className="text-[#6B7280]">Vai trò hiện tại:</span>{' '}
-              <strong>
-                {activeV22Member.roles.map((r) => IAM_ROLE_DEFINITIONS[r]?.nameVi ?? r).join(', ')}
-              </strong>
-            </p>
-            <p>
-              <span className="text-[#6B7280]">Phạm vi pháp nhân:</span>{' '}
-              <strong>
-                {effectivePermissions.allEntitiesAllowed
-                  ? 'Toàn hệ thống KNA Group'
-                  : effectivePermissions.allowedEntityIds
-                      .map((id) => workspace.entities.find((e) => e.id === id)?.shortName ?? id)
-                      .join(', ') || 'Chưa gán pháp nhân'}
-              </strong>
-            </p>
-            <p>
-              <span className="text-[#6B7280]">Quyền xuất dữ liệu (CSV / PDF):</span>{' '}
-              <strong>{effectivePermissions.canExportData ? 'Được phép' : 'Bị hạn chế'}</strong>
-            </p>
-            <p>
-              <span className="text-[#6B7280]">Thẩm quyền phê duyệt tài chính:</span>{' '}
-              <strong>
-                {effectivePermissions.allowedMap.approval_center?.includes('approve') &&
-                activeV22Member.roles.some((r) => r === 'EXECUTIVE' || r === 'FINANCE_MANAGER')
-                  ? effectivePermissions.approvalLimitVnd
-                    ? `Có · Hạn mức ${formatVND(effectivePermissions.approvalLimitVnd)}`
-                    : 'Có · Theo chính sách phê duyệt'
-                  : 'Không'}
-              </strong>
-            </p>
+
+          <div className="bg-white rounded-xl border border-[#DCE2F2] p-6 space-y-4 text-xs">
+            <div className="flex items-start justify-between gap-3 border-b border-[#E6EBF7] pb-3">
+              <div>
+                <h2 className="text-sm font-semibold text-[#232B78] flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-[#1577AA]" />
+                  Bảo mật &amp; Đổi mật khẩu cá nhân
+                </h2>
+                <p className="text-[#64748B] mt-0.5">
+                  Mật khẩu website hoàn toàn độc lập với mật khẩu Gmail cá nhân của bạn.
+                </p>
+              </div>
+            </div>
+
+            {activeV22Member.roles.includes('ROOT_ADMIN') ||
+            (mode === 'live' && liveAuthProvider === 'google') ? (
+              <p className="text-[#475569] leading-relaxed">
+                Tài khoản này đang đăng nhập qua <strong>Google Sign-in</strong>. Mật khẩu và xác thực 2 bước được quản lý trực tiếp trong tài khoản Google của bạn.
+              </p>
+            ) : (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (changingPw) return;
+                  setPwFeedback(null);
+                  if (newPassword !== confirmPassword) {
+                    setPwFeedback({
+                      tone: 'error',
+                      message: 'Mật khẩu xác nhận không khớp với mật khẩu mới.',
+                    });
+                    return;
+                  }
+                  setChangingPw(true);
+                  try {
+                    const res = await changeMyPassword({ currentPassword, newPassword, confirmPassword });
+                    if (res.ok) {
+                      setPwFeedback({ tone: 'success', message: res.message });
+                      setCurrentPassword('');
+                      setNewPassword('');
+                      setConfirmPassword('');
+                    } else {
+                      setPwFeedback({ tone: 'error', message: res.message });
+                    }
+                  } finally {
+                    setChangingPw(false);
+                  }
+                }}
+                className="space-y-3.5 max-w-lg"
+              >
+                {pwFeedback && (
+                  <div
+                    role={pwFeedback.tone === 'error' ? 'alert' : 'status'}
+                    className={`rounded-lg border px-3.5 py-2.5 flex items-start gap-2 ${
+                      pwFeedback.tone === 'error'
+                        ? 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+                        : 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'
+                    }`}
+                  >
+                    {pwFeedback.tone === 'error' ? (
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#DC2626]" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#059669]" />
+                    )}
+                    <span>{pwFeedback.message}</span>
+                  </div>
+                )}
+
+                <div className="space-y-1">
+                  <label htmlFor="profile-curr-pw" className="block font-semibold text-[#1E293B]">
+                    Mật khẩu hiện tại
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="profile-curr-pw"
+                      type={showCurrentPw ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      required
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      className="w-full px-3 pr-10 py-2 rounded-lg border border-[#CBD5E1] text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowCurrentPw((v) => !v)}
+                      aria-label={showCurrentPw ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#232B78] cursor-pointer"
+                    >
+                      {showCurrentPw ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label htmlFor="profile-new-pw" className="block font-semibold text-[#1E293B]">
+                      Mật khẩu mới
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="profile-new-pw"
+                        type={showNewPw ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        required
+                        minLength={8}
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        placeholder="Tối thiểu 8 ký tự"
+                        className="w-full px-3 pr-10 py-2 rounded-lg border border-[#CBD5E1] text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowNewPw((v) => !v)}
+                        aria-label={showNewPw ? 'Ẩn mật khẩu mới' : 'Hiện mật khẩu mới'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#232B78] cursor-pointer"
+                      >
+                        {showNewPw ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="profile-confirm-pw" className="block font-semibold text-[#1E293B]">
+                      Xác nhận mật khẩu mới
+                    </label>
+                    <input
+                      id="profile-confirm-pw"
+                      type={showNewPw ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      required
+                      minLength={8}
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Nhập lại mật khẩu mới"
+                      className="w-full px-3 py-2 rounded-lg border border-[#CBD5E1] text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-1">
+                  <Button type="submit" variant="primary" size="md" disabled={changingPw}>
+                    {changingPw ? 'Đang đổi mật khẩu...' : 'Cập nhật mật khẩu cá nhân'}
+                  </Button>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}

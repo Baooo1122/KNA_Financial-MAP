@@ -180,8 +180,42 @@ export async function ensureLiveUserAndWorkspace(params: {
     } catch {
       return {
         allowed: false,
-        reason: `Email ${email} chưa có quyền truy cập (Lớp 2: Ứng dụng & Firestore). Vui lòng liên hệ quản trị viên (${PRODUCTION_ADMIN_EMAIL}) để thêm email vào danh sách cho phép.`,
+        reason: `Email ${email} chưa có quyền truy cập (Lớp 2: Ứng dụng & Firestore). Vui lòng liên hệ quản trị viên (${PRODUCTION_ADMIN_EMAIL}) để được cấp tài khoản.`,
       };
+    }
+
+    // Nếu tài khoản đang ở trạng thái PENDING_ACTIVATION và email đã được xác minh qua liên kết 1 lần,
+    // kích hoạt thành ACTIVE trước khi đọc workspaces/kna-main để đồng bộ với Firestore Rules.
+    if (params.emailVerified) {
+      try {
+        const memberRef = doc(db, 'workspace_members', params.uid);
+        const memberSnap = await getDoc(memberRef);
+        if (memberSnap.exists()) {
+          const memberData = memberSnap.data() as WorkspaceMemberRecord;
+          const now = new Date().toISOString();
+          if (memberData.status === 'PENDING_ACTIVATION') {
+            await updateDoc(memberRef, {
+              status: 'ACTIVE',
+              mustChangePassword: false,
+              activatedAt: now,
+              lastLoginAt: now,
+              updatedAt: now,
+            });
+          } else if (memberData.status === 'ACTIVE') {
+            await updateDoc(memberRef, {
+              lastLoginAt: now,
+              updatedAt: now,
+            });
+          } else if (memberData.status === 'SUSPENDED' || memberData.status === 'REVOKED') {
+            return {
+              allowed: false,
+              reason: 'Tài khoản của bạn hiện đang bị khóa hoặc đã thu hồi quyền. Vui lòng liên hệ Quản trị viên.',
+            };
+          }
+        }
+      } catch {
+        // Không chặn nếu chưa có workspace_members/{uid} hoặc đang chạy theo allowlist cũ
+      }
     }
   }
 
@@ -2087,6 +2121,19 @@ export async function saveLiveWorkspaceMember(member: WorkspaceMemberRecord): Pr
     await setDoc(doc(db, 'workspace_members', member.uid), stripUndefined(member));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `workspace_members/${member.uid}`);
+  }
+}
+
+export async function clearSelfMemberMustChangePassword(uid: string): Promise<void> {
+  try {
+    const now = new Date().toISOString();
+    await updateDoc(doc(db, 'workspace_members', uid), {
+      mustChangePassword: false,
+      lastLoginAt: now,
+      updatedAt: now,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `workspace_members/${uid}`);
   }
 }
 

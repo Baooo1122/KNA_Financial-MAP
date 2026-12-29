@@ -120,9 +120,27 @@ import type {
   WorkspaceConfig,
 } from '../domain/types.ts';
 import {
+  classifyFirebaseGoogleSignInError,
+  type GoogleSignInErrorInfo,
+} from '../domain/firebaseAuthErrors.ts';
+import {
+  buildCopiedPermissionsPatch,
+  buildPermissionsFromTabMatrix,
+  isOnboardingActivationCode,
+  isSessionRevokedByTimestamp,
+  validatePersonalPassword,
+} from '../domain/centralizedAuth.ts';
+import {
+  changeCurrentEmployeePassword,
   clearSheetsAccessToken,
+  FIREBASE_AUTH_RUNTIME_META,
+  getCurrentAuthProviderType,
+  getCurrentAuthSessionTimeMs,
   getCurrentFirebaseIdToken,
   getSheetsAccessToken,
+  provisionEmployeeAuthAccountByAdmin,
+  sendEmployeeActivationOrResetEmail,
+  signInWithEmailPasswordWorkspace,
   signInWithGoogleWorkspace,
   signOutGoogleWorkspace,
   subscribeAuthState,
@@ -190,6 +208,7 @@ import {
   upsertLiveSheetSyncLedgerRecord,
   subscribeLiveCommonFundProposals,
   saveLiveCommonFundProposal,
+  clearSelfMemberMustChangePassword,
 } from '../lib/firestoreStore.ts';
 import {
   COMMON_FUND_TX_TYPES,
@@ -908,7 +927,12 @@ interface FinanceContextValue {
   isLiveAuthorized: boolean;
   isLiveUnconfigured: boolean;
   liveAuthEmail: string | null;
+  liveAuthProvider: 'google' | 'password' | null;
   accessDeniedReason: string | null;
+  googleSignInError: GoogleSignInErrorInfo | null;
+  clearGoogleSignInError: () => void;
+  authNotice: { tone: 'success' | 'info' | 'error'; title: string; message: string } | null;
+  clearAuthNotice: () => void;
   sheetsTokenAvailable: boolean;
   isSyncingSheet: boolean;
   lastSyncError: string | null;
@@ -956,6 +980,17 @@ interface FinanceContextValue {
   switchDemoUser: (uid: string) => void;
   resetDemoData: () => void;
   signInGoogle: () => Promise<void>;
+  signInWithEmailPassword: (input: {
+    email: string;
+    password: string;
+    rememberMe: boolean;
+  }) => Promise<{ ok: boolean; activatedFlow?: boolean; message: string }>;
+  requestPasswordResetEmail: (email: string) => Promise<{ ok: boolean; message: string }>;
+  changeMyPassword: (input: {
+    currentPassword: string;
+    newPassword: string;
+    confirmPassword: string;
+  }) => Promise<{ ok: boolean; message: string }>;
   signOutGoogle: () => Promise<void>;
   cfoExtensions: CfoSheetExtensionBundle;
   cfoAnalytics: CfoMasterAnalyticsResult;
@@ -1111,14 +1146,38 @@ interface FinanceContextValue {
     invitationId: string;
     rawToken: string;
   }) => Promise<{ ok: boolean; message: string }>;
+  createMemberAccount: (input: {
+    displayName: string;
+    email: string;
+    department: string;
+    title?: string;
+    roles: IamRoleId[];
+    entityScopes: string[];
+    allEntitiesAllowed: boolean;
+    accessTabs: SidebarTabId[];
+    entryTabs: SidebarTabId[];
+    canExportData?: boolean;
+    mustChangePassword?: boolean;
+    accessExpiresAt?: string | null;
+    notes?: string;
+  }) => Promise<{ ok: boolean; member?: WorkspaceMemberRecord; message: string }>;
+  copyMemberPermissionsFromSource: (
+    targetUid: string,
+    sourceUid: string,
+  ) => Promise<{ ok: boolean; message: string }>;
+  resendMemberActivationLink: (targetUid: string) => Promise<{ ok: boolean; message: string }>;
+  requireMemberPasswordReset: (targetUid: string) => Promise<{ ok: boolean; message: string }>;
+  forceLogoutMemberAllDevices: (targetUid: string) => Promise<{ ok: boolean; message: string }>;
   updateMemberGovernance: (input: {
     targetUid: string;
+    displayName?: string;
     status?: MemberStatus;
     roles?: IamRoleId[];
     entityScopes?: string[];
     allEntitiesAllowed?: boolean;
     allowedModules?: IamModuleId[];
     allowedTabs?: string[];
+    editableTabs?: string[];
     explicitAllows?: PermissionOverrideEntry[];
     explicitDenies?: PermissionOverrideEntry[];
     canExportData?: boolean;
@@ -1126,6 +1185,9 @@ interface FinanceContextValue {
     accessExpiresAt?: string | null;
     department?: string;
     title?: string;
+    notes?: string;
+    mustChangePassword?: boolean;
+    forceLogoutAllDevices?: boolean;
     reason?: string;
   }) => Promise<{ ok: boolean; message: string }>;
   submitAccessRequest: (input: {
@@ -1612,7 +1674,21 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   }, []);
   const [authReady, setAuthReady] = useState(false);
   const [isLiveSignedIn, setIsLiveSignedIn] = useState(false);
+  const [liveAuthProvider, setLiveAuthProvider] = useState<'google' | 'password' | null>(null);
+  const [liveSessionAuthTimeMs, setLiveSessionAuthTimeMs] = useState<number | null>(null);
   const [accessDeniedReason, setAccessDeniedReason] = useState<string | null>(null);
+  const [googleSignInError, setGoogleSignInError] = useState<GoogleSignInErrorInfo | null>(null);
+  const clearGoogleSignInError = useCallback(() => {
+    setGoogleSignInError(null);
+  }, []);
+  const [authNotice, setAuthNotice] = useState<{
+    tone: 'success' | 'info' | 'error';
+    title: string;
+    message: string;
+  } | null>(null);
+  const clearAuthNotice = useCallback(() => {
+    setAuthNotice(null);
+  }, []);
   const [sheetsTokenAvailable, setSheetsTokenAvailable] = useState(false);
   const [isSyncingSheet, setIsSyncingSheet] = useState(false);
   const [lastSyncError, setLastSyncError] = useState<string | null>(null);
@@ -1943,12 +2019,18 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       setSheetsTokenAvailable(Boolean(token || getSheetsAccessToken()));
       if (!fbUser) {
         setIsLiveSignedIn(false);
+        setLiveAuthProvider(null);
+        setLiveSessionAuthTimeMs(null);
         setLiveAuthIdentity(null);
         setLiveUser(null);
         setAccessDeniedReason(null);
         clearLiveState();
         return;
       }
+      const providerType = getCurrentAuthProviderType();
+      const authTimeMs = await getCurrentAuthSessionTimeMs();
+      setLiveAuthProvider(providerType);
+      setLiveSessionAuthTimeMs(authTimeMs);
       const identity = {
         uid: fbUser.uid,
         email: normalizeEmail(fbUser.email || ''),
@@ -2319,6 +2401,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       nineTabRequestSeqRef.current += 1;
       nineTabInFlightRef.current = false;
       setNineTabSyncError(null);
+      setGoogleSignInError(null);
       if (nextMode === 'demo') {
         setLiveNineTabBundle(null);
       }
@@ -2367,9 +2450,14 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signInGoogle = useCallback(async () => {
+    setGoogleSignInError(null);
+    setAuthNotice(null);
     try {
       const res = await signInWithGoogleWorkspace();
       setSheetsTokenAvailable(Boolean(res.accessToken));
+      const authTimeMs = await getCurrentAuthSessionTimeMs();
+      setLiveAuthProvider('google');
+      setLiveSessionAuthTimeMs(authTimeMs ?? Date.now());
       const identity = {
         uid: res.user.uid,
         email: normalizeEmail(res.user.email || ''),
@@ -2388,30 +2476,174 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       setAccessDeniedReason(null);
+      setGoogleSignInError(null);
       setLiveUser(init.profile);
       if (init.workspace) setLiveWorkspace(init.workspace);
       applyModeChange('live');
       notify('success', `Đã đăng nhập Google (${init.profile.email}) · Kết nối dữ liệu thực sẵn sàng.`);
     } catch (err) {
-      notify(
-        'error',
-        err instanceof Error ? `Đăng nhập Google thất bại: ${err.message}` : 'Đăng nhập Google thất bại.',
-      );
+      const classified = classifyFirebaseGoogleSignInError(err, {
+        projectId: FIREBASE_AUTH_RUNTIME_META.projectId,
+        authDomain: FIREBASE_AUTH_RUNTIME_META.authDomain,
+      });
+      setGoogleSignInError(classified);
+      notify(classified.severity, classified.toastMessage);
     }
   }, [applyModeChange, notify, revokeLiveSession]);
+
+  const signInWithEmailPassword = useCallback(
+    async (input: { email: string; password: string; rememberMe: boolean }) => {
+      setGoogleSignInError(null);
+      setAuthNotice(null);
+      const cleanEmail = normalizeEmail(input.email);
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        const msg = 'Vui lòng nhập địa chỉ email hợp lệ đã được Quản trị viên cấp.';
+        setAuthNotice({ tone: 'error', title: 'Email chưa hợp lệ', message: msg });
+        return { ok: false, message: msg };
+      }
+      if (!input.password.trim()) {
+        const msg = 'Vui lòng nhập mật khẩu hoặc mã khởi tạo lần đầu.';
+        setAuthNotice({ tone: 'error', title: 'Thiếu mật khẩu', message: msg });
+        return { ok: false, message: msg };
+      }
+
+      // LỚP BẢO VỆ: Mã 11223344 CHỈ dùng để khởi tạo gửi liên kết xác minh 1 lần tới Gmail thật,
+      // TUYỆT ĐỐI không được dùng trực tiếp để truy cập dữ liệu công ty.
+      if (isOnboardingActivationCode(input.password)) {
+        try {
+          await sendEmployeeActivationOrResetEmail(cleanEmail);
+          const msg = `Mã khởi tạo 11223344 chỉ dùng để kích hoạt tài khoản. Hệ thống đã gửi liên kết xác minh và thiết lập mật khẩu cá nhân một lần tới hộp thư ${cleanEmail}. Vui lòng mở Gmail, nhấn liên kết để đặt mật khẩu riêng rồi quay lại đăng nhập.`;
+          setAuthNotice({
+            tone: 'info',
+            title: 'Đã gửi liên kết xác minh kích hoạt tài khoản',
+            message: msg,
+          });
+          notify('info', `Đã gửi liên kết kích hoạt một lần đến ${cleanEmail}.`);
+          return { ok: true, activatedFlow: true, message: msg };
+        } catch (err) {
+          const classified = classifyFirebaseGoogleSignInError(err, {
+            projectId: FIREBASE_AUTH_RUNTIME_META.projectId,
+            authDomain: FIREBASE_AUTH_RUNTIME_META.authDomain,
+          });
+          setGoogleSignInError(classified);
+          notify(classified.severity, classified.toastMessage);
+          return { ok: false, message: classified.summary };
+        }
+      }
+
+      try {
+        const res = await signInWithEmailPasswordWorkspace(
+          cleanEmail,
+          input.password,
+          input.rememberMe,
+        );
+        if (!res.user.emailVerified) {
+          await signOutGoogleWorkspace();
+          try {
+            await sendEmployeeActivationOrResetEmail(cleanEmail);
+          } catch {
+            // ignore resend failure
+          }
+          const msg = `Tài khoản ${cleanEmail} chưa hoàn tất bước xác minh email lần đầu. Hệ thống đã gửi lại liên kết xác minh & đặt mật khẩu cá nhân vào hộp thư của bạn.`;
+          setAuthNotice({
+            tone: 'info',
+            title: 'Cần xác minh email trước khi truy cập dữ liệu',
+            message: msg,
+          });
+          notify('info', 'Vui lòng mở Gmail xác minh liên kết kích hoạt trước khi đăng nhập.');
+          return { ok: false, activatedFlow: true, message: msg };
+        }
+
+        setSheetsTokenAvailable(false);
+        setLiveAuthProvider('password');
+        setLiveSessionAuthTimeMs(res.authTimeMs);
+        const identity = {
+          uid: res.user.uid,
+          email: normalizeEmail(res.user.email || cleanEmail),
+          displayName: res.user.displayName || cleanEmail,
+          emailVerified: res.user.emailVerified,
+        };
+        setIsLiveSignedIn(true);
+        setLiveAuthIdentity(identity);
+        const init = await ensureLiveUserAndWorkspace(identity);
+        if (!init.allowed || !init.profile) {
+          revokeLiveSession(
+            init.reason || 'Tài khoản chưa được cấp quyền hoặc đang tạm khóa. Vui lòng liên hệ Quản trị viên.',
+            true,
+          );
+          applyModeChange('live');
+          return { ok: false, message: init.reason || 'Tài khoản chưa có quyền truy cập.' };
+        }
+        setAccessDeniedReason(null);
+        setGoogleSignInError(null);
+        setAuthNotice(null);
+        setLiveUser(init.profile);
+        if (init.workspace) setLiveWorkspace(init.workspace);
+        applyModeChange('live');
+        notify('success', `Đăng nhập thành công (${init.profile.email}).`);
+        return { ok: true, message: 'Đăng nhập thành công.' };
+      } catch (err) {
+        const classified = classifyFirebaseGoogleSignInError(err, {
+          projectId: FIREBASE_AUTH_RUNTIME_META.projectId,
+          authDomain: FIREBASE_AUTH_RUNTIME_META.authDomain,
+        });
+        setGoogleSignInError(classified);
+        notify(classified.severity, classified.toastMessage);
+        return { ok: false, message: classified.summary };
+      }
+    },
+    [applyModeChange, notify, revokeLiveSession],
+  );
+
+  const requestPasswordResetEmail = useCallback(
+    async (email: string) => {
+      setGoogleSignInError(null);
+      setAuthNotice(null);
+      const cleanEmail = normalizeEmail(email);
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        const msg = 'Vui lòng nhập địa chỉ email đã được Quản trị viên cấp.';
+        setAuthNotice({ tone: 'error', title: 'Email chưa hợp lệ', message: msg });
+        return { ok: false, message: msg };
+      }
+      try {
+        await sendEmployeeActivationOrResetEmail(cleanEmail);
+        const msg = `Nếu địa chỉ ${cleanEmail} đã được Quản trị viên cấp tài khoản, liên kết đặt lại mật khẩu một lần đã được gửi tới hộp thư Gmail của bạn (kiểm tra cả mục Thư rác/Spam nếu chưa thấy).`;
+        setAuthNotice({
+          tone: 'success',
+          title: 'Đã gửi liên kết đặt lại mật khẩu',
+          message: msg,
+        });
+        notify('success', `Đã gửi yêu cầu đặt lại mật khẩu tới ${cleanEmail}.`);
+        return { ok: true, message: msg };
+      } catch (err) {
+        const classified = classifyFirebaseGoogleSignInError(err, {
+          projectId: FIREBASE_AUTH_RUNTIME_META.projectId,
+          authDomain: FIREBASE_AUTH_RUNTIME_META.authDomain,
+        });
+        setGoogleSignInError(classified);
+        notify(classified.severity, classified.toastMessage);
+        return { ok: false, message: classified.summary };
+      }
+    },
+    [notify],
+  );
 
   const signOutGoogle = useCallback(async () => {
     await signOutGoogleWorkspace();
     setIsLiveSignedIn(false);
+    setLiveAuthProvider(null);
+    setLiveSessionAuthTimeMs(null);
     setLiveAuthIdentity(null);
     setSheetsTokenAvailable(false);
     setLiveUser(null);
     setAccessDeniedReason(null);
+    setGoogleSignInError(null);
+    setAuthNotice(null);
     clearLiveState();
     // KHÔNG tự đẩy người dùng đang làm việc với dữ liệu thật về Dữ liệu mẫu
     notify(
       'info',
-      'Đã đăng xuất tài khoản Google. Bạn vẫn đang ở chế độ Dữ liệu thực — đăng nhập lại để tiếp tục hoặc chủ động chọn Dữ liệu mẫu.',
+      'Đã đăng xuất khỏi KNA Finance Hub. Bạn có thể đăng nhập lại bất cứ lúc nào.',
     );
   }, [clearLiveState, notify]);
 
@@ -6112,12 +6344,14 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   const updateMemberGovernance = useCallback(
     async (input: {
       targetUid: string;
+      displayName?: string;
       status?: MemberStatus;
       roles?: IamRoleId[];
       entityScopes?: string[];
       allEntitiesAllowed?: boolean;
       allowedModules?: IamModuleId[];
       allowedTabs?: string[];
+      editableTabs?: string[];
       explicitAllows?: PermissionOverrideEntry[];
       explicitDenies?: PermissionOverrideEntry[];
       canExportData?: boolean;
@@ -6125,6 +6359,9 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       accessExpiresAt?: string | null;
       department?: string;
       title?: string;
+      notes?: string;
+      mustChangePassword?: boolean;
+      forceLogoutAllDevices?: boolean;
       reason?: string;
     }) => {
       if (!activeV22Member) {
@@ -6158,8 +6395,17 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       }
 
       const now = new Date().toISOString();
+      const shouldRevokeSession =
+        Boolean(input.forceLogoutAllDevices) ||
+        input.status === 'REVOKED' ||
+        input.status === 'SUSPENDED';
+
       const updated: WorkspaceMemberRecord = {
         ...target,
+        displayName:
+          input.displayName !== undefined && input.displayName.trim()
+            ? input.displayName.trim()
+            : target.displayName,
         status: input.status ?? target.status,
         roles: input.roles ?? target.roles,
         entityScopes:
@@ -6171,6 +6417,8 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           input.allowedModules !== undefined ? input.allowedModules : target.allowedModules,
         allowedTabs:
           input.allowedTabs !== undefined ? input.allowedTabs : target.allowedTabs,
+        editableTabs:
+          input.editableTabs !== undefined ? input.editableTabs : target.editableTabs,
         explicitAllows: input.explicitAllows ?? target.explicitAllows,
         explicitDenies: input.explicitDenies ?? target.explicitDenies,
         canExportData: input.canExportData ?? target.canExportData,
@@ -6178,19 +6426,24 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           input.approvalLimitVnd !== undefined ? input.approvalLimitVnd : target.approvalLimitVnd,
         accessExpiresAt:
           input.accessExpiresAt !== undefined ? input.accessExpiresAt : target.accessExpiresAt,
-        department: input.department ?? target.department,
-        title: input.title ?? target.title,
-        sessionRevokedAfterMs:
-          input.status === 'REVOKED' || input.status === 'SUSPENDED'
-            ? Date.now()
-            : target.sessionRevokedAfterMs,
+        department: input.department !== undefined ? input.department : target.department,
+        title: input.title !== undefined ? input.title : target.title,
+        notes: input.notes !== undefined ? input.notes : target.notes,
+        mustChangePassword:
+          input.mustChangePassword !== undefined
+            ? input.mustChangePassword
+            : target.mustChangePassword,
+        sessionRevokedAfterMs: shouldRevokeSession
+          ? Date.now()
+          : target.sessionRevokedAfterMs,
         updatedAt: now,
       };
 
       if (mode === 'live') {
         await saveLiveWorkspaceMember(updated);
         const emailDocId = buildEmailDocId(updated.email);
-        const isActive = updated.status === 'ACTIVE';
+        const allowlistActive =
+          updated.status === 'ACTIVE' || updated.status === 'PENDING_ACTIVATION';
         const isLegacyAdmin =
           updated.roles.includes('ROOT_ADMIN') || updated.roles.includes('ADMINISTRATOR');
         await saveLiveAllowedEmail({
@@ -6198,7 +6451,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           email: updated.email,
           displayName: updated.displayName,
           role: isLegacyAdmin ? 'admin' : 'member',
-          active: isActive,
+          active: allowlistActive,
           addedBy: activeV22Member.email,
           updatedAt: now,
         });
@@ -6257,11 +6510,352 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         targetTab: 'workspace',
       });
 
-      notify('success', `Đã cập nhật thành viên ${updated.displayName} (${updated.status}).`);
+      notify('success', `Đã cập nhật thành viên ${updated.displayName}.`);
       return { ok: true, message: 'Cập nhật thành viên thành công.' };
     },
     [activeV22Member, v22Members, mode, recordIamAudit, pushIamNotification, notify],
   );
+
+  const createMemberAccount = useCallback(
+    async (input: {
+      displayName: string;
+      email: string;
+      department: string;
+      title?: string;
+      roles: IamRoleId[];
+      entityScopes: string[];
+      allEntitiesAllowed: boolean;
+      accessTabs: SidebarTabId[];
+      entryTabs: SidebarTabId[];
+      canExportData?: boolean;
+      mustChangePassword?: boolean;
+      accessExpiresAt?: string | null;
+      notes?: string;
+    }) => {
+      if (!activeV22Member) {
+        return { ok: false, message: 'Chưa xác định được Quản trị viên thực hiện thao tác.' };
+      }
+      const cleanName = input.displayName.trim();
+      const cleanEmail = normalizeEmail(input.email);
+      const cleanDept = input.department.trim();
+
+      if (!cleanName || !cleanEmail || !cleanDept) {
+        const msg = 'Vui lòng điền đầy đủ Họ và tên, Email đăng nhập và Phòng ban.';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        const msg = 'Địa chỉ email đăng nhập không đúng định dạng.';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+      if (v22Members.some((m) => normalizeEmail(m.email) === cleanEmail)) {
+        const msg = `Tài khoản với email ${cleanEmail} đã tồn tại trong danh sách thành viên.`;
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+
+      const safeRoles: IamRoleId[] = input.roles.filter(
+        (r) => r !== 'ROOT_ADMIN' && r !== 'ADMINISTRATOR',
+      );
+      const effectiveRoles: IamRoleId[] = safeRoles.length > 0 ? safeRoles : ['VIEWER'];
+
+      const guard = validateMemberGovernanceAction({
+        actor: activeV22Member,
+        target: null,
+        action: 'invite',
+        nextRoles: effectiveRoles,
+        allMembers: v22Members,
+      });
+      if (!guard.ok) {
+        notify('error', guard.message);
+        return { ok: false, message: guard.message };
+      }
+
+      const builtPermissions = buildPermissionsFromTabMatrix({
+        roles: effectiveRoles,
+        accessTabs: input.accessTabs,
+        entryTabs: input.entryTabs,
+        canExportData: Boolean(input.canExportData),
+        allowAdminTab: false,
+      });
+
+      const now = new Date().toISOString();
+      let assignedUid = `usr_${buildEmailDocId(cleanEmail).slice(0, 40)}_${Date.now().toString(36)}`;
+      let activationSummary = '';
+
+      if (mode === 'live') {
+        try {
+          const provisioned = await provisionEmployeeAuthAccountByAdmin({
+            email: cleanEmail,
+            displayName: cleanName,
+          });
+          if (provisioned.uid) {
+            assignedUid = provisioned.uid;
+          }
+          activationSummary = provisioned.resetEmailSent
+            ? `Đã gửi liên kết kích hoạt & đặt mật khẩu một lần tới ${cleanEmail}.`
+            : `Tài khoản đã được tạo; nhân viên có thể nhập ${cleanEmail} + mã khởi tạo 11223344 ở màn hình đăng nhập để nhận liên kết kích hoạt.`;
+        } catch (err) {
+          const classified = classifyFirebaseGoogleSignInError(err, {
+            projectId: FIREBASE_AUTH_RUNTIME_META.projectId,
+            authDomain: FIREBASE_AUTH_RUNTIME_META.authDomain,
+          });
+          notify('error', classified.toastMessage);
+          return { ok: false, message: classified.summary };
+        }
+      } else {
+        activationSummary = `Đã tạo tài khoản mẫu cho ${cleanEmail} ở trạng thái Chờ kích hoạt.`;
+      }
+
+      const newMember: WorkspaceMemberRecord = {
+        uid: assignedUid,
+        workspaceId: 'kna-main',
+        email: cleanEmail,
+        displayName: cleanName,
+        department: cleanDept,
+        title: input.title?.trim() || undefined,
+        authProvider: 'password',
+        mustChangePassword: input.mustChangePassword ?? true,
+        roles: effectiveRoles,
+        entityScopes: input.allEntitiesAllowed ? [] : input.entityScopes,
+        allEntitiesAllowed: input.allEntitiesAllowed,
+        departmentScopes: [],
+        allowedModules: builtPermissions.allowedModules,
+        allowedTabs: builtPermissions.allowedTabs,
+        editableTabs: builtPermissions.editableTabs,
+        explicitAllows: builtPermissions.explicitAllows,
+        explicitDenies: builtPermissions.explicitDenies,
+        canExportData: builtPermissions.canExportData,
+        approvalLimitVnd: null,
+        status: 'PENDING_ACTIVATION',
+        createdAt: now,
+        accessExpiresAt: input.accessExpiresAt || null,
+        invitedByUid: activeV22Member.uid,
+        invitedByEmail: activeV22Member.email,
+        notes: input.notes?.trim() || undefined,
+        sessionRevokedAfterMs: 0,
+        updatedAt: now,
+      };
+
+      if (mode === 'live') {
+        const emailDocId = buildEmailDocId(cleanEmail);
+        await saveLiveAllowedEmail({
+          id: emailDocId,
+          email: cleanEmail,
+          displayName: cleanName,
+          role: 'member',
+          active: true,
+          addedBy: activeV22Member.email,
+          updatedAt: now,
+        });
+        await saveLiveWorkspaceMember(newMember);
+      } else {
+        setDemoState((prev) => ({
+          ...prev,
+          v22Members: [...(prev.v22Members ?? buildDemoV22Members()), newMember],
+        }));
+      }
+
+      await recordIamAudit({
+        action: 'member_invited',
+        targetType: 'member',
+        targetId: newMember.uid,
+        reason: `Tạo tài khoản nhân viên tập trung cho ${cleanEmail} (${cleanDept}) · Tabs: [${builtPermissions.allowedTabs.join(', ')}]`,
+        after: {
+          email: cleanEmail,
+          roles: effectiveRoles,
+          allowedTabs: builtPermissions.allowedTabs,
+          editableTabs: builtPermissions.editableTabs,
+          status: newMember.status,
+        },
+      });
+
+      notify('success', `Đã tạo tài khoản ${cleanName} (${cleanEmail}). ${activationSummary}`);
+      return {
+        ok: true,
+        member: newMember,
+        message: `Đã tạo tài khoản thành công. ${activationSummary}`,
+      };
+    },
+    [activeV22Member, v22Members, mode, recordIamAudit, notify],
+  );
+
+  const copyMemberPermissionsFromSource = useCallback(
+    async (targetUid: string, sourceUid: string) => {
+      const source = v22Members.find((m) => m.uid === sourceUid);
+      const target = v22Members.find((m) => m.uid === targetUid);
+      if (!source || !target) {
+        return { ok: false, message: 'Không tìm thấy thành viên nguồn hoặc thành viên đích.' };
+      }
+      if (source.uid === target.uid) {
+        return { ok: false, message: 'Vui lòng chọn một thành viên khác để sao chép bộ quyền.' };
+      }
+      const patch = buildCopiedPermissionsPatch(source);
+      return updateMemberGovernance({
+        targetUid: target.uid,
+        ...patch,
+        reason: `Sao chép bộ quyền từ ${source.displayName} (${source.email})`,
+      });
+    },
+    [v22Members, updateMemberGovernance],
+  );
+
+  const resendMemberActivationLink = useCallback(
+    async (targetUid: string) => {
+      const target = v22Members.find((m) => m.uid === targetUid);
+      if (!target) {
+        return { ok: false, message: 'Không tìm thấy tài khoản thành viên.' };
+      }
+      if (mode === 'live') {
+        try {
+          await sendEmployeeActivationOrResetEmail(target.email);
+        } catch (err) {
+          const classified = classifyFirebaseGoogleSignInError(err, {
+            projectId: FIREBASE_AUTH_RUNTIME_META.projectId,
+            authDomain: FIREBASE_AUTH_RUNTIME_META.authDomain,
+          });
+          notify('error', classified.toastMessage);
+          return { ok: false, message: classified.summary };
+        }
+      }
+      await recordIamAudit({
+        action: 'member_invited',
+        targetType: 'member',
+        targetId: target.uid,
+        reason: `Gửi lại liên kết kích hoạt tài khoản tới ${target.email}`,
+      });
+      notify('success', `Đã gửi lại liên kết kích hoạt một lần tới ${target.email}.`);
+      return { ok: true, message: `Đã gửi lại liên kết kích hoạt tới ${target.email}.` };
+    },
+    [v22Members, mode, recordIamAudit, notify],
+  );
+
+  const requireMemberPasswordReset = useCallback(
+    async (targetUid: string) => {
+      const target = v22Members.find((m) => m.uid === targetUid);
+      if (!target) {
+        return { ok: false, message: 'Không tìm thấy tài khoản thành viên.' };
+      }
+      if (target.roles.includes('ROOT_ADMIN')) {
+        return { ok: false, message: 'Tài khoản Root Admin quản lý mật khẩu trực tiếp qua Google.' };
+      }
+      const res = await updateMemberGovernance({
+        targetUid: target.uid,
+        mustChangePassword: true,
+        reason: 'Admin yêu cầu đặt lại mật khẩu',
+      });
+      if (!res.ok) return res;
+      if (mode === 'live') {
+        try {
+          await sendEmployeeActivationOrResetEmail(target.email);
+        } catch {
+          // flag mustChangePassword is already set
+        }
+      }
+      notify('success', `Đã gửi liên kết đặt lại mật khẩu và bật yêu cầu đổi mật khẩu cho ${target.email}.`);
+      return { ok: true, message: `Đã yêu cầu đặt lại mật khẩu cho ${target.email}.` };
+    },
+    [v22Members, mode, updateMemberGovernance, notify],
+  );
+
+  const forceLogoutMemberAllDevices = useCallback(
+    async (targetUid: string) => {
+      const target = v22Members.find((m) => m.uid === targetUid);
+      if (!target) {
+        return { ok: false, message: 'Không tìm thấy tài khoản thành viên.' };
+      }
+      if (target.roles.includes('ROOT_ADMIN')) {
+        return { ok: false, message: 'Không thể thu hồi phiên Root Admin từ bảng thành viên.' };
+      }
+      const res = await updateMemberGovernance({
+        targetUid: target.uid,
+        forceLogoutAllDevices: true,
+        reason: 'Đăng xuất khỏi tất cả thiết bị bởi Quản trị viên',
+      });
+      if (res.ok) {
+        notify('success', `Đã thu hồi toàn bộ phiên đang đăng nhập của ${target.displayName} trên mọi thiết bị.`);
+      }
+      return res;
+    },
+    [v22Members, updateMemberGovernance, notify],
+  );
+
+  const changeMyPassword = useCallback(
+    async (input: {
+      currentPassword: string;
+      newPassword: string;
+      confirmPassword: string;
+    }) => {
+      const check = validatePersonalPassword(input.newPassword, input.confirmPassword);
+      if (!check.ok) {
+        notify('error', check.message || 'Mật khẩu mới chưa hợp lệ.');
+        return { ok: false, message: check.message || 'Mật khẩu mới chưa hợp lệ.' };
+      }
+      if (!input.currentPassword.trim()) {
+        const msg = 'Vui lòng nhập mật khẩu hiện tại.';
+        notify('error', msg);
+        return { ok: false, message: msg };
+      }
+      if (mode === 'live') {
+        try {
+          await changeCurrentEmployeePassword(input.currentPassword, input.newPassword);
+          if (liveAuthIdentity?.uid) {
+            try {
+              await clearSelfMemberMustChangePassword(liveAuthIdentity.uid);
+            } catch {
+              // non-blocking if legacy member without workspace_members doc
+            }
+          }
+        } catch (err) {
+          const classified = classifyFirebaseGoogleSignInError(err, {
+            projectId: FIREBASE_AUTH_RUNTIME_META.projectId,
+            authDomain: FIREBASE_AUTH_RUNTIME_META.authDomain,
+          });
+          notify('error', classified.toastMessage);
+          return { ok: false, message: classified.summary };
+        }
+      } else if (activeV22Member) {
+        setDemoState((prev) => ({
+          ...prev,
+          v22Members: (prev.v22Members ?? buildDemoV22Members()).map((m) =>
+            m.uid === activeV22Member.uid
+              ? { ...m, mustChangePassword: false, updatedAt: new Date().toISOString() }
+              : m,
+          ),
+        }));
+      }
+      notify('success', 'Đã đổi mật khẩu cá nhân thành công.');
+      return { ok: true, message: 'Đã đổi mật khẩu cá nhân thành công.' };
+    },
+    [mode, liveAuthIdentity?.uid, activeV22Member, notify],
+  );
+
+  // Tự động đăng xuất trên tất cả thiết bị nếu Admin vừa thu hồi phiên (`sessionRevokedAfterMs`)
+  useEffect(() => {
+    if (mode !== 'live' || !isLiveSignedIn || !activeV22Member) return;
+    if (activeV22Member.roles.includes('ROOT_ADMIN')) return;
+    if (!isSessionRevokedByTimestamp(liveSessionAuthTimeMs, activeV22Member.sessionRevokedAfterMs)) {
+      return;
+    }
+    void (async () => {
+      await signOutGoogleWorkspace();
+      setIsLiveSignedIn(false);
+      setLiveAuthProvider(null);
+      setLiveSessionAuthTimeMs(null);
+      setLiveAuthIdentity(null);
+      setSheetsTokenAvailable(false);
+      setLiveUser(null);
+      clearLiveState();
+      setAuthNotice({
+        tone: 'info',
+        title: 'Phiên đăng nhập đã được đăng xuất từ xa',
+        message:
+          'Quản trị viên vừa thực hiện đăng xuất khỏi tất cả thiết bị hoặc tạm khóa tài khoản của bạn. Vui lòng đăng nhập lại để tiếp tục.',
+      });
+      notify('info', 'Phiên làm việc đã được đăng xuất theo yêu cầu từ Quản trị viên.');
+    })();
+  }, [mode, isLiveSignedIn, activeV22Member, liveSessionAuthTimeMs, clearLiveState, notify]);
 
   const submitAccessRequest = useCallback(
     async (input: {
@@ -11758,9 +12352,14 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     isLiveAuthorized,
     isLiveUnconfigured,
     liveAuthEmail: liveAuthIdentity?.email ?? null,
+    liveAuthProvider,
     liveAuthUid: liveAuthIdentity?.uid ?? null,
     liveAuthDisplayName: liveAuthIdentity?.displayName ?? null,
     accessDeniedReason,
+    googleSignInError,
+    clearGoogleSignInError,
+    authNotice,
+    clearAuthNotice,
     sheetsTokenAvailable,
     isSyncingSheet,
     lastSyncError,
@@ -11808,6 +12407,9 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     switchDemoUser,
     resetDemoData,
     signInGoogle,
+    signInWithEmailPassword,
+    requestPasswordResetEmail,
+    changeMyPassword,
     signOutGoogle,
     cfoExtensions,
     cfoAnalytics,
@@ -11873,6 +12475,11 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     createMemberInvitation,
     revokeMemberInvitation,
     acceptMemberInvitation,
+    createMemberAccount,
+    copyMemberPermissionsFromSource,
+    resendMemberActivationLink,
+    requireMemberPasswordReset,
+    forceLogoutMemberAllDevices,
     updateMemberGovernance,
     submitAccessRequest,
     reviewAccessRequest,

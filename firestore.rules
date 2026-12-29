@@ -52,7 +52,15 @@ service cloud.firestore {
     }
 
     function isMemberNotRevoked() {
-      return !exists(memberDocPath()) || get(memberDocPath()).data.status == 'ACTIVE';
+      return !exists(memberDocPath())
+        || (
+          get(memberDocPath()).data.status == 'ACTIVE'
+          && (
+            !('sessionRevokedAfterMs' in get(memberDocPath()).data)
+            || get(memberDocPath()).data.sessionRevokedAfterMs == 0
+            || (request.auth.token.auth_time * 1000) >= get(memberDocPath()).data.sessionRevokedAfterMs
+          )
+        );
     }
 
     // Single Source of Truth for live effective access:
@@ -1269,8 +1277,11 @@ service cloud.firestore {
           && data.keys().hasOnly([
             'uid', 'workspaceId', 'email', 'displayName', 'avatarUrl',
             'title', 'department', 'roles', 'entityScopes', 'allEntitiesAllowed',
-            'departmentScopes', 'allowedModules', 'allowedTabs', 'explicitAllows', 'explicitDenies',
-            'canExportData', 'approvalLimitVnd', 'status', 'joinedAt', 'lastLoginAt',
+            'departmentScopes', 'allowedModules', 'allowedTabs', 'editableTabs',
+            'explicitAllows', 'explicitDenies',
+            'canExportData', 'approvalLimitVnd', 'status', 'authProvider',
+            'mustChangePassword', 'createdAt', 'activatedAt',
+            'joinedAt', 'lastLoginAt',
             'accessExpiresAt', 'invitedByUid', 'invitedByEmail', 'notes',
             'sessionRevokedAfterMs', 'updatedAt'
           ])
@@ -1288,11 +1299,16 @@ service cloud.firestore {
           && data.departmentScopes is list && data.departmentScopes.size() <= 20
           && (!('allowedModules' in data) || (data.allowedModules is list && data.allowedModules.size() <= 25))
           && (!('allowedTabs' in data) || (data.allowedTabs is list && data.allowedTabs.size() <= 20))
-          && data.explicitAllows is list && data.explicitAllows.size() <= 60
-          && data.explicitDenies is list && data.explicitDenies.size() <= 60
+          && (!('editableTabs' in data) || (data.editableTabs is list && data.editableTabs.size() <= 20))
+          && data.explicitAllows is list && data.explicitAllows.size() <= 200
+          && data.explicitDenies is list && data.explicitDenies.size() <= 200
           && data.canExportData is bool
           && (data.approvalLimitVnd == null || (data.approvalLimitVnd is number && data.approvalLimitVnd >= 0))
-          && data.status in ['INVITED', 'PENDING', 'ACTIVE', 'SUSPENDED', 'REVOKED', 'EXPIRED', 'REJECTED']
+          && data.status in ['PENDING_ACTIVATION', 'INVITED', 'PENDING', 'ACTIVE', 'SUSPENDED', 'REVOKED', 'EXPIRED', 'REJECTED']
+          && (!('authProvider' in data) || data.authProvider in ['google', 'password'])
+          && (!('mustChangePassword' in data) || data.mustChangePassword is bool)
+          && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 40))
+          && (!('activatedAt' in data) || (data.activatedAt is string && data.activatedAt.size() <= 40))
           && (!('joinedAt' in data) || (data.joinedAt is string && data.joinedAt.size() <= 40))
           && (!('lastLoginAt' in data) || (data.lastLoginAt is string && data.lastLoginAt.size() <= 40))
           && (!('accessExpiresAt' in data) || data.accessExpiresAt == null || (data.accessExpiresAt is string && data.accessExpiresAt.size() <= 40))
@@ -1335,10 +1351,23 @@ service cloud.firestore {
             && !('ADMINISTRATOR' in resource.data.roles)
             && !('ROOT_ADMIN' in request.resource.data.roles)
             && !('ADMINISTRATOR' in request.resource.data.roles)) ||
-          // Thành viên thường CHỈ được tự sửa displayName, title, lastLoginAt, updatedAt
+          // Nhân viên sau khi xác minh email một lần được tự chuyển PENDING_ACTIVATION -> ACTIVE
+          (memberUid == request.auth.uid
+            && resource.data.status == 'PENDING_ACTIVATION'
+            && request.resource.data.status == 'ACTIVE'
+            && resource.data.email.lower() == request.auth.token.email.lower()
+            && (!('mustChangePassword' in request.resource.data) || request.resource.data.mustChangePassword == false)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'mustChangePassword', 'activatedAt', 'lastLoginAt', 'updatedAt'
+            ])) ||
+          // Thành viên thường đang hoạt động CHỈ được tự sửa displayName, title, lastLoginAt, tắt mustChangePassword, updatedAt
           (memberUid == request.auth.uid
             && hasEffectiveAccess()
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'title', 'lastLoginAt', 'updatedAt']))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'displayName', 'title', 'lastLoginAt', 'mustChangePassword', 'updatedAt'
+            ])
+            && (!('mustChangePassword' in request.resource.data.diff(resource.data).affectedKeys())
+              || request.resource.data.mustChangePassword == false))
         );
       allow delete: if false;
     }

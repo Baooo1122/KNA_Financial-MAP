@@ -6,6 +6,7 @@ import {
   Clock,
   Database,
   ExternalLink,
+  FlaskConical,
   History,
   Lock,
   LockOpen,
@@ -94,6 +95,7 @@ const AUDIT_ACTION_LABELS: Record<AuditLogAction, { label: string; toneClass: st
 export default function AdminView() {
   const {
     mode,
+    setMode,
     workspace,
     currentUser,
     allowedEmails,
@@ -373,15 +375,30 @@ export default function AdminView() {
       <PageHeader
         title="Quản trị hệ thống"
         actions={
-          <a
-            href={KNA_DEFAULT_DRIVE_FOLDER}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="h-9 inline-flex items-center gap-1.5 px-3.5 text-xs font-medium rounded-[8px] border border-[#DCE2F2] bg-white text-[#232B78] hover:bg-[#F7F9FC] transition-colors whitespace-nowrap shrink-0"
-          >
-            Thư mục Drive KNA
-            <ExternalLink className="w-3.5 h-3.5 text-[#1577AA]" />
-          </a>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setMode(mode === 'demo' ? 'live' : 'demo')}
+              className={`h-9 inline-flex items-center gap-1.5 px-3 text-xs font-medium rounded-[8px] border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                mode === 'demo'
+                  ? 'border-[#DF8B42] bg-[#FEF6EE] text-[#9A4A10] hover:bg-[#FDE9D5]'
+                  : 'border-[#DCE2F2] bg-white text-[#334155] hover:bg-[#F7F9FC]'
+              }`}
+              title="Chỉ Quản trị viên có thể bật chế độ dữ liệu mẫu trên website Production"
+            >
+              <FlaskConical className="w-3.5 h-3.5" />
+              {mode === 'demo' ? 'Tắt chế độ Demo (Về dữ liệu thực)' : 'Bật chế độ Demo'}
+            </button>
+            <a
+              href={KNA_DEFAULT_DRIVE_FOLDER}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="h-9 inline-flex items-center gap-1.5 px-3.5 text-xs font-medium rounded-[8px] border border-[#DCE2F2] bg-white text-[#232B78] hover:bg-[#F7F9FC] transition-colors whitespace-nowrap shrink-0"
+            >
+              Thư mục Drive KNA
+              <ExternalLink className="w-3.5 h-3.5 text-[#1577AA]" />
+            </a>
+          </div>
         }
       />
 

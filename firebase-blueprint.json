@@ -628,7 +628,7 @@
     },
     "WorkspaceMember": {
       "title": "WorkspaceMember",
-      "description": "Hồ sơ thành viên gắn với Firebase UID, 7 vai trò KNA V2.2, phạm vi pháp nhân, quyền riêng/từ chối và trạng thái truy cập.",
+      "description": "Hồ sơ thành viên gắn với Firebase UID, mô hình quản lý tài khoản tập trung, 7 vai trò KNA, ma trận 12 tab (Truy cập × Nhập liệu) và trạng thái truy cập.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
@@ -643,11 +643,20 @@
         "departmentScopes": { "type": "array" },
         "allowedModules": { "type": "array" },
         "allowedTabs": { "type": "array" },
+        "editableTabs": { "type": "array" },
         "explicitAllows": { "type": "array" },
         "explicitDenies": { "type": "array" },
         "canExportData": { "type": "boolean" },
         "approvalLimitVnd": { "type": "number" },
-        "status": { "type": "string", "enum": ["INVITED", "PENDING", "ACTIVE", "SUSPENDED", "REVOKED", "EXPIRED", "REJECTED"] },
+        "status": { "type": "string", "enum": ["PENDING_ACTIVATION", "INVITED", "PENDING", "ACTIVE", "SUSPENDED", "REVOKED", "EXPIRED", "REJECTED"] },
+        "authProvider": { "type": "string", "enum": ["google", "password"] },
+        "mustChangePassword": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "activatedAt": { "type": "string", "maxLength": 40 },
+        "lastLoginAt": { "type": "string", "maxLength": 40 },
+        "accessExpiresAt": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "sessionRevokedAfterMs": { "type": "integer" },
         "updatedAt": { "type": "string", "maxLength": 40 }
       },
       "required": ["uid", "workspaceId", "email", "displayName", "roles", "entityScopes", "allEntitiesAllowed", "departmentScopes", "explicitAllows", "explicitDenies", "canExportData", "approvalLimitVnd", "status", "updatedAt"]

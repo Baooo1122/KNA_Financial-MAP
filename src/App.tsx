@@ -31,11 +31,13 @@ import { ReceiptReconciliationModal } from './components/ReceiptReconciliationMo
 import { QuickEntryChatDrawer } from './components/QuickEntryChatDrawer.tsx';
 import { NotificationBell } from './components/NotificationBell.tsx';
 import { AccessRequestGate } from './components/AccessRequestGate.tsx';
+import {
+  CentralizedLoginCard,
+  MandatoryPasswordChangeGate,
+} from './components/CentralizedLoginCard.tsx';
 import { LockedTabAccessCard } from './components/LockedTabAccessCard.tsx';
 import {
-  BRAND_LOGO_PATHS,
   KCapitalSignature,
-  KnaEcosystemStrip,
   KnaHorizontalLockup,
 } from './components/KnaBrandAssets.tsx';
 import {
@@ -43,6 +45,7 @@ import {
   LiveUnconfiguredGuide,
 } from './components/SystemStateBlocks.tsx';
 import { FinanceProvider, useFinance, type MainTabId } from './context/FinanceContext.tsx';
+import { isProductionHostname } from './domain/centralizedAuth.ts';
 import { formatDateVN } from './domain/engine.ts';
 import { filterEntitiesForMember } from './domain/iamV22.ts';
 import {
@@ -146,6 +149,7 @@ function AppShell() {
     isLiveAuthorized,
     isLiveUnconfigured,
     liveAuthEmail,
+    liveAuthProvider,
     accessDeniedReason,
     isSyncingSheet,
     entityFilter,
@@ -276,6 +280,13 @@ function AppShell() {
   }, [dataIsolation.canApproveCommonFund, commonFundProposals]);
 
   const canAccessAdminArea = evaluateTabAccess('admin').allowed;
+  const isProdHost = isProductionHostname();
+  const isAuthorizedAdminInLive = Boolean(
+    isLiveAuthorized &&
+      (activeV22Member?.roles.includes('ROOT_ADMIN') ||
+        activeV22Member?.roles.includes('ADMINISTRATOR')),
+  );
+  const canToggleDemoFromShell = !isProdHost || isAuthorizedAdminInLive || mode === 'demo';
 
   const canRefreshSync = Boolean(
     mode === 'demo' ||
@@ -532,29 +543,30 @@ function AppShell() {
 
       {/* Chân thanh điều hướng: Nguồn dữ liệu & K Capital */}
       <div className="p-3.5 border-t border-white/12 bg-[#1A2060]/90 space-y-2.5">
-
-        <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#14194E]" role="group" aria-label="Nguồn dữ liệu">
-          <button
-            type="button"
-            aria-pressed={mode === 'demo'}
-            onClick={() => setMode('demo')}
-            className={`px-2 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-              mode === 'demo' ? 'bg-[#9A4A10] text-white' : 'text-[#C8D3F5] hover:text-white'
-            }`}
-          >
-            Dữ liệu mẫu
-          </button>
-          <button
-            type="button"
-            aria-pressed={mode === 'live'}
-            onClick={() => setMode('live')}
-            className={`px-2 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-              mode === 'live' ? 'bg-[#1577AA] text-white' : 'text-[#C8D3F5] hover:text-white'
-            }`}
-          >
-            Dữ liệu thực
-          </button>
-        </div>
+        {canToggleDemoFromShell && (
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#14194E]" role="group" aria-label="Nguồn dữ liệu">
+            <button
+              type="button"
+              aria-pressed={mode === 'demo'}
+              onClick={() => setMode('demo')}
+              className={`px-2 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                mode === 'demo' ? 'bg-[#9A4A10] text-white' : 'text-[#C8D3F5] hover:text-white'
+              }`}
+            >
+              Dữ liệu mẫu
+            </button>
+            <button
+              type="button"
+              aria-pressed={mode === 'live'}
+              onClick={() => setMode('live')}
+              className={`px-2 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                mode === 'live' ? 'bg-[#1577AA] text-white' : 'text-[#C8D3F5] hover:text-white'
+              }`}
+            >
+              Dữ liệu thực
+            </button>
+          </div>
+        )}
 
         {mode === 'demo' ? (
           <div className="space-y-1.5">
@@ -584,8 +596,8 @@ function AppShell() {
             {isLiveSignedIn
               ? isLiveAuthorized
                 ? `${currentUser.email}`
-                : `${liveAuthEmail || 'Tài khoản Google'} · Chưa cấp quyền`
-              : 'Chưa đăng nhập Google'}
+                : `${liveAuthEmail || 'Tài khoản'} · Chưa cấp quyền`
+              : 'Chưa đăng nhập'}
           </div>
         )}
 
@@ -598,49 +610,7 @@ function AppShell() {
 
   const renderMainContent = () => {
     if (mode === 'live' && !isLiveSignedIn) {
-      return (
-        <div className="max-w-2xl mx-auto mt-6 bg-white rounded-xl border border-[#DCE2F2] p-6 sm:p-8 space-y-6">
-          <div className="text-center space-y-4">
-            <div className="flex justify-center">
-              <img
-                src={BRAND_LOGO_PATHS.knaGroup}
-                alt="KNA Group — Kiến tạo giá trị - Phát triển bền vững"
-                referrerPolicy="no-referrer"
-                className="h-14 sm:h-16 w-auto object-contain"
-              />
-            </div>
-            <div className="space-y-2">
-              <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[#232B78]">
-                Đăng nhập Google
-              </h1>
-              <p className="text-sm text-[#4B5563] leading-relaxed max-w-md mx-auto">
-                Đăng nhập bằng tài khoản Google đã được cấp quyền để truy cập dữ liệu tài chính KNA Group.
-              </p>
-            </div>
-            <div className="pt-1 flex flex-wrap items-center justify-center gap-3">
-              <Button variant="primary" size="lg" onClick={signInGoogle}>
-                <span className="w-5 h-5 rounded-full bg-white flex items-center justify-center">
-                  <GoogleIcon />
-                </span>
-                Đăng nhập bằng Google
-              </Button>
-              <Button variant="secondary" size="lg" onClick={() => setMode('demo')}>
-                Xem dữ liệu mẫu
-              </Button>
-            </div>
-          </div>
-
-          <div className="pt-5 border-t border-[#E6EBF7]">
-            <KnaEcosystemStrip title="Hệ sinh thái KNA Group" />
-          </div>
-
-          <div className="pt-4 border-t border-[#E6EBF7] flex justify-center">
-            <div className="w-48 text-center">
-              <KCapitalSignature caption="K Capital · KNA Group" />
-            </div>
-          </div>
-        </div>
-      );
+      return <CentralizedLoginCard />;
     }
 
     if (mode === 'live' && accessDeniedReason) {
@@ -667,6 +637,15 @@ function AppShell() {
     }
 
     if (
+      mode === 'live' &&
+      isLiveAuthorized &&
+      liveAuthProvider === 'password' &&
+      activeV22Member?.mustChangePassword === true
+    ) {
+      return <MandatoryPasswordChangeGate />;
+    }
+
+    if (
       isLiveUnconfigured &&
       activeTab !== 'admin' &&
       activeTab !== 'feedback' &&
@@ -681,7 +660,7 @@ function AppShell() {
         <LiveUnconfiguredGuide
           isAdmin={canAccessAdminArea}
           onOpenAdmin={() => setActiveTab('admin')}
-          onRequestDemo={() => setMode('demo')}
+          onRequestDemo={canToggleDemoFromShell ? () => setMode('demo') : undefined}
         />
       );
     }
@@ -949,8 +928,14 @@ function AppShell() {
               ) : (
                 <button
                   type="button"
-                  onClick={signInGoogle}
-                  aria-label="Đăng nhập Google"
+                  onClick={() => {
+                    if (mode !== 'live') {
+                      setMode('live');
+                    } else {
+                      void signInGoogle();
+                    }
+                  }}
+                  aria-label={mode === 'live' ? 'Đăng nhập bằng Google dành cho Quản trị viên' : 'Sang màn hình đăng nhập'}
                   className="min-h-[38px] min-w-[38px] sm:h-9 inline-flex items-center justify-center gap-2 px-2.5 sm:px-3 text-xs font-medium rounded-[7px] bg-white border border-[#DCE2F2] hover:bg-[#F7F9FC] text-[#111827] whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <GoogleIcon />

@@ -137,7 +137,7 @@ export function RestrictedAccessCard({
 interface LiveUnconfiguredGuideProps {
   isAdmin: boolean;
   onOpenAdmin: () => void;
-  onRequestDemo: () => void;
+  onRequestDemo?: () => void;
 }
 
 /**
@@ -215,9 +215,11 @@ export function LiveUnconfiguredGuide({
           </p>
         )}
 
-        <Button variant="secondary" size="md" onClick={onRequestDemo}>
-          Xem thử bằng Dữ liệu mẫu
-        </Button>
+        {onRequestDemo && (
+          <Button variant="secondary" size="md" onClick={onRequestDemo}>
+            Xem thử bằng Dữ liệu mẫu
+          </Button>
+        )}
       </div>
     </Card>
   );

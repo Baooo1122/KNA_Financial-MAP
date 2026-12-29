@@ -369,6 +369,7 @@ export const DEFAULT_ROLE_PERMISSION_MATRIX: RolePermissionMatrix = {
 // ============================================================================
 
 export type MemberStatus =
+  | 'PENDING_ACTIVATION'
   | 'INVITED'
   | 'PENDING'
   | 'ACTIVE'
@@ -391,6 +392,10 @@ export interface WorkspaceMemberRecord {
   avatarUrl?: string;
   title?: string;
   department?: string;
+  /** Phương thức đăng nhập chuẩn: Google cho Root Admin, Email/Mật khẩu cho nhân viên */
+  authProvider?: 'google' | 'password';
+  /** Bắt buộc đổi mật khẩu cá nhân sau lần đăng nhập đầu hoặc khi Admin yêu cầu đặt lại */
+  mustChangePassword?: boolean;
   roles: IamRoleId[];
   /** Phạm vi pháp nhân được phép truy cập. Mảng rỗng [] chỉ có nghĩa "Tất cả pháp nhân" đối với ROOT_ADMIN/EXECUTIVE/FINANCE_MANAGER khi allEntitiesAllowed = true */
   entityScopes: string[];
@@ -400,12 +405,16 @@ export interface WorkspaceMemberRecord {
   allowedModules?: IamModuleId[];
   /** Danh sách các tab sidebar được Admin tick cấp quyền trực tiếp (V3.0 checkbox-per-tab) */
   allowedTabs?: string[];
+  /** Danh sách các tab được Admin tick "Cho phép nhập liệu" song song với quyền truy cập */
+  editableTabs?: string[];
   explicitAllows: PermissionOverrideEntry[];
   explicitDenies: PermissionOverrideEntry[];
   canExportData: boolean;
   /** Hạn mức phê duyệt cá nhân (VND); null = chưa cấu hình / không cấp hạn mức riêng */
   approvalLimitVnd: number | null;
   status: MemberStatus;
+  createdAt?: string;
+  activatedAt?: string;
   joinedAt?: string;
   lastLoginAt?: string;
   accessExpiresAt?: string | null;
