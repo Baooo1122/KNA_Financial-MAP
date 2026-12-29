@@ -2,8 +2,13 @@ import { describe, expect, it } from 'vitest';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { PRODUCTION_DOMAIN_URL } from './iamV22.ts';
 import {
+  buildRecommendedAuthorizedDomains,
   classifyFirebaseGoogleSignInError,
   extractFirebaseAuthErrorCode,
+  getFirebaseAuthorizedDomainsUrl,
+  getFirebaseSignInProvidersUrl,
+  getGoogleCloudCredentialsUrl,
+  isDomainAuthorizationErrorCode,
   OFFICIAL_FIREBASE_AUTH_DOMAIN,
   OFFICIAL_FIREBASE_PROJECT_ID,
   OFFICIAL_PRODUCTION_HOSTNAMES,
@@ -21,6 +26,10 @@ describe('firebaseAuthErrors — Google Sign-In Production diagnostics', () => {
     expect(
       extractFirebaseAuthErrorCode(new Error('Firebase: Error (auth/unauthorized-domain).')),
     ).toBe('auth/unauthorized-domain');
+
+    expect(
+      extractFirebaseAuthErrorCode(new Error('Firebase: Error (auth/unauthorized-continue-uri).')),
+    ).toBe('auth/unauthorized-continue-uri');
   });
 
   it('classifies auth/unauthorized-domain on www.k-capital.vn with exact hostname and Admin guidance', () => {
@@ -34,9 +43,11 @@ describe('firebaseAuthErrors — Google Sign-In Production diagnostics', () => {
     );
 
     expect(result.code).toBe('auth/unauthorized-domain');
+    expect(isDomainAuthorizationErrorCode(result.code)).toBe(true);
     expect(result.severity).toBe('error');
     expect(result.hostname).toBe('www.k-capital.vn');
     expect(result.projectId).toBe('norse-gantry-hv85f');
+    expect(result.authDomain).toBe('norse-gantry-hv85f.firebaseapp.com');
     expect(result.recommendedDomains).toEqual(['www.k-capital.vn', 'k-capital.vn']);
     expect(result.summary).toContain('www.k-capital.vn');
     expect(result.summary).toContain('norse-gantry-hv85f');
@@ -44,6 +55,25 @@ describe('firebaseAuthErrors — Google Sign-In Production diagnostics', () => {
     expect(result.adminGuidance.join(' ')).toContain('www.k-capital.vn');
     expect(result.adminGuidance.join(' ')).toContain('k-capital.vn');
     expect(result.summary).not.toContain('KNA_Financial-MAP_V2');
+  });
+
+  it('classifies auth/unauthorized-continue-uri for employee activation/reset links with Authorized domains guidance', () => {
+    const result = classifyFirebaseGoogleSignInError(
+      { code: 'auth/unauthorized-continue-uri' },
+      {
+        hostname: 'www.k-capital.vn',
+        projectId: firebaseConfig.projectId,
+        authDomain: firebaseConfig.authDomain,
+      },
+    );
+
+    expect(result.code).toBe('auth/unauthorized-continue-uri');
+    expect(isDomainAuthorizationErrorCode(result.code)).toBe(true);
+    expect(result.severity).toBe('error');
+    expect(result.recommendedDomains).toEqual(['www.k-capital.vn', 'k-capital.vn']);
+    expect(result.summary).toContain('Authorized domains');
+    expect(result.summary).toContain('norse-gantry-hv85f');
+    expect(result.adminGuidance.join(' ')).toContain('Authorized domains');
   });
 
   it('classifies auth/unauthorized-domain on apex k-capital.vn and preserves both production hostnames', () => {
@@ -74,6 +104,22 @@ describe('firebaseAuthErrors — Google Sign-In Production diagnostics', () => {
       'www.k-capital.vn',
       'k-capital.vn',
     ]);
+    expect(buildRecommendedAuthorizedDomains('localhost')).toEqual([
+      'www.k-capital.vn',
+      'k-capital.vn',
+    ]);
+  });
+
+  it('builds exact Firebase Console and Google Cloud Console URLs for norse-gantry-hv85f', () => {
+    expect(getFirebaseAuthorizedDomainsUrl(firebaseConfig.projectId)).toBe(
+      'https://console.firebase.google.com/project/norse-gantry-hv85f/authentication/settings',
+    );
+    expect(getFirebaseSignInProvidersUrl(firebaseConfig.projectId)).toBe(
+      'https://console.firebase.google.com/project/norse-gantry-hv85f/authentication/providers',
+    );
+    expect(getGoogleCloudCredentialsUrl(firebaseConfig.projectId)).toBe(
+      'https://console.cloud.google.com/apis/credentials?project=norse-gantry-hv85f',
+    );
   });
 
   it('classifies popup-blocked, popup-closed-by-user, network-request-failed, and unknown errors cleanly', () => {
@@ -82,6 +128,7 @@ describe('firebaseAuthErrors — Google Sign-In Production diagnostics', () => {
       { hostname: 'www.k-capital.vn' },
     );
     expect(popupBlocked.code).toBe('auth/popup-blocked');
+    expect(isDomainAuthorizationErrorCode(popupBlocked.code)).toBe(false);
     expect(popupBlocked.severity).toBe('error');
     expect(popupBlocked.summary).toContain('www.k-capital.vn');
 

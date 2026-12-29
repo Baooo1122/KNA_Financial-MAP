@@ -1,5 +1,6 @@
 export type GoogleSignInErrorCode =
   | 'auth/unauthorized-domain'
+  | 'auth/unauthorized-continue-uri'
   | 'auth/popup-blocked'
   | 'auth/popup-closed-by-user'
   | 'auth/cancelled-popup-request'
@@ -35,6 +36,25 @@ export const OFFICIAL_PRODUCTION_HOSTNAMES = ['www.k-capital.vn', 'k-capital.vn'
 export const OFFICIAL_FIREBASE_PROJECT_ID = 'norse-gantry-hv85f';
 export const OFFICIAL_FIREBASE_AUTH_DOMAIN = 'norse-gantry-hv85f.firebaseapp.com';
 
+export function getFirebaseAuthorizedDomainsUrl(projectId = OFFICIAL_FIREBASE_PROJECT_ID): string {
+  const cleanId = projectId.trim() || OFFICIAL_FIREBASE_PROJECT_ID;
+  return `https://console.firebase.google.com/project/${encodeURIComponent(cleanId)}/authentication/settings`;
+}
+
+export function getFirebaseSignInProvidersUrl(projectId = OFFICIAL_FIREBASE_PROJECT_ID): string {
+  const cleanId = projectId.trim() || OFFICIAL_FIREBASE_PROJECT_ID;
+  return `https://console.firebase.google.com/project/${encodeURIComponent(cleanId)}/authentication/providers`;
+}
+
+export function getGoogleCloudCredentialsUrl(projectId = OFFICIAL_FIREBASE_PROJECT_ID): string {
+  const cleanId = projectId.trim() || OFFICIAL_FIREBASE_PROJECT_ID;
+  return `https://console.cloud.google.com/apis/credentials?project=${encodeURIComponent(cleanId)}`;
+}
+
+export function isDomainAuthorizationErrorCode(code: GoogleSignInErrorCode): boolean {
+  return code === 'auth/unauthorized-domain' || code === 'auth/unauthorized-continue-uri';
+}
+
 export function extractFirebaseAuthErrorCode(err: unknown): string | null {
   if (err && typeof err === 'object' && 'code' in err) {
     const rawCode = (err as { code?: unknown }).code;
@@ -47,21 +67,22 @@ export function extractFirebaseAuthErrorCode(err: unknown): string | null {
   return match ? match[1].toLowerCase() : null;
 }
 
-function normalizeHostname(raw: string | null | undefined): string | null {
+export function normalizeHostname(raw: string | null | undefined): string | null {
   if (!raw || typeof raw !== 'string') return null;
   const cleaned = raw.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
   return cleaned || null;
 }
 
-function buildRecommendedAuthorizedDomains(hostname: string | null): string[] {
+export function buildRecommendedAuthorizedDomains(hostname: string | null): string[] {
+  const normalized = normalizeHostname(hostname);
   const ordered: string[] = [];
   if (
-    hostname &&
-    !(OFFICIAL_PRODUCTION_HOSTNAMES as readonly string[]).includes(hostname) &&
-    hostname !== 'localhost' &&
-    hostname !== '127.0.0.1'
+    normalized &&
+    !(OFFICIAL_PRODUCTION_HOSTNAMES as readonly string[]).includes(normalized) &&
+    normalized !== 'localhost' &&
+    normalized !== '127.0.0.1'
   ) {
-    ordered.push(hostname);
+    ordered.push(normalized);
   }
   for (const domain of OFFICIAL_PRODUCTION_HOSTNAMES) {
     if (!ordered.includes(domain)) {
@@ -90,21 +111,26 @@ export function classifyFirebaseGoogleSignInError(
   const projectId = options?.projectId?.trim() || OFFICIAL_FIREBASE_PROJECT_ID;
   const authDomain = options?.authDomain?.trim() || OFFICIAL_FIREBASE_AUTH_DOMAIN;
 
-  if (rawCode === 'auth/unauthorized-domain') {
+  if (rawCode === 'auth/unauthorized-domain' || rawCode === 'auth/unauthorized-continue-uri') {
     const recommendedDomains = buildRecommendedAuthorizedDomains(hostname);
     const domainListText = recommendedDomains.join(' và ');
     const isProductionPair =
       hostname !== null && (OFFICIAL_PRODUCTION_HOSTNAMES as readonly string[]).includes(hostname);
+    const isContinueUri = rawCode === 'auth/unauthorized-continue-uri';
     const summary = hostname
-      ? isProductionPair
-        ? `Tên miền "${hostname}" chưa nằm trong danh sách Authorized domains của dự án Firebase "${projectId}". Vì Firebase Authentication coi www.k-capital.vn và k-capital.vn là hai tên miền độc lập, Quản trị viên cần bổ sung cả hai tên miền này.`
-        : `Tên miền "${hostname}" chưa nằm trong danh sách Authorized domains của dự án Firebase "${projectId}". Quản trị viên cần cấp phép tên miền này trước khi đăng nhập Google.`
+      ? isContinueUri
+        ? `Tên miền "${hostname}" chưa nằm trong danh sách Authorized domains của dự án Firebase "${projectId}" nên chưa thể gửi liên kết kích hoạt hoặc đặt lại mật khẩu. Quản trị viên cần bổ sung cả www.k-capital.vn và k-capital.vn vào Authorized domains.`
+        : isProductionPair
+          ? `Tên miền "${hostname}" chưa nằm trong danh sách Authorized domains của dự án Firebase "${projectId}". Vì Firebase Authentication coi www.k-capital.vn và k-capital.vn là hai tên miền độc lập, Quản trị viên cần bổ sung cả hai tên miền này.`
+          : `Tên miền "${hostname}" chưa nằm trong danh sách Authorized domains của dự án Firebase "${projectId}". Quản trị viên cần cấp phép tên miền này trước khi đăng nhập Google.`
       : `Tên miền hiện tại chưa nằm trong danh sách Authorized domains của dự án Firebase "${projectId}". Quản trị viên cần bổ sung tên miền Production vào Firebase Console.`;
 
     return {
-      code: 'auth/unauthorized-domain',
+      code: rawCode,
       severity: 'error',
-      title: 'Tên miền chưa được cấp phép đăng nhập Google',
+      title: isContinueUri
+        ? 'Tên miền chưa được cấp phép gửi liên kết xác thực'
+        : 'Tên miền chưa được cấp phép đăng nhập Google',
       summary,
       toastMessage: hostname
         ? `Tên miền ${hostname} chưa được cấp phép trong Firebase Auth (${projectId}). Admin cần thêm vào Authorized domains.`
@@ -116,7 +142,9 @@ export function classifyFirebaseGoogleSignInError(
       adminGuidance: [
         `Mở Firebase Console của dự án ${projectId} → Authentication → Settings → tab Authorized domains.`,
         `Nhấn "Add domain" và thêm lần lượt: ${domainListText} (chỉ nhập hostname, không nhập https://).`,
-        'Lưu cấu hình, đợi 1–2 phút để Firebase đồng bộ rồi tải lại trang và bấm "Đăng nhập bằng Google".',
+        isContinueUri
+          ? 'Lưu cấu hình, đợi 1–2 phút để Firebase đồng bộ rồi thử gửi lại liên kết kích hoạt hoặc đặt lại mật khẩu.'
+          : 'Lưu cấu hình, đợi 1–2 phút để Firebase đồng bộ rồi tải lại trang và bấm "Đăng nhập bằng Google".',
         `Nếu vẫn gặp lỗi OAuth/API Key, kiểm tra thêm Authorized JavaScript origins và HTTP referrers trên Google Cloud Console của dự án ${projectId}.`,
       ],
     };

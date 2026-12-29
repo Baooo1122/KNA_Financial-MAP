@@ -2,7 +2,10 @@ import React, { useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  Check,
   CheckCircle2,
+  Copy,
+  ExternalLink,
   Eye,
   EyeOff,
   Info,
@@ -12,6 +15,12 @@ import {
 } from 'lucide-react';
 import { useFinance } from '../context/FinanceContext.tsx';
 import { shouldHideLoginDemoButton } from '../domain/centralizedAuth.ts';
+import {
+  getFirebaseAuthorizedDomainsUrl,
+  getFirebaseSignInProvidersUrl,
+  getGoogleCloudCredentialsUrl,
+  isDomainAuthorizationErrorCode,
+} from '../domain/firebaseAuthErrors.ts';
 import { Button } from '../design-system/index.ts';
 import {
   BRAND_LOGO_PATHS,
@@ -60,8 +69,21 @@ export function CentralizedLoginCard() {
   const [rememberMe, setRememberMe] = useState(true);
   const [forgotMode, setForgotMode] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [copiedDomain, setCopiedDomain] = useState<string | null>(null);
 
   const hideDemoOnLogin = shouldHideLoginDemoButton();
+
+  const handleCopyHostname = async (hostname: string) => {
+    try {
+      await navigator.clipboard.writeText(hostname);
+      setCopiedDomain(hostname);
+      window.setTimeout(() => {
+        setCopiedDomain((prev) => (prev === hostname ? null : prev));
+      }, 2000);
+    } catch {
+      setCopiedDomain(null);
+    }
+  };
 
   const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -370,10 +392,10 @@ export function CentralizedLoginCard() {
             </button>
           </div>
 
-          {(googleSignInError.code === 'auth/unauthorized-domain' ||
+          {(isDomainAuthorizationErrorCode(googleSignInError.code) ||
             googleSignInError.code === 'auth/operation-not-allowed') && (
             <div className="pt-2.5 border-t border-[#FECACA] space-y-2.5 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 {googleSignInError.hostname && (
                   <div className="bg-white/80 border border-[#FECACA] rounded px-2.5 py-1.5">
                     <span className="block text-[11px] text-[#991B1B]">Tên miền đang truy cập</span>
@@ -388,7 +410,43 @@ export function CentralizedLoginCard() {
                     {googleSignInError.projectId}
                   </code>
                 </div>
+                <div className="bg-white/80 border border-[#FECACA] rounded px-2.5 py-1.5">
+                  <span className="block text-[11px] text-[#991B1B]">Auth Domain</span>
+                  <code className="font-mono font-semibold text-[#7F1D1D] break-all">
+                    {googleSignInError.authDomain}
+                  </code>
+                </div>
               </div>
+
+              {isDomainAuthorizationErrorCode(googleSignInError.code) &&
+                googleSignInError.recommendedDomains.length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="font-semibold text-[#7F1D1D]">
+                      Tên miền cần thêm vào Authorized domains (nhấn để sao chép nhanh):
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {googleSignInError.recommendedDomains.map((domain) => {
+                        const isCopied = copiedDomain === domain;
+                        return (
+                          <button
+                            key={domain}
+                            type="button"
+                            onClick={() => void handleCopyHostname(domain)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-[#FCA5A5] bg-white hover:bg-[#FFF5F5] text-[#7F1D1D] font-mono text-[11px] font-semibold cursor-pointer"
+                            title={`Sao chép ${domain}`}
+                          >
+                            <span>{domain}</span>
+                            {isCopied ? (
+                              <Check className="w-3.5 h-3.5 text-[#059669]" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5 text-[#991B1B]" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
               {googleSignInError.adminGuidance.length > 0 && (
                 <div className="space-y-1">
@@ -403,25 +461,33 @@ export function CentralizedLoginCard() {
                 </div>
               )}
 
-              <div className="pt-1">
+              <div className="pt-1 flex flex-wrap items-center gap-x-4 gap-y-1.5">
                 <a
                   href={
                     googleSignInError.code === 'auth/operation-not-allowed'
-                      ? `https://console.firebase.google.com/project/${encodeURIComponent(
-                          googleSignInError.projectId,
-                        )}/authentication/providers`
-                      : `https://console.firebase.google.com/project/${encodeURIComponent(
-                          googleSignInError.projectId,
-                        )}/authentication/settings`
+                      ? getFirebaseSignInProvidersUrl(googleSignInError.projectId)
+                      : getFirebaseAuthorizedDomainsUrl(googleSignInError.projectId)
                   }
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center font-medium text-[#232B78] underline underline-offset-2 hover:text-[#1D95D1]"
+                  className="inline-flex items-center gap-1 font-medium text-[#232B78] underline underline-offset-2 hover:text-[#1D95D1]"
                 >
                   {googleSignInError.code === 'auth/operation-not-allowed'
                     ? `Mở Firebase Console → Sign-in method (${googleSignInError.projectId})`
                     : `Mở Firebase Console → Authorized domains (${googleSignInError.projectId})`}
+                  <ExternalLink className="w-3 h-3 shrink-0" />
                 </a>
+                {isDomainAuthorizationErrorCode(googleSignInError.code) && (
+                  <a
+                    href={getGoogleCloudCredentialsUrl(googleSignInError.projectId)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-medium text-[#232B78] underline underline-offset-2 hover:text-[#1D95D1]"
+                  >
+                    Google Cloud Console → Credentials
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </a>
+                )}
               </div>
             </div>
           )}

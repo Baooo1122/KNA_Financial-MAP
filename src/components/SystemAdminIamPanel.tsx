@@ -1,10 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   Copy,
   Edit3,
+  ExternalLink,
   Eye,
   FileCheck2,
+  Globe,
   History,
   KeyRound,
   Lock,
@@ -24,6 +27,14 @@ import {
 import { useFinance } from '../context/FinanceContext.tsx';
 import { formatVND } from '../domain/engine.ts';
 import { formatMemberLastLoginLabel } from '../domain/centralizedAuth.ts';
+import {
+  buildRecommendedAuthorizedDomains,
+  getFirebaseAuthorizedDomainsUrl,
+  getFirebaseSignInProvidersUrl,
+  getGoogleCloudCredentialsUrl,
+  OFFICIAL_PRODUCTION_HOSTNAMES,
+} from '../domain/firebaseAuthErrors.ts';
+import { FIREBASE_AUTH_RUNTIME_META } from '../lib/firebase.ts';
 import {
   APPROVAL_REQUEST_TYPE_LABELS,
   DEFAULT_ROLE_PERMISSION_MATRIX,
@@ -112,7 +123,28 @@ export function SystemAdminIamPanel() {
   const [editPermsMember, setEditPermsMember] = useState<WorkspaceMemberRecord | null>(null);
   const [copyPermsMember, setCopyPermsMember] = useState<WorkspaceMemberRecord | null>(null);
   const [openMenuUid, setOpenMenuUid] = useState<string | null>(null);
+  const [copiedAuthDomain, setCopiedAuthDomain] = useState<string | null>(null);
   const actionMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const currentBrowserHostname =
+    typeof window !== 'undefined' && window.location?.hostname ? window.location.hostname : null;
+  const authChecklistDomains = useMemo(
+    () => buildRecommendedAuthorizedDomains(currentBrowserHostname),
+    [currentBrowserHostname],
+  );
+
+  const handleCopyAuthDomain = async (domain: string) => {
+    try {
+      await navigator.clipboard.writeText(domain);
+      setCopiedAuthDomain(domain);
+      notify('success', `Đã sao chép tên miền "${domain}" để dán vào Authorized domains.`);
+      window.setTimeout(() => {
+        setCopiedAuthDomain((prev) => (prev === domain ? null : prev));
+      }, 2000);
+    } catch {
+      notify('info', `Hãy sao chép thủ công tên miền: ${domain}`);
+    }
+  };
 
   useEffect(() => {
     if (!openMenuUid) return;
@@ -1210,6 +1242,112 @@ export function SystemAdminIamPanel() {
               • Tài khoản cũ đã loại bỏ 100% đặc quyền mặc định:{' '}
               <strong className="font-mono">{REMOVED_LEGACY_ADMIN_EMAIL}</strong> (không còn Root/Admin/Backup/Fallback; lịch sử giao dịch &amp; audit log quá khứ được giữ nguyên).
             </p>
+          </div>
+
+          <div className="rounded-xl border border-[#DCE2F2] bg-white p-4 space-y-3 text-[#374151]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-semibold text-[#232B78] flex items-center gap-1.5">
+                <Globe className="w-4 h-4 text-[#1577AA]" />
+                Kiểm tra cấu hình xác thực Firebase &amp; Tên miền Production (Authorized domains)
+              </p>
+              <span className="text-[11px] text-[#64748B]">Chỉ đọc · Khớp cấu hình Production</span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              <div className="rounded-lg border border-[#E6EBF7] bg-[#F7F9FC] px-3 py-2">
+                <span className="block text-[11px] text-[#64748B]">Firebase Project ID</span>
+                <code className="font-mono font-semibold text-[#232B78] break-all">
+                  {FIREBASE_AUTH_RUNTIME_META.projectId}
+                </code>
+              </div>
+              <div className="rounded-lg border border-[#E6EBF7] bg-[#F7F9FC] px-3 py-2">
+                <span className="block text-[11px] text-[#64748B]">Firebase Auth Domain</span>
+                <code className="font-mono font-semibold text-[#232B78] break-all">
+                  {FIREBASE_AUTH_RUNTIME_META.authDomain}
+                </code>
+              </div>
+              <div className="rounded-lg border border-[#E6EBF7] bg-[#F7F9FC] px-3 py-2">
+                <span className="block text-[11px] text-[#64748B]">Tên miền đang truy cập</span>
+                <code className="font-mono font-semibold text-[#232B78] break-all">
+                  {currentBrowserHostname || '—'}
+                </code>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="font-medium text-[#1E293B]">
+                Danh sách tên miền bắt buộc có trong <strong>Authorized domains</strong> (Firebase coi{' '}
+                <code className="font-mono text-[#232B78]">www.k-capital.vn</code> và{' '}
+                <code className="font-mono text-[#232B78]">k-capital.vn</code> là 2 tên miền độc lập):
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {authChecklistDomains.map((domain) => {
+                  const isOfficial = (OFFICIAL_PRODUCTION_HOSTNAMES as readonly string[]).includes(domain);
+                  const isCopied = copiedAuthDomain === domain;
+                  return (
+                    <button
+                      key={domain}
+                      type="button"
+                      onClick={() => void handleCopyAuthDomain(domain)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#DCE2F2] bg-[#F7F9FC] hover:bg-[#EEF1F9] text-[#232B78] font-mono text-[11px] font-semibold cursor-pointer"
+                      title={`Sao chép ${domain}`}
+                    >
+                      <span>{domain}</span>
+                      <span className="font-sans font-normal text-[10px] text-[#64748B]">
+                        {isOfficial ? 'Production' : 'Hiện hành'}
+                      </span>
+                      {isCopied ? (
+                        <Check className="w-3.5 h-3.5 text-[#059669]" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5 text-[#475569]" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <ul className="list-disc pl-5 space-y-1 text-[11px] text-[#4B5563]">
+              <li>
+                <strong>Authorized domains</strong>: phải có đủ cả <code>www.k-capital.vn</code> và{' '}
+                <code>k-capital.vn</code> để tránh lỗi <code>auth/unauthorized-domain</code> khi đăng nhập Google và{' '}
+                <code>auth/unauthorized-continue-uri</code> khi gửi email kích hoạt nhân viên.
+              </li>
+              <li>
+                <strong>Sign-in method</strong>: đảm bảo đã bật cả <strong>Google</strong> (cho Root Admin) và{' '}
+                <strong>Email/Password</strong> (cho tài khoản nhân viên nội bộ).
+              </li>
+            </ul>
+
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1 border-t border-[#EEF1F9]">
+              <a
+                href={getFirebaseAuthorizedDomainsUrl(FIREBASE_AUTH_RUNTIME_META.projectId)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-[#1577AA] hover:text-[#232B78] underline underline-offset-2"
+              >
+                Firebase Console → Authorized domains
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+              <a
+                href={getFirebaseSignInProvidersUrl(FIREBASE_AUTH_RUNTIME_META.projectId)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-[#1577AA] hover:text-[#232B78] underline underline-offset-2"
+              >
+                Firebase Console → Sign-in method
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+              <a
+                href={getGoogleCloudCredentialsUrl(FIREBASE_AUTH_RUNTIME_META.projectId)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-[#1577AA] hover:text-[#232B78] underline underline-offset-2"
+              >
+                Google Cloud Console → Credentials
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            </div>
           </div>
 
           <div className="rounded-xl border border-[#DCE2F2] bg-[#F7F9FC] p-4 space-y-2 text-[#374151]">
