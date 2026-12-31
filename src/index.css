@@ -174,3 +174,122 @@
     display: table-header-group;
   }
 }
+
+/* Shared screen geometry. Keep print layouts, charts and circular badges intact. */
+@media screen {
+  :root {
+    --hub-gutter: 16px;
+    --hub-stack: 16px;
+    --hub-icon: 16px;
+    --hub-nav-icon: 18px;
+  }
+  @media (min-width: 64rem) {
+    :root { --hub-gutter: 24px; --hub-stack: 20px; }
+  }
+
+  #main-content { padding: var(--hub-gutter); }
+  header.sticky > div:first-child { padding-inline: var(--hub-gutter); }
+  #main-content > div > .grid.gap-4 { gap: 16px; }
+  header.sticky .h-9 { height: 36px; }
+  header.sticky .h-9.w-9 { width: 36px; }
+  @media (max-width: 63.99rem) {
+    header.sticky > .flex-wrap:has(> select) {
+      padding-inline: var(--hub-gutter);
+      gap: 6px;
+    }
+    header.sticky > .flex-wrap > select.h-9 {
+      min-width: 108px;
+      padding-inline: 5px;
+    }
+    header.sticky > .flex-wrap:has(> select) button.h-9.inline-flex:not(.w-9) {
+      padding-inline: 5px;
+      gap: 4px;
+    }
+  }
+  @media (max-width: 24rem) {
+    header.sticky > .flex-wrap:has(> select):has(> .relative) > button.h-9:not(.w-9) {
+      flex: 1 0 60%;
+    }
+  }
+  #main-content > :is(.space-y-5, .space-y-6) > :not(:last-child) {
+    margin-block-end: var(--hub-stack);
+  }
+  #main-content > div > header:has(h1) {
+    gap: 12px;
+    padding-block-end: 0;
+  }
+  #main-content > div > header h1 { line-height: 1.3; }
+  #main-content > div > header h1 + * { flex-shrink: 0; }
+
+  /* A single rhythm for section cards, KPI grids and their inner controls. */
+  #main-content :is(.rounded-xl, .rounded-2xl, .rounded-\[12px\]).border {
+    border-radius: var(--radius-lg);
+  }
+  #main-content :is(.rounded-xl, .rounded-2xl, .rounded-\[12px\]).border.bg-white {
+    box-shadow: var(--shadow-card);
+  }
+  #main-content > div > .grid:is(.gap-5, .gap-6) { gap: 16px; }
+  #main-content > div > section.grid > button.group.border {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    min-width: 0;
+    padding: var(--hub-stack);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-card);
+    font-variant-numeric: tabular-nums;
+  }
+  #main-content > div > section.grid > button.group.border:hover {
+    border-color: var(--kna-sky-500, #1d95d1);
+  }
+  :is(button, select, input, textarea, a):is(.rounded-\[7px\], .rounded-\[8px\]),
+  header.sticky .rounded-\[7px\] {
+    border-radius: var(--radius-md);
+  }
+  [role="tablist"].inline-flex.p-1 {
+    gap: 4px;
+    padding: 3px; /* 3px + 1px border = 4px inset */
+    border-radius: var(--radius-lg);
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  [role="tablist"].p-1 > [role="tab"] {
+    border-radius: var(--radius-md);
+    flex-shrink: 0;
+  }
+
+  /* Reserve a stable leading column for navigation, independent of trailing badges. */
+  nav.flex-1.overflow-y-auto { padding-block: 16px; }
+  nav.flex-1.overflow-y-auto > div > div:first-child { padding-bottom: 6px; /* plus 2px row separation */ }
+  nav.flex-1.overflow-y-auto button.w-full {
+    border-radius: var(--radius-md);
+    min-height: 40px;
+  }
+  nav.flex-1.overflow-y-auto button.w-full > span:first-child { gap: 12px; }
+  nav.flex-1.overflow-y-auto button.w-full > span:first-child > svg.lucide:first-child {
+    width: var(--hub-nav-icon);
+    height: var(--hub-nav-icon);
+    stroke-width: 1.8;
+    flex: none;
+  }
+  nav.flex-1.overflow-y-auto button[aria-current="page"] {
+    font-weight: 600;
+  }
+  :is(header.sticky, #main-content, [role="dialog"]) :is(button, a).inline-flex:is(.h-9, .h-10) {
+    gap: 8px;
+  }
+  :is(header.sticky, #main-content, [role="dialog"]) button:is(.h-8, .h-9, .h-10, .min-h-\[38px\]) svg.lucide:not(.absolute),
+  header.sticky .h-9 > svg.lucide {
+    width: var(--hub-icon);
+    height: var(--hub-icon);
+    stroke-width: 1.8;
+    flex: none;
+  }
+  @media (max-width: 39.99rem) {
+    #main-content > div > .grid:is(.gap-4, .gap-5, .gap-6) { gap: 12px; }
+    #main-content :is(.rounded-xl, .rounded-2xl, .rounded-\[12px\]).border:is(.p-5, .p-6) {
+      padding: 16px;
+    }
+    nav.flex-1.overflow-y-auto button.w-full { min-height: 44px; }
+  }
+}
