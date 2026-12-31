@@ -310,7 +310,11 @@ export default function DashboardView() {
     ],
   );
 
-  const lowestPoint = useMemo(() => findLowest13WeekBalance(forecast.buckets), [forecast.buckets]);
+  const canShowBalance = mode !== 'live' || Number.isFinite(cfoAnalytics.liquidity.standardized.bookCashBalance);
+  const lowestPoint = useMemo(
+    () => canShowBalance ? findLowest13WeekBalance(forecast.buckets) : null,
+    [canShowBalance, forecast.buckets],
+  );
   const lowestBucket = useMemo(
     () =>
       lowestPoint
@@ -733,7 +737,14 @@ export default function DashboardView() {
         />
       )}
 
-      {!hasAnyScopedData ? (
+      {mode === 'live' && !hasAnyScopedData && !nineTabBundle && sourceRegistry.configuredCount > 0 ? (
+        <EmptyStateCard
+          title={isSyncBusy ? 'Đang tải dữ liệu Google Sheets' : 'Chưa tải dữ liệu trong phiên này'}
+          description="Hãy đồng bộ để xem sổ và các chỉ số tài chính. Nếu Google yêu cầu, hãy chọn tài khoản có quyền đọc các tệp nguồn."
+          actionLabel={isSyncBusy ? 'Đang đồng bộ…' : 'Tải dữ liệu từ Sheets'}
+          onAction={() => { if (!isSyncBusy) void syncLiveGoogleSheetNow(false, 'manual'); }}
+        />
+      ) : !hasAnyScopedData ? (
         <EmptyStateCard
           title="Không có dữ liệu phù hợp pháp nhân đang chọn"
           description="Pháp nhân bạn chọn hiện chưa có hợp đồng, khoản chi hoặc số dư tài khoản ngân hàng."
@@ -783,7 +794,7 @@ export default function DashboardView() {
 
             {/* KPI 2: Đáy tiền 13 tuần */}
             <button
-              type="button"
+              type="button" disabled={!canShowBalance}
               onClick={() => {
                 setSelectedWeekIndex(null);
                 setDrilldownKind('lowest_13w');
@@ -815,11 +826,12 @@ export default function DashboardView() {
                         : 'text-[#232B78]'
                   }`}
                 >
-                  {lowestPoint ? formatMoneyUnit(lowestPoint.amount, unit) : '—'}
+                  {lowestPoint ? formatMoneyUnit(lowestPoint.amount, unit) : 'Chưa đủ dữ liệu'}
                 </p>
-                <Sparkline label="Xu hướng số dư cuối tuần theo kịch bản đang chọn"
+                {canShowBalance && (
+                  <Sparkline label="Xu hướng số dư cuối tuần theo kịch bản đang chọn"
                   color={isLowestBelowBuffer ? red : KNA_CHART_SERIES_PALETTE[0]}
-                  values={forecastChartData.map(p => p.closingBalance)} />
+                  values={forecastChartData.map(p => p.closingBalance)} />)}
               </div>
               <p className="mt-1.5 text-xs text-[#475569] leading-snug">
                 {lowestPoint ? (
@@ -831,7 +843,7 @@ export default function DashboardView() {
                     )}
                   </>
                 ) : (
-                  'Chưa có dữ liệu 13 tuần'
+                  'Cần số dư tiền theo sổ để xác định đáy tiền'
                 )}
               </p>
             </button>
@@ -908,10 +920,11 @@ export default function DashboardView() {
                     Dự báo dòng tiền 13 tuần
                   </h2>
                   <p className="text-xs text-[#475569] mt-0.5">
-                    Bấm vào bất kỳ tuần nào để xem chi tiết Thu – Chi · Đáy tiền tại{' '}
+                    {canShowBalance ? (<>
+                      Bấm vào bất kỳ tuần nào để xem chi tiết Thu – Chi · Đáy tiền tại{' '}
                     <strong className="text-[#232B78]">
                       {lowestPoint ? `${lowestPoint.weekLabel} (${formatMoneyUnit(lowestPoint.amount, unit)})` : '—'}
-                    </strong>
+                    </strong></>) : 'Chưa có số dư tiền theo sổ. Chưa thể xác định số dư cuối tuần.'}
                   </p>
                 </div>
 
@@ -937,12 +950,13 @@ export default function DashboardView() {
                 </div>
               </div>
 
-              <ForecastChart data={forecastChartData} reserve={Math.max(0, safetyBuffer)}
+              {canShowBalance && (
+                <ForecastChart data={forecastChartData} reserve={Math.max(0, safetyBuffer)}
                 money={v => formatMoneyUnit(v, unit)} axis={v => formatAxisByUnit(v, unit)}
                 onSelect={week => {
                   setSelectedWeekIndex(week);
                   setDrilldownKind('lowest_13w');
-                }} />
+                }} />)}
 
               <div className="pt-2 border-t border-[#E6EBF7] flex flex-wrap items-center justify-between gap-2 text-xs text-[#475569]">
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1">

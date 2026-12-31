@@ -158,7 +158,7 @@ export async function mintServerServiceAccountAccessToken(): Promise<string | nu
   const claimSet = base64UrlEncode(
     JSON.stringify({
       iss: sa.clientEmail,
-      scope: 'https://www.googleapis.com/auth/spreadsheets',
+      scope: 'https://www.googleapis.com/auth/spreadsheets.readonly',
       aud: 'https://oauth2.googleapis.com/token',
       exp,
       iat,

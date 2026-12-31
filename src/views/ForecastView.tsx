@@ -81,7 +81,7 @@ const INVESTMENT_EVENT_LABELS: Record<string, string> = {
 
 export default function ForecastView() {
   const {
-    workspace,
+    workspace, mode,
     contracts,
     expenses,
     bankAccounts,
@@ -300,9 +300,10 @@ export default function ForecastView() {
     ],
   );
 
+  const canShowBalance = mode !== 'live' || Number.isFinite(cfoAnalytics.liquidity.standardized.bookCashBalance);
   const lowestPoint = useMemo(
-    () => findLowest13WeekBalance(scenarioForecast.buckets),
-    [scenarioForecast.buckets],
+    () => canShowBalance ? findLowest13WeekBalance(scenarioForecast.buckets) : null,
+    [canShowBalance, scenarioForecast.buckets],
   );
 
   const overdueClassified = useMemo(
@@ -485,12 +486,12 @@ export default function ForecastView() {
                 Dự kiến cuối tuần 13 ({scenarioLabel})
               </p>
               <p className="text-2xl font-bold text-[#232B78] mt-0.5">
-                {formatVND(endingScenario)}
+                {canShowBalance ? formatVND(endingScenario) : 'Chưa đủ dữ liệu'}
               </p>
               <p className="text-xs text-[#64748B] mt-0.5">
                 {lowestPoint
                   ? `Đáy 13 tuần: ${formatVND(lowestPoint.amount, true)} (${lowestPoint.weekLabel})`
-                  : `Chưa gồm NAV đầu tư (${formatVND(scenarioForecast.investmentNavTotal, true)})`}
+                  : !canShowBalance ? 'Thiếu số dư tiền theo sổ' : `Chưa gồm NAV đầu tư (${formatVND(scenarioForecast.investmentNavTotal, true)})`}
               </p>
             </div>
           }
@@ -533,7 +534,7 @@ export default function ForecastView() {
             />
           </div>
           <p className="mt-1.5 text-xl font-semibold font-mono tabular-nums text-[#232B78]">
-            {formatVND(scenarioForecast.buckets[0]?.openingBalance ?? 0, true)}
+            {canShowBalance ? formatVND(scenarioForecast.buckets[0]?.openingBalance ?? 0, true) : 'Chưa đủ dữ liệu'}
           </p>
           <p className="mt-1 text-xs text-[#475569] leading-snug">
             {cfoAnalytics.liquidity.standardized.primaryHeadlineLabel}:{' '}
@@ -673,17 +674,18 @@ export default function ForecastView() {
                 Thu – Chi hàng tuần &amp; Đường số dư tiền theo sổ (13 tuần)
               </h2>
               <p className="text-xs text-[#475569] mt-0.5">
-                Hai biểu đồ đồng bộ trục thời gian · Quá hạn chưa đánh giá: {scenarioForecast.unassessedOverdueSpreadLabel}
+{canShowBalance ? (<>Hai biểu đồ đồng bộ trục thời gian · Quá hạn chưa đánh giá: {scenarioForecast.unassessedOverdueSpreadLabel}</>) : 'Thiếu số dư tiền theo sổ. Xem dự thu và dự chi trong bảng chi tiết bên dưới.'}
               </p>
             </div>
-            {isCustomScenarioActive && (
+            {canShowBalance && isCustomScenarioActive && (
               <span className="text-xs font-mono tabular-nums text-[#1577AA] font-semibold">
                 Chênh lệch so với Cơ sở cuối tuần 13: {scenarioDelta >= 0 ? '+' : ''}
                 {formatVND(scenarioDelta, true)}
               </span>
             )}
           </div>
-          <ChartFrame title="Dự báo dòng tiền 13 tuần" tools={<span>Chọn tuần để xem dòng tương ứng trong bảng chi tiết.</span>}>
+          {canShowBalance && (
+            <ChartFrame title="Dự báo dòng tiền 13 tuần" tools={<span>Chọn tuần để xem dòng tương ứng trong bảng chi tiết.</span>}>
             {(expanded, close) => (
               <CashflowSplitCharts
                 buckets={scenarioForecast.buckets}
@@ -700,7 +702,7 @@ export default function ForecastView() {
                 }}
               />
             )}
-          </ChartFrame>
+          </ChartFrame>)}
         </section>
 
         {/* Cột chọn kịch bản mô phỏng — tách bạch hoàn toàn với Đánh giá nghiệp vụ đã lưu */}
@@ -805,7 +807,8 @@ export default function ForecastView() {
             </div>
 
             {/* Tóm tắt nhanh đáy thanh khoản & cuối tuần 13 của cả 3 kịch bản */}
-            <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#E6EBF7] text-[11px] font-mono tabular-nums">
+            {canShowBalance && (
+              <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#E6EBF7] text-[11px] font-mono tabular-nums">
               <div className="p-2 rounded-lg bg-[#FEF2F2]/60 border border-[#FECACA]">
                 <p className="font-sans text-[#991B1B] font-medium">Đáy Thận trọng</p>
                 <p className="font-semibold text-[#991B1B] mt-0.5">
@@ -833,7 +836,7 @@ export default function ForecastView() {
                   {cfoAnalytics.forecastComparison.lowestOptimistic.weekLabel}
                 </p>
               </div>
-            </div>
+            </div>)}
 
             {/* Đồng bộ hạn mức tiền nhàn rỗi (Phần A2) với Dashboard chính */}
             <div className="p-2.5 rounded-lg bg-[#F8FAFC] border border-[#DCE2F2] text-[11px] space-y-1">
@@ -1353,7 +1356,7 @@ export default function ForecastView() {
                       </span>
                     </td>
                     <td className="px-3 py-2.5 text-right text-[#4B5563]">
-                      {formatVND(b.openingBalance, true)}
+                      {canShowBalance ? formatVND(b.openingBalance, true) : 'Chưa đủ dữ liệu'}
                     </td>
                     <td className="px-3 py-2.5 text-right text-[#1577AA]">
                       {formatVND(b.actualInflow + b.forecastOperatingInflow, true)}
@@ -1387,7 +1390,7 @@ export default function ForecastView() {
                         b.closingBalance < 0 ? 'text-[#DC2626]' : 'text-[#232B78]'
                       }`}
                     >
-                      {formatVND(b.closingBalance, true)}
+                      {canShowBalance ? formatVND(b.closingBalance, true) : 'Chưa đủ dữ liệu'}
                     </td>
                   </tr>
                 );
