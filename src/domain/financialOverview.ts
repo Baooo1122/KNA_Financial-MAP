@@ -406,10 +406,48 @@ export function resolveEntityIdStrict(
   for (const e of entities) {
     const shortA = stripVietnameseDiacritics(e.shortName);
     const codeA = stripVietnameseDiacritics(e.code);
-    if ((shortA && a.includes(shortA)) || (codeA && a.includes(codeA))) {
+    const nameA = stripVietnameseDiacritics(e.name);
+    if (
+      (shortA && a.includes(shortA)) ||
+      (codeA && a.includes(codeA)) ||
+      (nameA && a.includes(nameA))
+    ) {
       return { entityId: e.id, raw: s };
     }
   }
+
+  // Khớp linh hoạt theo tên gọi phổ biến trên sổ Google Sheets cho 2 pháp nhân chính thức KNA
+  // (chỉ khớp khi pháp nhân tương ứng thực sự có mặt trong danh mục `entities`).
+  const compact = a.replace(/[^a-z0-9]+/g, ' ').trim();
+  const isKnaLawRaw =
+    ((compact.includes('luat') || compact.includes('law')) && compact.includes('kna')) ||
+    compact === 'cong ty luat' ||
+    compact === 'cty luat' ||
+    compact === 'luat kna' ||
+    compact === 'knalaw';
+  if (isKnaLawRaw) {
+    const lawEntity = entities.find((e) => {
+      const hay = stripVietnameseDiacritics(`${e.id} ${e.code} ${e.shortName} ${e.name}`);
+      return hay.includes('luat') || hay.includes('law');
+    });
+    if (lawEntity) return { entityId: lawEntity.id, raw: s };
+  }
+
+  const isKnaConsultingRaw =
+    ((compact.includes('tu van') || compact.includes('consulting')) && compact.includes('kna')) ||
+    compact === 'cong ty tu van' ||
+    compact === 'cty tu van' ||
+    compact === 'tu van kna' ||
+    compact === 'kna tv' ||
+    compact === 'knaconsulting';
+  if (isKnaConsultingRaw) {
+    const consultingEntity = entities.find((e) => {
+      const hay = stripVietnameseDiacritics(`${e.id} ${e.code} ${e.shortName} ${e.name}`);
+      return hay.includes('tu van') || hay.includes('consulting') || hay.includes('kna-tv');
+    });
+    if (consultingEntity) return { entityId: consultingEntity.id, raw: s };
+  }
+
   return { entityId: null, raw: s };
 }
 

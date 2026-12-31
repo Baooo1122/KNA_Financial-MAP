@@ -47,7 +47,6 @@ import {
   SegmentedTabs,
 } from '../design-system/index.ts';
 import { useFinance } from '../context/FinanceContext.tsx';
-import { KNA_DEFAULT_DRIVE_FOLDER } from '../domain/demoData.ts';
 import { resolveExternalSourceLinkMeta } from '../domain/displayHelpers.ts';
 import {
   computeCashBalanceBridge,
@@ -204,14 +203,11 @@ export default function InvestmentsView() {
   const investmentSourceLink = useMemo(
     () =>
       resolveExternalSourceLinkMeta({
-        sheetUrl: workspace.liveSheetUrl || workspace.masterSheetUrl,
+        sheetUrl: workspace.driveLinks.investment?.url || workspace.liveSheetUrl || '',
         tabKey: 'investments',
         tabName: KNA_DAU_TU_TAB_NAMES.stockTransactions,
         tabGids: workspace.sheetTabGids,
-        fallbackDriveUrl:
-          workspace.driveLinks.investment?.url ||
-          workspace.driveLinks.finance.url ||
-          KNA_DEFAULT_DRIVE_FOLDER,
+        fallbackDriveUrl: workspace.driveLinks.investment?.url || '',
         userRole: currentUser.role,
       }),
     [workspace, currentUser.role],

@@ -15,6 +15,7 @@ import {
   DATA_SOURCE_CATALOG,
   DATA_SOURCE_ORDER,
   matchMetadataTabsToSource,
+  OFFICIAL_LIVE_KNA_ENTITIES,
   validateGoogleSheetSourceUrl,
   type DataSourceConnectionStatus,
   type DataSourceKey,
@@ -434,6 +435,11 @@ export async function syncDataSourcesServer(params: {
   const accountingUrl = readableForNineTab('accounting');
   const sharedFundUrl = readableForNineTab('shared_fund');
 
+  const effectiveEntities =
+    Array.isArray(workspace.entities) && workspace.entities.length > 0
+      ? workspace.entities
+      : OFFICIAL_LIVE_KNA_ENTITIES.map((e) => ({ ...e }));
+
   let nineTabBundle: NineTabReadOnlyBundle | null = null;
   if (contractsUrl || accountingUrl || sharedFundUrl) {
     try {
@@ -444,7 +450,7 @@ export async function syncDataSourcesServer(params: {
           sharedFundFileUrl: sharedFundUrl || undefined,
         },
         accessToken,
-        entities: workspace.entities,
+        entities: effectiveEntities,
       });
 
       nineTabBundle = memberScope
@@ -529,7 +535,7 @@ export async function syncDataSourcesServer(params: {
       const cfoRes = await fetchCfoExtensionsFromGoogleSheets({
         sourceUrls: cfoSourceInputs,
         accessToken,
-        entities: workspace.entities,
+        entities: effectiveEntities,
       });
       cfoBundle = cfoRes.bundle;
       if (cfoRes.warnings.length > 0) {

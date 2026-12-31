@@ -36,6 +36,10 @@ import {
   DEMO_WORKSPACE,
   PRODUCTION_ADMIN_EMAIL,
 } from '../domain/demoData.ts';
+import {
+  normalizeLiveWorkspaceEntities,
+  normalizeWorkspaceDriveLinksWithVerifiedDefaults,
+} from '../domain/sourceRegistry.ts';
 import { computeSheetSyncPlan, type SheetSyncPlan } from '../domain/syncPlan.ts';
 import {
   computeNextSyncBackoff,
@@ -279,6 +283,9 @@ export async function ensureLiveUserAndWorkspace(params: {
     } else if (decision.effectiveRole === 'admin') {
       workspace = {
         ...DEMO_WORKSPACE,
+        dataSourceMode: 'MULTI_SOURCE',
+        entities: normalizeLiveWorkspaceEntities([]),
+        driveLinks: normalizeWorkspaceDriveLinksWithVerifiedDefaults(DEMO_WORKSPACE.driveLinks),
         openingBalanceAmount: 0,
         closedThroughDate: '',
         lastSheetsSyncAt: '',
@@ -289,6 +296,9 @@ export async function ensureLiveUserAndWorkspace(params: {
     } else {
       workspace = {
         ...DEMO_WORKSPACE,
+        dataSourceMode: 'MULTI_SOURCE',
+        entities: normalizeLiveWorkspaceEntities([]),
+        driveLinks: normalizeWorkspaceDriveLinksWithVerifiedDefaults(DEMO_WORKSPACE.driveLinks),
         openingBalanceAmount: 0,
         closedThroughDate: '',
         lastSheetsSyncAt: '',

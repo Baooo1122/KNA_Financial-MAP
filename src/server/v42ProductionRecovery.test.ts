@@ -1,13 +1,24 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  buildSourceRegistrySummary,
+  createInitialSourceRegistryItem,
+  DATA_SOURCE_ORDER,
   DRIVE_FOLDER_URL_ERROR_VI,
   isGoogleDriveFolderUrl,
   matchMetadataTabsToSource,
+  normalizeLiveWorkspaceEntities,
   normalizeWorkspaceDriveLinksWithVerifiedDefaults,
+  OFFICIAL_LIVE_KNA_ENTITIES,
   validateGoogleSheetSourceUrl,
   VERIFIED_DEFAULT_SOURCE_URLS,
   VERIFIED_SPREADSHEET_IDS,
+  type DataSourceKey,
+  type DataSourceRegistryItem,
 } from '../domain/sourceRegistry.ts';
+import {
+  parseNineTabContractsMatrix,
+  resolveEntityIdStrict,
+} from '../domain/financialOverview.ts';
 import {
   apiRequest,
   BACKEND_UNAVAILABLE_MESSAGE_VI,
@@ -367,6 +378,22 @@ describe('4-Source Google Sheets Registry, URL Validation & Fault Isolation', ()
     expect(normalized.accounting.url).toBe(customAccountingUrl);
     expect(normalized.department.url).toBe(VERIFIED_DEFAULT_SOURCE_URLS.department);
     expect(normalized.investment?.url).toBe('');
+
+    // Regression check: initial SourceRegistrySummary before first inspect/sync MUST report configuredCount=3 (NOT 0!)
+    // so Live mode never blocks the user behind the legacy LiveUnconfiguredGuide screen.
+    const initialItems = {} as Record<DataSourceKey, DataSourceRegistryItem>;
+    for (const key of DATA_SOURCE_ORDER) {
+      const url = key === 'investment' ? (normalized.investment?.url ?? '') : normalized[key].url;
+      initialItems[key] = createInitialSourceRegistryItem(key, url);
+    }
+    const initialSummary = buildSourceRegistrySummary(initialItems, 'MULTI_SOURCE');
+    expect(initialSummary.configuredCount).toBe(3);
+    expect(initialSummary.notConfiguredCount).toBe(1);
+    expect(initialSummary.errorCount).toBe(0);
+    expect(initialSummary.items.department.status).toBe('PENDING_CHECK');
+    expect(initialSummary.items.accounting.status).toBe('PENDING_CHECK');
+    expect(initialSummary.items.shared_fund.status).toBe('PENDING_CHECK');
+    expect(initialSummary.items.investment.status).toBe('NOT_CONFIGURED');
   });
 
   it('TEST 03, 04, 05, 15: READ-ONLY inspect & multi-source sync work without liveSheetUrl, with KNA_Dau_tu NOT_CONFIGURED, and ZERO mutation calls', async () => {
@@ -495,5 +522,59 @@ describe('4-Source Google Sheets Registry, URL Validation & Fault Isolation', ()
     expect(canMemberAccessDataSource(p04OnlyMember, 'accounting')).toBe(false);
     expect(canMemberAccessDataSource(p04OnlyMember, 'investment')).toBe(false);
     expect(canMemberAccessDataSource(p04OnlyMember, 'shared_fund')).toBe(false);
+  });
+
+  it('chuẩn hóa danh mục pháp nhân Live về đúng 2 pháp nhân ký hợp đồng chính thức của KNA Group', () => {
+    // 1. Khi danh sách trống -> trả về đúng 2 pháp nhân chính thức
+    const fromEmpty = normalizeLiveWorkspaceEntities([]);
+    expect(fromEmpty).toHaveLength(2);
+    expect(fromEmpty.map((e) => e.name)).toEqual([
+      'CÔNG TY LUẬT TNHH MTV KNA',
+      'CÔNG TY TNHH TƯ VẤN KNA',
+    ]);
+
+    // 2. Khi Firestore cũ chứa 3 pháp nhân mẫu giả lập (KNA-HOLDINGS/TRADING/SERVICES) -> tự chuyển sang 2 pháp nhân thật
+    const fromLegacyDemo = normalizeLiveWorkspaceEntities(DEMO_WORKSPACE.entities);
+    expect(fromLegacyDemo).toHaveLength(2);
+    expect(fromLegacyDemo.map((e) => e.id)).toEqual(['KNA-LAW', 'KNA-CONSULTING']);
+
+    // 3. Khi Quản trị viên đã bổ sung MST trên 2 pháp nhân thật -> giữ nguyên không ghi đè
+    const customized = OFFICIAL_LIVE_KNA_ENTITIES.map((e) =>
+      e.id === 'KNA-LAW' ? { ...e, taxCode: '0312345678' } : { ...e },
+    );
+    const preserved = normalizeLiveWorkspaceEntities(customized);
+    expect(preserved[0].taxCode).toBe('0312345678');
+  });
+
+  it('resolveEntityIdStrict và parseNineTabContractsMatrix khớp đúng 2 pháp nhân thật và vẫn chặn pháp nhân lạ', () => {
+    const liveEntities = normalizeLiveWorkspaceEntities([]);
+
+    // Các biến thể tên phổ biến của CÔNG TY LUẬT TNHH MTV KNA
+    expect(resolveEntityIdStrict('CÔNG TY LUẬT TNHH MTV KNA', liveEntities).entityId).toBe('KNA-LAW');
+    expect(resolveEntityIdStrict('Công ty Luật KNA', liveEntities).entityId).toBe('KNA-LAW');
+    expect(resolveEntityIdStrict('Luật KNA', liveEntities).entityId).toBe('KNA-LAW');
+    expect(resolveEntityIdStrict('KNA Law', liveEntities).entityId).toBe('KNA-LAW');
+
+    // Các biến thể tên phổ biến của CÔNG TY TNHH TƯ VẤN KNA
+    expect(resolveEntityIdStrict('CÔNG TY TNHH TƯ VẤN KNA', liveEntities).entityId).toBe('KNA-CONSULTING');
+    expect(resolveEntityIdStrict('Công ty Tư vấn KNA', liveEntities).entityId).toBe('KNA-CONSULTING');
+    expect(resolveEntityIdStrict('Tư vấn KNA', liveEntities).entityId).toBe('KNA-CONSULTING');
+    expect(resolveEntityIdStrict('KNA Consulting', liveEntities).entityId).toBe('KNA-CONSULTING');
+
+    // Pháp nhân lạ vẫn phải bị từ chối nghiêm ngặt
+    expect(resolveEntityIdStrict('Công ty Cổ phần XYZ', liveEntities).entityId).toBeNull();
+
+    // Parse trực tiếp bảng Danh mục hợp đồng chứa đúng 2 pháp nhân ký hợp đồng thật
+    const rows: unknown[][] = [
+      [], [], [], [], [], [],
+      ['Mã hợp đồng', 'Khách hàng', 'Pháp nhân ký', 'Loại hợp đồng', 'Tổng phải thu dự án'],
+      ['HD-LAW-01', 'Khách hàng A', 'CÔNG TY LUẬT TNHH MTV KNA', 'Theo dự án', 120_000_000],
+      ['HD-TV-02', 'Khách hàng B', 'CÔNG TY TNHH TƯ VẤN KNA', 'Định kỳ', 240_000_000],
+    ];
+    const parsed = parseNineTabContractsMatrix(rows, liveEntities);
+    expect(parsed.records).toHaveLength(2);
+    expect(parsed.records[0].entityId).toBe('KNA-LAW');
+    expect(parsed.records[1].entityId).toBe('KNA-CONSULTING');
+    expect(parsed.issues).toHaveLength(0);
   });
 });

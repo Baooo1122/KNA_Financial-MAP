@@ -169,9 +169,9 @@ export function LiveUnconfiguredGuide({
             1
           </span>
           <div>
-            <p className="font-semibold text-[#232B78]">Gắn liên kết Google Sheet nguồn của KNA Group</p>
+            <p className="font-semibold text-[#232B78]">Gắn đúng URL file Google Sheets (không dùng link thư mục Drive)</p>
             <p className="text-[#475569] mt-0.5">
-              Dán URL file Google Sheet chính và bảo đảm tài khoản đồng bộ đã được chia sẻ quyền xem trên Google Drive.
+              Cấu hình độc lập các file nguồn KNA_hop_dong, KNA_Ke_toan, KNA_Quy_chi_chung và (tùy chọn) KNA_Dau_tu trong Quản trị hệ thống → Nguồn dữ liệu.
             </p>
           </div>
         </li>
@@ -180,9 +180,9 @@ export function LiveUnconfiguredGuide({
             2
           </span>
           <div>
-            <p className="font-semibold text-[#232B78]">Xác nhận đủ 5 tab sổ sách bắt buộc</p>
+            <p className="font-semibold text-[#232B78]">Kiểm tra kết nối chỉ-đọc (READ-ONLY)</p>
             <p className="text-[#475569] mt-0.5">
-              Hợp đồng · Tiền thực nhận · Chi phí · Giao dịch thu chi · Đầu tư tài chính.
+              Hệ thống tự động đối chiếu metadata tab thực tế của từng file; nguồn chưa cấu hình như KNA_Dau_tu không chặn các nguồn còn lại.
             </p>
           </div>
         </li>
@@ -191,9 +191,9 @@ export function LiveUnconfiguredGuide({
             3
           </span>
           <div>
-            <p className="font-semibold text-[#232B78]">Chạy đồng bộ lần đầu để công bố báo cáo</p>
+            <p className="font-semibold text-[#232B78]">Đồng bộ dữ liệu để hiển thị toàn bộ báo cáo thực</p>
             <p className="text-[#475569] mt-0.5">
-              Hệ thống kiểm tra cấu trúc cột, lưu liên kết trực tiếp tới từng tab và tính toàn bộ Tổng quan &amp; Dự báo 13 tuần.
+              Mỗi nguồn đồng bộ độc lập và cô lập lỗi, không làm mất dữ liệu hợp lệ của các nguồn khác.
             </p>
           </div>
         </li>

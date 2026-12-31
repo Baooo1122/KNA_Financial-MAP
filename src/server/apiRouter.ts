@@ -18,6 +18,7 @@ import { SyncHttpError } from '../domain/syncReliability.ts';
 import {
   DATA_SOURCE_ORDER,
   getConfiguredSourceUrlFromWorkspace,
+  OFFICIAL_LIVE_KNA_ENTITIES,
   validateGoogleSheetSourceUrl,
   type DataSourceKey,
   type DataSourceRegistryItem,
@@ -826,10 +827,15 @@ export async function handleApiRequest(
         return allowedIds.size === 0 || allowedIds.has(v.spreadsheetId);
       });
 
+      const effectiveEntities =
+        body.workspace.entities.length > 0
+          ? body.workspace.entities
+          : OFFICIAL_LIVE_KNA_ENTITIES.map((e) => ({ ...e }));
+
       const result = await fetchCfoExtensionsFromGoogleSheets({
         sourceUrls: filteredSources,
         accessToken,
-        entities: body.workspace.entities,
+        entities: effectiveEntities,
       });
 
       return jsonOk(
@@ -890,6 +896,11 @@ export async function handleApiRequest(
         return picked;
       };
 
+      const effectiveEntities =
+        body.workspace.entities.length > 0
+          ? body.workspace.entities
+          : OFFICIAL_LIVE_KNA_ENTITIES.map((e) => ({ ...e }));
+
       const rawBundle = await fetchNineTabFinancialOverviewReadOnly({
         sources: {
           contractsFileUrl: resolveSafeSourceUrl(body.sources?.contractsFileUrl, 'department'),
@@ -897,7 +908,7 @@ export async function handleApiRequest(
           sharedFundFileUrl: resolveSafeSourceUrl(body.sources?.sharedFundFileUrl, 'shared_fund'),
         },
         accessToken,
-        entities: body.workspace.entities,
+        entities: effectiveEntities,
       });
 
       const bundle = body.memberScope

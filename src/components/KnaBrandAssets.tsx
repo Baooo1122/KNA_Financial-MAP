@@ -89,7 +89,10 @@ export function resolveEntityBrandLogo(
   const hay = `${normalizeForMatch(entityId)} ${normalizeForMatch(entityName)}`;
 
   if (hay.includes('law') || hay.includes('luat') || hay.includes('phap ly')) {
-    return { src: BRAND_LOGO_PATHS.knaLaw, alt: 'KNA Law', accent: '#15604A' };
+    return { src: BRAND_LOGO_PATHS.knaLaw, alt: 'Công ty Luật TNHH MTV KNA', accent: '#15604A' };
+  }
+  if (hay.includes('tu van') || hay.includes('consulting') || hay.includes('kna-tv')) {
+    return { src: BRAND_LOGO_PATHS.knaGroup, alt: 'Công ty TNHH Tư vấn KNA', accent: '#232B78' };
   }
   if (hay.includes('nsc') || hay.includes('smart connect') || hay.includes('trading')) {
     return { src: BRAND_LOGO_PATHS.nsc, alt: 'NSC — National Smart Connect', accent: '#232B78' };

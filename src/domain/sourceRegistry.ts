@@ -8,7 +8,52 @@
 // ============================================================================
 
 import { parseGoogleSheetUrl } from './engine.ts';
-import type { DriveSourceConfig, WorkspaceConfig } from './types.ts';
+import type { DriveSourceConfig, LegalEntity, WorkspaceConfig } from './types.ts';
+
+/**
+ * 2 pháp nhân chính thức dùng để ký hợp đồng trên dữ liệu thực của KNA Group:
+ * 1. CÔNG TY LUẬT TNHH MTV KNA
+ * 2. CÔNG TY TNHH TƯ VẤN KNA
+ */
+export const OFFICIAL_LIVE_KNA_ENTITIES: readonly LegalEntity[] = Object.freeze([
+  {
+    id: 'KNA-LAW',
+    code: 'KNA-LAW',
+    name: 'CÔNG TY LUẬT TNHH MTV KNA',
+    shortName: 'Công ty Luật KNA',
+    taxCode: '',
+  },
+  {
+    id: 'KNA-CONSULTING',
+    code: 'KNA-TV',
+    name: 'CÔNG TY TNHH TƯ VẤN KNA',
+    shortName: 'Công ty Tư vấn KNA',
+    taxCode: '',
+  },
+]);
+
+const LEGACY_PLACEHOLDER_ENTITY_IDS = new Set(['KNA-HOLDINGS', 'KNA-TRADING', 'KNA-SERVICES']);
+
+/**
+ * Chuẩn hóa danh mục pháp nhân cho Chế độ dữ liệu thực:
+ * - Nếu trống hoặc chỉ chứa 3 pháp nhân mẫu giả lập cũ (KNA-HOLDINGS/TRADING/SERVICES),
+ *   tự động chuyển sang đúng 2 pháp nhân thực tế ký hợp đồng của KNA Group.
+ * - Nếu Quản trị viên đã tùy chỉnh/lưu danh mục pháp nhân thực (VD bổ sung MST), giữ nguyên.
+ */
+export function normalizeLiveWorkspaceEntities(
+  entities?: LegalEntity[] | null,
+): LegalEntity[] {
+  if (!Array.isArray(entities) || entities.length === 0) {
+    return OFFICIAL_LIVE_KNA_ENTITIES.map((e) => ({ ...e }));
+  }
+  const allLegacyPlaceholders = entities.every((e) =>
+    LEGACY_PLACEHOLDER_ENTITY_IDS.has((e?.id ?? '').trim().toUpperCase()),
+  );
+  if (allLegacyPlaceholders) {
+    return OFFICIAL_LIVE_KNA_ENTITIES.map((e) => ({ ...e }));
+  }
+  return entities;
+}
 
 export type DataSourceMode = 'MULTI_SOURCE' | 'LEGACY_SINGLE_FILE';
 
@@ -18,6 +63,7 @@ export type DataSourceAccessMode = 'READ_ONLY' | 'READ_WRITE';
 
 export type DataSourceConnectionStatus =
   | 'CONNECTED'
+  | 'PENDING_CHECK'
   | 'NOT_CONFIGURED'
   | 'INVALID_URL'
   | 'AUTH_REQUIRED'
@@ -391,6 +437,12 @@ export const DATA_SOURCE_STATUS_META: Readonly<
     badgeClass: 'bg-[#EFF6FF] text-[#1D4ED8] border-[#BFDBFE]',
     dotClass: 'bg-[#3B82F6]',
   },
+  PENDING_CHECK: {
+    labelVi: 'Đã cấu hình · Chờ đồng bộ',
+    shortCategory: 'partial',
+    badgeClass: 'bg-[#EFF6FF] text-[#1D4ED8] border-[#BFDBFE]',
+    dotClass: 'bg-[#3B82F6]',
+  },
   NOT_CONFIGURED: {
     labelVi: 'Chưa cấu hình',
     shortCategory: 'missing',
@@ -726,7 +778,7 @@ export function createInitialSourceRegistryItem(
     validation.kind === 'empty'
       ? 'NOT_CONFIGURED'
       : validation.kind === 'valid'
-        ? 'NOT_CONFIGURED'
+        ? 'PENDING_CHECK'
         : 'INVALID_URL';
 
   return {
@@ -738,7 +790,7 @@ export function createInitialSourceRegistryItem(
     url: validation.canonicalUrl,
     spreadsheetId: validation.spreadsheetId,
     spreadsheetTitle: null,
-    status: validation.kind === 'valid' ? 'NOT_CONFIGURED' : status,
+    status,
     readPermission: validation.kind === 'empty' ? 'not_configured' : 'unknown',
     writePermission:
       catalog.accessMode === 'READ_ONLY'
@@ -782,14 +834,19 @@ export function buildSourceRegistrySummary(
   let latestSyncedMs = 0;
   let lastSyncedAt: string | null = null;
 
+  let configuredCount = 0;
   for (const item of list) {
+    if (item.spreadsheetId) {
+      configuredCount += 1;
+    }
+
     if (item.status === 'CONNECTED' || item.status === 'CONNECTED_EMPTY') {
       connectedCount += 1;
     } else if (item.status === 'PARTIAL_SUCCESS') {
       partialCount += 1;
     } else if (item.status === 'NOT_CONFIGURED') {
       notConfiguredCount += 1;
-    } else if (item.status !== 'SYNCING') {
+    } else if (item.status !== 'SYNCING' && item.status !== 'PENDING_CHECK') {
       errorCount += 1;
     }
 
@@ -816,7 +873,7 @@ export function buildSourceRegistrySummary(
   return {
     mode,
     totalSources: list.length,
-    configuredCount: list.length - notConfiguredCount,
+    configuredCount,
     connectedCount,
     partialCount,
     notConfiguredCount,

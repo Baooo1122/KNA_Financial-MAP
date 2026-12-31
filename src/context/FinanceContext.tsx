@@ -81,6 +81,7 @@ import {
   buildSourceRegistrySummary,
   createInitialSourceRegistryItem,
   DATA_SOURCE_ORDER,
+  normalizeLiveWorkspaceEntities,
   normalizeWorkspaceDriveLinksWithVerifiedDefaults,
   validateGoogleSheetSourceUrl,
   type DataSourceKey,
@@ -625,7 +626,7 @@ const EMPTY_LIVE_WORKSPACE: WorkspaceConfig = {
     transactions: 'Giao dịch thu chi',
     investments: 'Đầu tư tài chính',
   },
-  entities: [],
+  entities: normalizeLiveWorkspaceEntities([]),
   driveLinks: normalizeWorkspaceDriveLinksWithVerifiedDefaults({
     accounting: { label: 'Kế toán', url: '' },
     department: { label: 'Phòng ban', url: '' },
@@ -636,10 +637,14 @@ const EMPTY_LIVE_WORKSPACE: WorkspaceConfig = {
   updatedAt: '',
 };
 
-function normalizeWorkspaceSources(ws: WorkspaceConfig): WorkspaceConfig {
+function normalizeWorkspaceSources(
+  ws: WorkspaceConfig,
+  mode: 'demo' | 'live' = 'live',
+): WorkspaceConfig {
   return {
     ...ws,
     dataSourceMode: ws.dataSourceMode ?? 'MULTI_SOURCE',
+    entities: mode === 'live' ? normalizeLiveWorkspaceEntities(ws.entities) : ws.entities,
     driveLinks: normalizeWorkspaceDriveLinksWithVerifiedDefaults(ws.driveLinks),
   };
 }
@@ -704,6 +709,205 @@ function mergeNineTabBundleForSources(
     fundClosings: syncedSet.has('shared_fund') ? incoming.fundClosings : base.fundClosings,
     rowIssues: mergedRowIssues,
   };
+}
+
+function projectNineTabBundleToLiveLedgers(
+  bundle: NineTabReadOnlyBundle | null,
+  defaultEntityId = 'KNA-LAW',
+): {
+  contracts: ContractRecord[];
+  expenses: ExpenseRecord[];
+  bankAccounts: BankAccountRecord[];
+  transactions: TransactionRecord[];
+  receiptAllocations: ReceiptAllocationRecord[];
+} {
+  if (!bundle) {
+    return { contracts: [], expenses: [], bankAccounts: [], transactions: [], receiptAllocations: [] };
+  }
+  const updatedAt = bundle.fetchedAt || new Date().toISOString();
+
+  const contracts: ContractRecord[] = bundle.contracts.map((row) => ({
+    id: `nt-contract-${row.contractCode || row.rowNumber}`,
+    code: row.contractCode || `HD-${row.rowNumber}`,
+    entityId: row.entityId || defaultEntityId,
+    department: row.department || 'Kinh doanh',
+    counterparty: row.customerName || row.customerCode || 'Khách hàng',
+    customerCode: row.customerCode || undefined,
+    serviceGroup: row.serviceGroup || undefined,
+    serviceDetail: row.serviceDetail || undefined,
+    renewalStatus: row.renewalStatus || undefined,
+    collectionOwner: row.collectionOwner || undefined,
+    effectiveDate: row.effectiveDate || undefined,
+    endDate: row.endDate || undefined,
+    periodicAmount: row.periodicAmount ?? undefined,
+    billingCycle: row.billingCycle || undefined,
+    commitmentPeriods: row.commitmentPeriods ?? undefined,
+    cfoControlStatus: row.cfoControlStatus || undefined,
+    contractStatus: row.contractStatus || undefined,
+    contractLockKey: row.contractLockKey || undefined,
+    title: row.serviceDetail || row.serviceGroup || row.contractCode || `Hợp đồng #${row.rowNumber}`,
+    contractType: row.contractType,
+    owner: row.owner || undefined,
+    totalValue: row.totalValue ?? 0,
+    installments:
+      (row.confirmedArRemaining ?? 0) > 0 || (row.totalValue ?? 0) > 0
+        ? [
+            {
+              code: 'D01',
+              label: 'Đợt thu theo hợp đồng',
+              dueDate: row.endDate || row.effectiveDate || '',
+              expectedAmount: row.confirmedArRemaining ?? row.totalValue ?? 0,
+            },
+          ]
+        : [],
+    version: 1,
+    updatedAt,
+  }));
+
+  const mapNineTabExpense = (row: NineTabReadOnlyBundle['fixedExpenses'][number], idx: number): ExpenseRecord => {
+    const planned = row.plannedAmount ?? row.incurredAmount ?? row.approvedAmount ?? 0;
+    const paid = row.actualPaidAmount ?? 0;
+    const statusLower = (row.approvalStatus || '').toLowerCase();
+    const status: ExpenseRecord['status'] =
+      paid > 0 && paid >= planned && planned > 0
+        ? 'paid'
+        : statusLower.includes('từ chối') || statusLower.includes('tu choi')
+          ? 'rejected'
+          : statusLower.includes('duyệt') || statusLower.includes('duyet') || statusLower.includes('approved')
+            ? 'approved'
+            : 'pending';
+    return {
+      id: `nt-exp-${row.sourceTab}-${row.expenseCode || row.rowNumber}-${idx}`,
+      code: row.expenseCode || `CP-${row.rowNumber}`,
+      entityId: row.entityId || defaultEntityId,
+      sourceRole: 'accounting',
+      department: row.requestingDepartment || row.costBearingUnit || 'Kế toán',
+      vendor: row.costBearingUnit || row.requestingDepartment || 'Nhà cung cấp',
+      category: row.expenseGroup || (row.sourceTab === 'chi_phi_co_dinh' ? 'Chi phí cố định' : 'Chi đột xuất'),
+      description: `${row.expenseGroup || 'Chi phí'} (${row.monthKey || row.plannedDate || ''})`.trim(),
+      incurredDate: row.plannedDate || undefined,
+      planType: row.sourceTab === 'chi_phi_co_dinh' ? 'planned' : 'unplanned',
+      recurrenceType: row.sourceTab === 'chi_phi_co_dinh' ? 'recurring' : 'one_off',
+      costBehavior:
+        row.costNature === 'fixed'
+          ? 'fixed'
+          : row.costNature === 'variable'
+            ? 'variable'
+            : undefined,
+      dueDate: row.plannedDate || (row.monthKey ? `${row.monthKey}-28` : ''),
+      plannedAmount: planned,
+      incurredAmount: row.incurredAmount ?? undefined,
+      actualPaidAmount: paid,
+      status,
+      version: 1,
+      updatedAt,
+    };
+  };
+
+  const fundExpenses: ExpenseRecord[] = bundle.fundJournal
+    .filter((row) => row.isEligible && (row.amount ?? 0) > 0)
+    .map((row, idx) => ({
+      id: `nt-fund-${row.fixedId || row.fundTxCode || row.rowNumber}-${idx}`,
+      code: row.fundTxCode || row.fixedId || `Q-${row.rowNumber}`,
+      entityId: row.entityId || defaultEntityId,
+      sourceRole: 'shared_fund',
+      department: row.beneficiaryUnit || 'Quỹ chi chung',
+      vendor: row.beneficiaryUnit || 'Quỹ chi chung',
+      category: row.expenseGroup || row.txType || 'Chi quỹ chung',
+      description: `${row.txType || 'Giao dịch quỹ'} · ${row.expenseGroup || ''}`.trim(),
+      incurredDate: row.date || undefined,
+      dueDate: row.date || '',
+      plannedAmount: Math.abs(row.amount ?? 0),
+      actualPaidAmount: Math.abs(row.amount ?? 0),
+      commonFundTxType: row.txType || undefined,
+      commonFundPaymentSource: row.paymentSource || undefined,
+      commonFundCounterStatementKey: row.counterStatementKey || undefined,
+      commonFundBeneficiaryUnit: row.beneficiaryUnit || undefined,
+      commonFundOriginalTxId: row.originalTxId || undefined,
+      commonFundVoucherStatus: row.voucherConfirmed ? 'Đã xác nhận' : 'Chờ kiểm tra',
+      status: row.voucherConfirmed ? 'paid' : 'approved',
+      version: 1,
+      updatedAt,
+    }));
+
+  const expenses: ExpenseRecord[] = [
+    ...bundle.fixedExpenses.map(mapNineTabExpense),
+    ...bundle.adHocExpenses.map(mapNineTabExpense),
+    ...fundExpenses,
+  ];
+
+  const transactions: TransactionRecord[] = bundle.bankTransactions
+    .filter((row) => row.isEligible && row.direction !== 'unknown' && (row.amount ?? 0) > 0)
+    .map((row, idx) => {
+      const entityId = row.entityId || defaultEntityId;
+      const accountCode = row.accountCode || 'MAIN';
+      return {
+        id: `nt-tx-${row.statementKey || row.statementCode || row.rowNumber}-${idx}`,
+        statementCode: row.statementCode || row.statementKey || undefined,
+        accountId: `acc-${entityId}-${accountCode}`,
+        accountCode,
+        entityId,
+        date: row.date || '',
+        direction: row.direction === 'inflow' ? 'inflow' : 'outflow',
+        amount: Math.abs(row.amount ?? 0),
+        description: `${row.flowGroup || 'Giao dịch ngân hàng'} ${row.statementCode || ''}`.trim(),
+        confirmedByAccounting: true,
+        updatedAt,
+      };
+    });
+
+  // Chiếu danh mục tài khoản ngân hàng từ tab Số dư tiền công ty (ưu tiên kỳ sớm nhất cho số dư đầu kỳ)
+  // và bổ sung các mã tài khoản xuất hiện trên tab Giao dịch ngân hàng để Cash Bridge & KPI hiển thị đúng.
+  const bankAccountMap = new Map<string, BankAccountRecord>();
+  const sortedCashBalances = [...bundle.cashBalances].sort((a, b) =>
+    a.monthKey.localeCompare(b.monthKey),
+  );
+  for (const row of sortedCashBalances) {
+    const entityId = row.entityId || defaultEntityId;
+    const accountCode = row.accountCode || 'MAIN';
+    const key = `${entityId}::${accountCode}`;
+    if (!bankAccountMap.has(key)) {
+      bankAccountMap.set(key, {
+        id: `acc-${entityId}-${accountCode}`,
+        accountCode,
+        entityId,
+        bankName: accountCode,
+        accountNumber: accountCode,
+        openingBalance: row.openingBalance ?? row.closingBalance ?? 0,
+        openingBalanceDate: row.monthKey ? `${row.monthKey}-01` : '2026-01-01',
+      });
+    }
+  }
+  for (const tx of transactions) {
+    const key = `${tx.entityId}::${tx.accountCode}`;
+    if (!bankAccountMap.has(key)) {
+      bankAccountMap.set(key, {
+        id: tx.accountId,
+        accountCode: tx.accountCode,
+        entityId: tx.entityId,
+        bankName: tx.accountCode,
+        accountNumber: tx.accountCode,
+        openingBalance: 0,
+        openingBalanceDate: tx.date || '2026-01-01',
+      });
+    }
+  }
+  const bankAccounts = Array.from(bankAccountMap.values());
+
+  const receiptAllocations: ReceiptAllocationRecord[] = bundle.receipts
+    .filter((row) => (row.amount ?? 0) > 0 && Boolean(row.contractCode))
+    .map((row, idx) => ({
+      id: `nt-rcpt-${row.installmentKey || row.statementKey || row.rowNumber}-${idx}`,
+      entityId: row.entityId || defaultEntityId,
+      statementCode: row.statementCode || row.statementKey || undefined,
+      contractCode: row.contractCode,
+      installmentCode: row.installmentCode || undefined,
+      allocatedAmount: Math.abs(row.amount ?? 0),
+      receiptDate: row.receiptDate || undefined,
+      updatedAt,
+    }));
+
+  return { contracts, expenses, bankAccounts, transactions, receiptAllocations };
 }
 
 function mergeCfoBundleForSources(
@@ -2878,18 +3082,50 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   const isLiveAuthorized = mode === 'live' && Boolean(liveUser?.active) && !accessDeniedReason;
   const currentUser = mode === 'live' ? (liveUser ?? UNAUTHENTICATED_LIVE_USER) : activeDemoUser;
   const workspace = useMemo(
-    () => normalizeWorkspaceSources(mode === 'live' ? liveWorkspace : demoState.workspace),
+    () => normalizeWorkspaceSources(mode === 'live' ? liveWorkspace : demoState.workspace, mode),
     [mode, liveWorkspace, demoState.workspace],
   );
   const users = mode === 'live' ? (liveUser ? [liveUser] : []) : demoState.users;
   const allowedEmails = mode === 'live' ? liveAllowedEmails : demoState.allowedEmails;
-  const contracts = mode === 'live' ? liveContracts : demoState.contracts;
-  const expenses = mode === 'live' ? liveExpenses : demoState.expenses;
-  const bankAccounts = mode === 'live' ? liveBankAccounts : demoState.bankAccounts;
+  const projectedLiveLedgers = useMemo(
+    () =>
+      mode === 'live'
+        ? projectNineTabBundleToLiveLedgers(liveNineTabBundle, workspace.entities[0]?.id || 'KNA-LAW')
+        : null,
+    [mode, liveNineTabBundle, workspace.entities],
+  );
+  const contracts =
+    mode === 'live'
+      ? liveContracts.length > 0
+        ? liveContracts
+        : (projectedLiveLedgers?.contracts ?? [])
+      : demoState.contracts;
+  const expenses =
+    mode === 'live'
+      ? liveExpenses.length > 0
+        ? liveExpenses
+        : (projectedLiveLedgers?.expenses ?? [])
+      : demoState.expenses;
+  const bankAccounts =
+    mode === 'live'
+      ? liveBankAccounts.length > 0
+        ? liveBankAccounts
+        : (projectedLiveLedgers?.bankAccounts ?? [])
+      : demoState.bankAccounts;
   const bankStatementCheckpoints =
     mode === 'live' ? liveBankStatementCheckpoints : demoState.bankStatementCheckpoints;
-  const transactions = mode === 'live' ? liveTransactions : demoState.transactions;
-  const receiptAllocations = mode === 'live' ? liveReceiptAllocations : demoState.receiptAllocations;
+  const transactions =
+    mode === 'live'
+      ? liveTransactions.length > 0
+        ? liveTransactions
+        : (projectedLiveLedgers?.transactions ?? [])
+      : demoState.transactions;
+  const receiptAllocations =
+    mode === 'live'
+      ? liveReceiptAllocations.length > 0
+        ? liveReceiptAllocations
+        : (projectedLiveLedgers?.receiptAllocations ?? [])
+      : demoState.receiptAllocations;
   const investments = mode === 'live' ? liveInvestments : demoState.investments;
   const investmentCashflows =
     mode === 'live' ? liveInvestmentCashflows : demoState.investmentCashflows;
@@ -3057,12 +3293,34 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     referenceDateISO,
   ]);
 
+  const sourceRegistry = useMemo<SourceRegistrySummary>(() => {
+    const items = {} as Record<DataSourceKey, DataSourceRegistryItem>;
+    for (const key of DATA_SOURCE_ORDER) {
+      const configuredUrl =
+        key === 'investment'
+          ? (workspace.driveLinks?.investment?.url ?? '').trim()
+          : (workspace.driveLinks?.[key]?.url ?? '').trim();
+      const base = createInitialSourceRegistryItem(key, configuredUrl);
+      const runtime = mode === 'live' ? liveSourceRegistryItems[key] : undefined;
+      if (runtime && runtime.url.trim() === configuredUrl) {
+        items[key] = runtime;
+      } else {
+        items[key] = base;
+      }
+    }
+    return buildSourceRegistrySummary(items, workspace.dataSourceMode ?? 'MULTI_SOURCE');
+  }, [workspace.driveLinks, workspace.dataSourceMode, mode, liveSourceRegistryItems]);
+
   const syncIndicators = useMemo<FourSyncIndicators>(() => {
+    const multiSourceLastSyncedAt =
+      sourceRegistry.lastSyncedAt || liveNineTabBundle?.fetchedAt || '';
     const effectiveSyncState: SyncStateRecord | null =
       mode === 'live'
         ? liveSyncState
           ? {
               ...liveSyncState,
+              lastSuccessAt:
+                liveSyncState.lastSuccessAt || multiSourceLastSyncedAt || undefined,
               consecutiveFailures: Math.max(
                 liveSyncState.consecutiveFailures ?? 0,
                 localConsecutiveFailures,
@@ -3070,7 +3328,21 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
               pausedDueToAuthError: Boolean(liveSyncState.pausedDueToAuthError || localAuthPaused),
               nextRetryAfterAt: nextScheduledPollAt || liveSyncState.nextRetryAfterAt,
             }
-          : null
+          : multiSourceLastSyncedAt
+            ? {
+                id: 'multi_source_live',
+                status: 'completed',
+                publishedSyncVersion: Math.max(1, workspace.sheetSyncVersion ?? 1),
+                lastAttemptAt: multiSourceLastSyncedAt,
+                lastAttemptStatus: 'completed',
+                lastSuccessAt: multiSourceLastSyncedAt,
+                lastSuccessVersion: Math.max(1, workspace.sheetSyncVersion ?? 1),
+                completenessStatus: 'complete',
+                consecutiveFailures: localConsecutiveFailures,
+                pausedDueToAuthError: localAuthPaused,
+                updatedAt: multiSourceLastSyncedAt,
+              }
+            : null
         : {
             id: 'demo_sheet',
             status: 'completed',
@@ -3089,56 +3361,50 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       syncState: effectiveSyncState,
       workspace,
       reportAggregate,
-      isSyncingLocal: isSyncingSheet,
+      isSyncingLocal: isSyncingSheet || syncingSourceKeys.length > 0,
       allFirestoreComplete: isDatasetComplete,
     });
   }, [
     mode,
     liveSyncState,
+    sourceRegistry.lastSyncedAt,
+    liveNineTabBundle?.fetchedAt,
     localConsecutiveFailures,
     localAuthPaused,
     nextScheduledPollAt,
     workspace,
     reportAggregate,
     isSyncingSheet,
+    syncingSourceKeys.length,
     isDatasetComplete,
   ]);
 
-  const dataFreshness = useMemo<DataFreshnessInfo>(
-    () =>
-      evaluateDataFreshness({
-        mode,
-        liveSheetUrl: workspace.liveSheetUrl,
-        publishedSyncVersion: syncIndicators.publishedVersion,
-        lastSuccessAt: syncIndicators.lastSuccessAt,
-        nowMs: freshnessNowMs,
-      }),
-    [
+  const dataFreshness = useMemo<DataFreshnessInfo>(() => {
+    const effectiveConfiguredSheetUrl =
+      workspace.liveSheetUrl ||
+      workspace.driveLinks?.department?.url ||
+      workspace.driveLinks?.accounting?.url ||
+      workspace.driveLinks?.shared_fund?.url ||
+      '';
+    return evaluateDataFreshness({
       mode,
-      workspace.liveSheetUrl,
-      syncIndicators.publishedVersion,
-      syncIndicators.lastSuccessAt,
-      freshnessNowMs,
-    ],
-  );
-
-  const sourceRegistry = useMemo<SourceRegistrySummary>(() => {
-    const items = {} as Record<DataSourceKey, DataSourceRegistryItem>;
-    for (const key of DATA_SOURCE_ORDER) {
-      const configuredUrl =
-        key === 'investment'
-          ? (workspace.driveLinks?.investment?.url ?? '').trim()
-          : (workspace.driveLinks?.[key]?.url ?? '').trim();
-      const base = createInitialSourceRegistryItem(key, configuredUrl);
-      const runtime = mode === 'live' ? liveSourceRegistryItems[key] : undefined;
-      if (runtime && runtime.url.trim() === configuredUrl) {
-        items[key] = runtime;
-      } else {
-        items[key] = base;
-      }
-    }
-    return buildSourceRegistrySummary(items, workspace.dataSourceMode ?? 'MULTI_SOURCE');
-  }, [workspace.driveLinks, workspace.dataSourceMode, mode, liveSourceRegistryItems]);
+      liveSheetUrl: effectiveConfiguredSheetUrl,
+      publishedSyncVersion:
+        syncIndicators.publishedVersion || (sourceRegistry.lastSyncedAt ? 1 : 0),
+      lastSuccessAt: syncIndicators.lastSuccessAt || sourceRegistry.lastSyncedAt || undefined,
+      nowMs: freshnessNowMs,
+    });
+  }, [
+    mode,
+    workspace.liveSheetUrl,
+    workspace.driveLinks?.department?.url,
+    workspace.driveLinks?.accounting?.url,
+    workspace.driveLinks?.shared_fund?.url,
+    syncIndicators.publishedVersion,
+    syncIndicators.lastSuccessAt,
+    sourceRegistry.lastSyncedAt,
+    freshnessNowMs,
+  ]);
 
   const isLiveUnconfigured = useMemo(() => {
     if (mode !== 'live' || !isLiveAuthorized || isLoadingLedgers) return false;
@@ -4618,6 +4884,40 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       notify,
     ],
   );
+
+  // V4.2 — Tự động đồng bộ 1 lần duy nhất khi vào Chế độ thực đã có quyền đọc Google Sheets và có nguồn hợp lệ
+  const initialMultiSourceBootUidRef = useRef<string | null>(null);
+  useEffect(() => {
+    const canReadSheet =
+      sheetsTokenAvailable || Boolean(serverSyncCapabilities?.serverServiceAccountConfigured);
+    if (
+      mode !== 'live' ||
+      !isLiveAuthorized ||
+      !liveUser ||
+      !canReadSheet ||
+      sourceRegistry.configuredCount === 0 ||
+      Boolean(liveNineTabBundle) ||
+      syncingSourceKeys.length > 0
+    ) {
+      if (mode !== 'live' || !liveUser) {
+        initialMultiSourceBootUidRef.current = null;
+      }
+      return;
+    }
+    if (initialMultiSourceBootUidRef.current === liveUser.uid) return;
+    initialMultiSourceBootUidRef.current = liveUser.uid;
+    void syncAllDataSourcesNow(true);
+  }, [
+    mode,
+    isLiveAuthorized,
+    liveUser,
+    sheetsTokenAvailable,
+    serverSyncCapabilities?.serverServiceAccountConfigured,
+    sourceRegistry.configuredCount,
+    liveNineTabBundle,
+    syncingSourceKeys.length,
+    syncAllDataSourcesNow,
+  ]);
 
   // Cơ chế cập nhật định kỳ tạm thời khi ứng dụng đang hoạt động (thay cho setInterval cố định):
   // - CHỈ chạy khi chưa có Scheduler phía máy chủ (`!serverSchedulerConfigured`), tab đang visible và KHÔNG bị tạm dừng do lỗi quyền.

@@ -84,11 +84,28 @@ function resolveEntityIdLenient(raw: string, entities: LegalEntity[]): string {
     const partial = entities.find(
       (e) =>
         cleaned.includes(stripDiacritics(e.shortName)) ||
-        cleaned.includes(stripDiacritics(e.code)),
+        cleaned.includes(stripDiacritics(e.code)) ||
+        cleaned.includes(stripDiacritics(e.name)),
     );
     if (partial) return partial.id;
+
+    const compact = cleaned.replace(/[^a-z0-9]+/g, ' ').trim();
+    if ((compact.includes('luat') || compact.includes('law')) && compact.includes('kna')) {
+      const lawEntity = entities.find((e) => {
+        const hay = stripDiacritics(`${e.id} ${e.code} ${e.shortName} ${e.name}`);
+        return hay.includes('luat') || hay.includes('law');
+      });
+      if (lawEntity) return lawEntity.id;
+    }
+    if ((compact.includes('tu van') || compact.includes('consulting')) && compact.includes('kna')) {
+      const consultingEntity = entities.find((e) => {
+        const hay = stripDiacritics(`${e.id} ${e.code} ${e.shortName} ${e.name}`);
+        return hay.includes('tu van') || hay.includes('consulting') || hay.includes('kna-tv');
+      });
+      if (consultingEntity) return consultingEntity.id;
+    }
   }
-  return entities[0]?.id || 'KNA-HOLDINGS';
+  return entities[0]?.id || 'KNA-LAW';
 }
 
 function parseBoolFlexible(raw: string, defaultVal: boolean): boolean {
