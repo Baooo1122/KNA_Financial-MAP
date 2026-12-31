@@ -31,6 +31,7 @@ import {
   YAxis,
 } from 'recharts';
 import { InfoTooltip } from './InfoTooltip.tsx';
+import { apiRequest } from '../lib/apiClient.ts';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog.ts';
 import {
   KNA_CHART_COLORS,
@@ -298,10 +299,16 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
       const overdue = overview.kpis.find((k) => k.id === 'overdue_ar')?.value ?? 0;
 
       // CHỈ gửi số liệu tổng hợp đã tính sẵn — TUYỆT ĐỐI không gửi dữ liệu hợp đồng chi tiết hay PII!
-      const res = await fetch('/api/reports/executive-narrative', {
+      const apiRes = await apiRequest<{
+        narrative?: {
+          source: 'gemini' | 'deterministic';
+          executiveSummary: string;
+          keyTakeaways: string[];
+          priorityActions: string[];
+        };
+      }>('/api/reports/executive-narrative', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+        body: {
           periodLabel: `Tháng ${overview.selectedMonthKey}`,
           comparisonLabel: 'Kỳ liền trước',
           scopeLabel: overview.scope.entityLabel,
@@ -337,21 +344,11 @@ export const FinancialOverview: React.FC<FinancialOverviewProps> = ({
             .map((i) => `${i.title}. ${i.whatHappened}`)
             .join(' '),
           deterministicRecommendations: overview.insights.map((i) => i.recommendedAction),
-        }),
+        },
+        timeoutMs: 25_000,
       });
-      if (res.ok) {
-        const json = (await res.json()) as {
-          ok?: boolean;
-          narrative?: {
-            source: 'gemini' | 'deterministic';
-            executiveSummary: string;
-            keyTakeaways: string[];
-            priorityActions: string[];
-          };
-        };
-        if (json.ok && json.narrative) {
-          setAiNarrative(json.narrative);
-        }
+      if (apiRes.ok && apiRes.data?.narrative) {
+        setAiNarrative(apiRes.data.narrative);
       }
     } catch {
       // Fall back gracefully — deterministic insights remain visible

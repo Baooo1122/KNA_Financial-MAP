@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { useFinance } from '../context/FinanceContext.tsx';
+import { apiRequest } from '../lib/apiClient.ts';
 import { formatDateVN, formatVND } from '../domain/engine.ts';
 import {
   applyPatchToDraft,
@@ -323,28 +324,21 @@ export function QuickEntryChatDrawer() {
     try {
       // Call server-side Gemini hybrid parser (falls back seamlessly to deterministic rules)
       let parsedResult: QuickEntryParseResult | null = null;
-      try {
-        const res = await fetch('/api/quick-entry/parse', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            message: raw,
-            currentDraft: activeDraft,
-            preferredMode: entryMode,
-            entities: workspace.entities,
-            referenceDateISO: effectiveEntryReferenceDate,
-            recentVendors,
-            recentCategories,
-          }),
-        });
-        if (res.ok) {
-          const json = (await res.json()) as { ok?: boolean; result?: QuickEntryParseResult };
-          if (json.ok && json.result) {
-            parsedResult = json.result;
-          }
-        }
-      } catch {
-        // Fallback silently to client deterministic parser
+      const apiRes = await apiRequest<{ result?: QuickEntryParseResult }>('/api/quick-entry/parse', {
+        method: 'POST',
+        body: {
+          message: raw,
+          currentDraft: activeDraft,
+          preferredMode: entryMode,
+          entities: workspace.entities,
+          referenceDateISO: effectiveEntryReferenceDate,
+          recentVendors,
+          recentCategories,
+        },
+        timeoutMs: 18_000,
+      });
+      if (apiRes.ok && apiRes.data?.result) {
+        parsedResult = apiRes.data.result;
       }
 
       if (!parsedResult) {

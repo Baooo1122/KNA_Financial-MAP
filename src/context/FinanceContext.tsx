@@ -72,7 +72,26 @@ import {
   type InvestmentAssetLiquidityTier,
   type InvestmentHorizonWeeks,
 } from '../domain/idleCashEngine.ts';
-import type { NineTabReadOnlyBundle } from '../domain/financialOverview.ts';
+import {
+  createEmptyNineTabBundle,
+  type NineTabReadOnlyBundle,
+  type NineTabSourceKey,
+} from '../domain/financialOverview.ts';
+import {
+  buildSourceRegistrySummary,
+  createInitialSourceRegistryItem,
+  DATA_SOURCE_ORDER,
+  normalizeWorkspaceDriveLinksWithVerifiedDefaults,
+  validateGoogleSheetSourceUrl,
+  type DataSourceKey,
+  type DataSourceRegistryItem,
+  type SourceRegistrySummary,
+} from '../domain/sourceRegistry.ts';
+import {
+  apiRequest,
+  BACKEND_UNAVAILABLE_MESSAGE_VI,
+  type ApiTechnicalDetails,
+} from '../lib/apiClient.ts';
 import type { SheetSyncPlan } from '../domain/syncPlan.ts';
 import type {
   AllowedEmailRecord,
@@ -595,6 +614,7 @@ const EMPTY_LIVE_WORKSPACE: WorkspaceConfig = {
   masterTabTitle: 'KNA_Master_Output',
   masterSheetUrl: '',
   liveSheetUrl: '',
+  dataSourceMode: 'MULTI_SOURCE',
   autoSyncEnabled: false,
   autoSyncIntervalSec: 30,
   sheetSyncVersion: 0,
@@ -606,14 +626,153 @@ const EMPTY_LIVE_WORKSPACE: WorkspaceConfig = {
     investments: 'Đầu tư tài chính',
   },
   entities: [],
-  driveLinks: {
+  driveLinks: normalizeWorkspaceDriveLinksWithVerifiedDefaults({
     accounting: { label: 'Kế toán', url: '' },
     department: { label: 'Phòng ban', url: '' },
     finance: { label: 'Tài chính', url: '' },
     shared_fund: { label: 'Quỹ chung', url: '' },
-  },
+    investment: { label: 'Đầu tư tài chính', url: '' },
+  }),
   updatedAt: '',
 };
+
+function normalizeWorkspaceSources(ws: WorkspaceConfig): WorkspaceConfig {
+  return {
+    ...ws,
+    dataSourceMode: ws.dataSourceMode ?? 'MULTI_SOURCE',
+    driveLinks: normalizeWorkspaceDriveLinksWithVerifiedDefaults(ws.driveLinks),
+  };
+}
+
+function mergeNineTabBundleForSources(
+  previous: NineTabReadOnlyBundle | null,
+  incoming: NineTabReadOnlyBundle | null,
+  syncedKeys: DataSourceKey[],
+): NineTabReadOnlyBundle | null {
+  if (!incoming) return previous;
+  const base = previous ?? createEmptyNineTabBundle();
+  const syncedSet = new Set(syncedKeys);
+
+  const sourceKeyMap: Record<NineTabSourceKey, DataSourceKey> = {
+    contracts_file: 'department',
+    accounting_file: 'accounting',
+    shared_fund_file: 'shared_fund',
+  };
+
+  const mergedSources = (['contracts_file', 'accounting_file', 'shared_fund_file'] as NineTabSourceKey[])
+    .map((nineKey) => {
+      const dsKey = sourceKeyMap[nineKey];
+      const inc = incoming.sources.find((s) => s.sourceKey === nineKey);
+      const prev = base.sources.find((s) => s.sourceKey === nineKey);
+      if (syncedSet.has(dsKey) && inc) return inc;
+      return prev ?? inc ?? null;
+    })
+    .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
+  const replacedFileHints: string[] = [];
+  if (syncedSet.has('department')) replacedFileHints.push('hợp đồng', 'hop_dong', 'contracts', 'danh mục hợp đồng', 'tiền thực nhận');
+  if (syncedSet.has('accounting')) replacedFileHints.push('kế toán', 'ke_toan', 'accounting', 'giao dịch ngân hàng', 'chi phí', 'chi đột xuất', 'số dư', 'bctc');
+  if (syncedSet.has('shared_fund')) replacedFileHints.push('quỹ', 'quy_chi', 'shared_fund', 'nhật ký quỹ', 'chốt quỹ');
+
+  const belongsToReplacedSource = (label: string): boolean => {
+    const lower = label.toLowerCase();
+    return replacedFileHints.some((hint) => lower.includes(hint));
+  };
+
+  const mergedDiagnostics = [
+    ...base.schemaDiagnostics.filter((d) => !belongsToReplacedSource(d.file)),
+    ...incoming.schemaDiagnostics.filter((d) => belongsToReplacedSource(d.file)),
+  ];
+
+  const mergedRowIssues = [
+    ...base.rowIssues.filter((issue) => !belongsToReplacedSource(issue.source)),
+    ...incoming.rowIssues.filter((issue) => belongsToReplacedSource(issue.source)),
+  ];
+
+  return {
+    fetchedAt: incoming.fetchedAt || base.fetchedAt || new Date().toISOString(),
+    sources: mergedSources,
+    schemaDiagnostics: mergedDiagnostics,
+    contracts: syncedSet.has('department') ? incoming.contracts : base.contracts,
+    receipts: syncedSet.has('department') ? incoming.receipts : base.receipts,
+    bankTransactions: syncedSet.has('accounting') ? incoming.bankTransactions : base.bankTransactions,
+    cashBalances: syncedSet.has('accounting') ? incoming.cashBalances : base.cashBalances,
+    fixedExpenses: syncedSet.has('accounting') ? incoming.fixedExpenses : base.fixedExpenses,
+    adHocExpenses: syncedSet.has('accounting') ? incoming.adHocExpenses : base.adHocExpenses,
+    monthlyBctc: syncedSet.has('accounting') ? incoming.monthlyBctc : base.monthlyBctc,
+    fundJournal: syncedSet.has('shared_fund') ? incoming.fundJournal : base.fundJournal,
+    fundClosings: syncedSet.has('shared_fund') ? incoming.fundClosings : base.fundClosings,
+    rowIssues: mergedRowIssues,
+  };
+}
+
+function mergeCfoBundleForSources(
+  previous: CfoSheetExtensionBundle,
+  incoming: CfoSheetExtensionBundle | null,
+  syncedKeys: DataSourceKey[],
+): CfoSheetExtensionBundle {
+  if (!incoming) return previous;
+  const syncedSet = new Set(syncedKeys);
+
+  const replacedFileKeys = new Set<string>();
+  if (syncedSet.has('shared_fund')) replacedFileKeys.add('shared_fund');
+  if (syncedSet.has('accounting')) replacedFileKeys.add('accounting');
+  if (syncedSet.has('department')) replacedFileKeys.add('contracts');
+
+  const mergedDetectedTabs = [
+    ...previous.syncMeta.detectedTabs.filter((t) => !replacedFileKeys.has(t.sourceFile)),
+    ...incoming.syncMeta.detectedTabs.filter((t) => replacedFileKeys.has(t.sourceFile)),
+  ];
+  const mergedSpreadsheetIds = Array.from(
+    new Set([
+      ...(previous.syncMeta.sourceSpreadsheetIds ?? []),
+      ...(incoming.syncMeta.sourceSpreadsheetIds ?? []),
+    ]),
+  );
+  const detectedCount = mergedDetectedTabs.filter((t) => t.detected).length;
+
+  return {
+    id: previous.id || incoming.id || 'kna-main',
+    fundHandovers: syncedSet.has('shared_fund') ? incoming.fundHandovers : previous.fundHandovers,
+    fundPlans: syncedSet.has('shared_fund') ? incoming.fundPlans : previous.fundPlans,
+    expenseAllocations: syncedSet.has('accounting')
+      ? incoming.expenseAllocations
+      : previous.expenseAllocations,
+    fundReconciliations: syncedSet.has('accounting')
+      ? incoming.fundReconciliations
+      : previous.fundReconciliations,
+    expenseBudgets: syncedSet.has('accounting')
+      ? incoming.expenseBudgets
+      : previous.expenseBudgets,
+    restrictedCashItems: syncedSet.has('accounting')
+      ? incoming.restrictedCashItems
+      : previous.restrictedCashItems,
+    receiptAdjustments: syncedSet.has('department')
+      ? incoming.receiptAdjustments
+      : previous.receiptAdjustments,
+    handoverReconciliations: syncedSet.has('department')
+      ? incoming.handoverReconciliations
+      : previous.handoverReconciliations,
+    forecastHistory: syncedSet.has('department')
+      ? incoming.forecastHistory
+      : previous.forecastHistory,
+    contractPipelineSupplements: syncedSet.has('department')
+      ? incoming.contractPipelineSupplements
+      : previous.contractPipelineSupplements,
+    syncMeta: {
+      mode:
+        detectedCount >= 11
+          ? 'live_detected'
+          : detectedCount > 0
+            ? 'live_partial'
+            : previous.syncMeta.mode,
+      syncedAt: incoming.syncMeta.syncedAt || new Date().toISOString(),
+      sourceSpreadsheetIds: mergedSpreadsheetIds,
+      detectedTabs: mergedDetectedTabs,
+    },
+    updatedAt: incoming.updatedAt || new Date().toISOString(),
+  };
+}
 
 function createInitialCompleteness(
   isLoading: boolean,
@@ -655,20 +814,16 @@ async function computeAggregateViaBackendOrFallback(params: {
   validationIssues?: SheetRowValidationIssue[];
   unpublishedSync?: UnpublishedSnapshotNotice;
 }): Promise<ReportAggregateSnapshot> {
-  try {
-    const res = await fetch('/api/reports/aggregate', {
+  const apiRes = await apiRequest<{ aggregate?: ReportAggregateSnapshot }>(
+    '/api/reports/aggregate',
+    {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
-    });
-    if (res.ok) {
-      const json = (await res.json()) as { ok?: boolean; aggregate?: ReportAggregateSnapshot };
-      if (json.ok && json.aggregate) {
-        return json.aggregate;
-      }
-    }
-  } catch (err) {
-    console.warn('Fallback tổng hợp phía trình duyệt do không gọi được /api/reports/aggregate:', err);
+      body: params,
+      timeoutMs: 20_000,
+    },
+  );
+  if (apiRes.ok && apiRes.data?.aggregate) {
+    return apiRes.data.aggregate;
   }
   return computeReportAggregateSnapshot({
     ...params,
@@ -1595,6 +1750,25 @@ interface FinanceContextValue {
     overrideId: string;
     reason: string;
   }) => Promise<{ ok: boolean; message: string }>;
+
+  // V4.2 — Production Backend Health & 4-Source Independent Google Sheets Registry
+  backendHealth: {
+    checked: boolean;
+    available: boolean;
+    version?: string;
+    environment?: string;
+    runtime?: string;
+    checkedAt?: string;
+    technicalError?: ApiTechnicalDetails | null;
+  };
+  lastApiTechnicalError: ApiTechnicalDetails | null;
+  sourceRegistry: SourceRegistrySummary;
+  isInspectingSources: boolean;
+  syncingSourceKeys: DataSourceKey[];
+  refreshBackendHealth: () => Promise<void>;
+  inspectDataSourcesNow: (sourceKeys?: DataSourceKey[], silent?: boolean) => Promise<boolean>;
+  syncDataSourceNow: (sourceKey: DataSourceKey, silent?: boolean) => Promise<boolean>;
+  syncAllDataSourcesNow: (silent?: boolean) => Promise<boolean>;
 }
 
 const FinanceContext = createContext<FinanceContextValue | null>(null);
@@ -1754,6 +1928,23 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   const [liveNineTabBundle, setLiveNineTabBundle] = useState<NineTabReadOnlyBundle | null>(null);
   const [isSyncingNineTab, setIsSyncingNineTab] = useState(false);
   const [nineTabSyncError, setNineTabSyncError] = useState<string | null>(null);
+  const [backendHealth, setBackendHealth] = useState<{
+    checked: boolean;
+    available: boolean;
+    version?: string;
+    environment?: string;
+    runtime?: string;
+    checkedAt?: string;
+    technicalError?: ApiTechnicalDetails | null;
+  }>({ checked: false, available: true });
+  const [lastApiTechnicalError, setLastApiTechnicalError] = useState<ApiTechnicalDetails | null>(
+    null,
+  );
+  const [liveSourceRegistryItems, setLiveSourceRegistryItems] = useState<
+    Partial<Record<DataSourceKey, DataSourceRegistryItem>>
+  >({});
+  const [isInspectingSources, setIsInspectingSources] = useState(false);
+  const [syncingSourceKeys, setSyncingSourceKeys] = useState<DataSourceKey[]>([]);
   const [liveCompleteness, setLiveCompleteness] = useState<
     Record<PaginatedLedgerCollection, CollectionCompletenessEntry>
   >(() => createInitialCompleteness(false));
@@ -1808,25 +1999,53 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     liveUserRoleRef.current = liveUser?.role ?? null;
   }, [liveUser?.role]);
 
-  const refreshServerSyncCapabilities = useCallback(async () => {
-    try {
-      const res = await fetch('/api/sync/capabilities');
-      if (!res.ok) return;
-      const json = (await res.json()) as {
-        ok?: boolean;
-        capabilities?: ServerSyncCapabilities;
-      };
-      if (json.ok && json.capabilities) {
-        setServerSyncCapabilities(json.capabilities);
+  const refreshBackendHealth = useCallback(async () => {
+    const res = await apiRequest<{
+      status?: string;
+      service?: string;
+      version?: string;
+      environment?: string;
+      runtime?: string;
+      timestamp?: string;
+    }>('/api/health', { method: 'GET', timeoutMs: 10_000 });
+    const checkedAt = new Date().toISOString();
+    if (res.ok) {
+      setBackendHealth({
+        checked: true,
+        available: true,
+        version: res.data?.version || '4.2.0',
+        environment: res.data?.environment || 'production',
+        runtime: res.data?.runtime,
+        checkedAt,
+        technicalError: null,
+      });
+    } else {
+      setBackendHealth({
+        checked: true,
+        available: false,
+        checkedAt,
+        technicalError: res.technical,
+      });
+      if (res.backendUnavailable) {
+        setLastApiTechnicalError(res.technical);
       }
-    } catch {
-      // ignore offline capabilities probe
+    }
+  }, []);
+
+  const refreshServerSyncCapabilities = useCallback(async () => {
+    const res = await apiRequest<{ capabilities?: ServerSyncCapabilities }>(
+      '/api/sync/capabilities',
+      { method: 'GET', timeoutMs: 10_000 },
+    );
+    if (res.ok && res.data?.capabilities) {
+      setServerSyncCapabilities(res.data.capabilities);
     }
   }, []);
 
   useEffect(() => {
-    refreshServerSyncCapabilities();
-  }, [refreshServerSyncCapabilities]);
+    void refreshBackendHealth();
+    void refreshServerSyncCapabilities();
+  }, [refreshBackendHealth, refreshServerSyncCapabilities]);
 
   const clearLiveState = useCallback(() => {
     liveSessionSeqRef.current += 1;
@@ -1835,6 +2054,10 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     setLiveNineTabBundle(null);
     setIsSyncingNineTab(false);
     setNineTabSyncError(null);
+    setLiveSourceRegistryItems({});
+    setIsInspectingSources(false);
+    setSyncingSourceKeys([]);
+    setLastApiTechnicalError(null);
     if (layoutSaveTimerRef.current) {
       window.clearTimeout(layoutSaveTimerRef.current);
       layoutSaveTimerRef.current = null;
@@ -2654,7 +2877,10 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 
   const isLiveAuthorized = mode === 'live' && Boolean(liveUser?.active) && !accessDeniedReason;
   const currentUser = mode === 'live' ? (liveUser ?? UNAUTHENTICATED_LIVE_USER) : activeDemoUser;
-  const workspace = mode === 'live' ? liveWorkspace : demoState.workspace;
+  const workspace = useMemo(
+    () => normalizeWorkspaceSources(mode === 'live' ? liveWorkspace : demoState.workspace),
+    [mode, liveWorkspace, demoState.workspace],
+  );
   const users = mode === 'live' ? (liveUser ? [liveUser] : []) : demoState.users;
   const allowedEmails = mode === 'live' ? liveAllowedEmails : demoState.allowedEmails;
   const contracts = mode === 'live' ? liveContracts : demoState.contracts;
@@ -2896,25 +3122,47 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     ],
   );
 
+  const sourceRegistry = useMemo<SourceRegistrySummary>(() => {
+    const items = {} as Record<DataSourceKey, DataSourceRegistryItem>;
+    for (const key of DATA_SOURCE_ORDER) {
+      const configuredUrl =
+        key === 'investment'
+          ? (workspace.driveLinks?.investment?.url ?? '').trim()
+          : (workspace.driveLinks?.[key]?.url ?? '').trim();
+      const base = createInitialSourceRegistryItem(key, configuredUrl);
+      const runtime = mode === 'live' ? liveSourceRegistryItems[key] : undefined;
+      if (runtime && runtime.url.trim() === configuredUrl) {
+        items[key] = runtime;
+      } else {
+        items[key] = base;
+      }
+    }
+    return buildSourceRegistrySummary(items, workspace.dataSourceMode ?? 'MULTI_SOURCE');
+  }, [workspace.driveLinks, workspace.dataSourceMode, mode, liveSourceRegistryItems]);
+
   const isLiveUnconfigured = useMemo(() => {
     if (mode !== 'live' || !isLiveAuthorized || isLoadingLedgers) return false;
-    const hasSheetUrl = Boolean(workspace.liveSheetUrl && workspace.liveSheetUrl.trim().length > 0);
+    const hasLegacyUrl = validateGoogleSheetSourceUrl(workspace.liveSheetUrl || '').kind === 'valid';
+    const hasMultiSourceUrl = sourceRegistry.configuredCount > 0;
     const hasAnyData =
       contracts.length > 0 ||
       expenses.length > 0 ||
       transactions.length > 0 ||
-      investments.length > 0;
-    return !hasSheetUrl && syncIndicators.publishedVersion <= 0 && !hasAnyData;
+      investments.length > 0 ||
+      Boolean(liveNineTabBundle && liveNineTabBundle.sources.some((s) => s.ok));
+    return !hasLegacyUrl && !hasMultiSourceUrl && syncIndicators.publishedVersion <= 0 && !hasAnyData;
   }, [
     mode,
     isLiveAuthorized,
     isLoadingLedgers,
     workspace.liveSheetUrl,
+    sourceRegistry.configuredCount,
     syncIndicators.publishedVersion,
     contracts.length,
     expenses.length,
     transactions.length,
     investments.length,
+    liveNineTabBundle,
   ]);
 
   const dashboardLayout = useMemo<UserDashboardLayout>(() => {
@@ -3112,37 +3360,49 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 
       setIsSyncingCfoExtensions(true);
       try {
-        const res = await fetch('/api/sync/cfo-extensions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify({
-            sourceUrls,
-            workspace,
-          }),
-        });
-        const json = (await res.json()) as {
-          ok?: boolean;
+        const firebaseIdToken = await getCurrentFirebaseIdToken().catch(() => null);
+        const currentLiveMember =
+          liveV22Members.find((m) => m.uid === liveUser.uid) ??
+          liveV22Members.find((m) => normalizeEmail(m.email) === normalizeEmail(liveUser.email)) ??
+          null;
+        const apiRes = await apiRequest<{
           bundle?: CfoSheetExtensionBundle;
           warnings?: string[];
-          error?: string;
-        };
-        if (!res.ok || !json.ok || !json.bundle) {
+        }>('/api/sync/cfo-extensions', {
+          method: 'POST',
+          headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            ...(firebaseIdToken ? { 'x-firebase-id-token': firebaseIdToken } : {}),
+          },
+          body: {
+            sourceUrls,
+            workspace,
+            ...(currentLiveMember ? { memberScope: currentLiveMember } : {}),
+          },
+          timeoutMs: 45_000,
+        });
+        if (!apiRes.ok) {
+          setLastApiTechnicalError(apiRes.technical);
           if (!silent) {
-            notify('error', json.error || 'Không thể đồng bộ các tab mở rộng CFO.');
+            notify('error', apiRes.userMessage || 'Không thể đồng bộ các tab mở rộng CFO.');
           }
           return;
         }
-        await saveLiveCfoExtensions(json.bundle);
-        setLiveCfoExtensions(json.bundle);
+        if (!apiRes.data?.bundle) {
+          if (!silent) {
+            notify('error', 'Không nhận được dữ liệu tab mở rộng CFO từ máy chủ.');
+          }
+          return;
+        }
+        await saveLiveCfoExtensions(apiRes.data.bundle);
+        setLiveCfoExtensions(apiRes.data.bundle);
         if (!silent) {
-          const found = json.bundle.syncMeta.detectedTabs.filter((t) => t.detected).length;
+          const found = apiRes.data.bundle.syncMeta.detectedTabs.filter((t) => t.detected).length;
+          const totalTabs = apiRes.data.bundle.syncMeta.detectedTabs.length;
           notify(
             found > 0 ? 'success' : 'info',
             found > 0
-              ? `Đã đồng bộ thành công ${found}/11 sheet mở rộng CFO từ 3 file nguồn.`
+              ? `Đã đồng bộ thành công ${found}/${totalTabs} tab mở rộng CFO từ các nguồn đã cấu hình.`
               : 'Chưa phát hiện các tab mở rộng mới trong các link Google Sheet hiện cấu hình.',
           );
         }
@@ -3150,14 +3410,14 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         if (!silent) {
           notify(
             'error',
-            err instanceof Error ? err.message : 'Lỗi kết nối khi đồng bộ tab mở rộng CFO.',
+            err instanceof Error ? err.message : BACKEND_UNAVAILABLE_MESSAGE_VI,
           );
         }
       } finally {
         setIsSyncingCfoExtensions(false);
       }
     },
-    [mode, liveUser, workspace, serverSyncCapabilities, notify],
+    [mode, liveUser, liveV22Members, workspace, serverSyncCapabilities, notify],
   );
 
   const syncNineTabFinancialOverviewNow = useCallback(
@@ -3203,33 +3463,31 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       setNineTabSyncError(null);
 
       try {
-        const firebaseIdToken = await getCurrentFirebaseIdToken();
+        const firebaseIdToken = await getCurrentFirebaseIdToken().catch(() => null);
         const currentLiveMember =
           liveV22Members.find((m) => m.uid === liveUser.uid) ??
           liveV22Members.find((m) => normalizeEmail(m.email) === normalizeEmail(liveUser.email)) ??
           null;
-        const res = await fetch('/api/financial-overview/read-sources', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-            ...(firebaseIdToken ? { 'x-firebase-id-token': firebaseIdToken } : {}),
-          },
-          body: JSON.stringify({
-            sources: {
-              contractsFileUrl: contractsUrl,
-              accountingFileUrl: accountingUrl,
-              sharedFundFileUrl: sharedFundUrl,
+        const apiRes = await apiRequest<{ bundle?: NineTabReadOnlyBundle }>(
+          '/api/financial-overview/read-sources',
+          {
+            method: 'POST',
+            headers: {
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+              ...(firebaseIdToken ? { 'x-firebase-id-token': firebaseIdToken } : {}),
             },
-            workspace,
-            ...(currentLiveMember ? { memberScope: currentLiveMember } : {}),
-          }),
-        });
-        const json = (await res.json()) as {
-          ok?: boolean;
-          bundle?: NineTabReadOnlyBundle;
-          error?: string;
-        };
+            body: {
+              sources: {
+                contractsFileUrl: contractsUrl,
+                accountingFileUrl: accountingUrl,
+                sharedFundFileUrl: sharedFundUrl,
+              },
+              workspace,
+              ...(currentLiveMember ? { memberScope: currentLiveMember } : {}),
+            },
+            timeoutMs: 45_000,
+          },
+        );
 
         // Chặn stale response khi người dùng đã đổi tài khoản, đổi chế độ hoặc gửi yêu cầu mới hơn
         if (
@@ -3239,17 +3497,26 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           return;
         }
 
-        if (!res.ok || !json.ok || !json.bundle) {
-          const errMsg = json.error || 'Không thể đọc 3 file Google Sheets nguồn cho Tổng quan tài chính.';
+        if (!apiRes.ok) {
+          setLastApiTechnicalError(apiRes.technical);
+          const errMsg =
+            apiRes.userMessage || 'Không thể đọc 3 file Google Sheets nguồn cho Tổng quan tài chính.';
+          setNineTabSyncError(errMsg);
+          if (!silent) notify('error', errMsg);
+          return;
+        }
+        if (!apiRes.data?.bundle) {
+          const errMsg = 'Không nhận được dữ liệu 3 file Google Sheets nguồn từ máy chủ.';
           setNineTabSyncError(errMsg);
           if (!silent) notify('error', errMsg);
           return;
         }
 
-        const okSources = json.bundle.sources.filter((s) => s.ok).length;
-        const failedSources = json.bundle.sources.filter((s) => s.configured && !s.ok);
+        const bundle = apiRes.data.bundle;
+        const okSources = bundle.sources.filter((s) => s.ok).length;
+        const failedSources = bundle.sources.filter((s) => s.configured && !s.ok);
         if (okSources > 0) {
-          setLiveNineTabBundle(json.bundle);
+          setLiveNineTabBundle(bundle);
         }
         if (failedSources.length > 0) {
           const warnMsg = failedSources
@@ -3273,7 +3540,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         const msg =
           err instanceof Error
             ? err.message
-            : 'Lỗi kết nối khi đọc 3 file Google Sheets cho Tổng quan tài chính.';
+            : BACKEND_UNAVAILABLE_MESSAGE_VI;
         setNineTabSyncError(msg);
         if (!silent) notify('error', msg);
       } finally {
@@ -3283,7 +3550,357 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [mode, liveUser, workspace, serverSyncCapabilities, notify],
+    [mode, liveUser, liveV22Members, workspace, serverSyncCapabilities, notify],
+  );
+
+  // V4.2 — Kiểm tra kết nối 100% READ-ONLY cho 1 hoặc tất cả 4 nguồn Google Sheets độc lập
+  const inspectDataSourcesNow = useCallback(
+    async (sourceKeys?: DataSourceKey[], silent = false): Promise<boolean> => {
+      if (mode === 'demo') {
+        if (!silent) {
+          notify(
+            'info',
+            'Đang ở chế độ Dữ liệu mẫu. Chuyển sang Chế độ thực để kiểm tra kết nối trực tiếp 4 nguồn Google Sheets.',
+          );
+        }
+        return true;
+      }
+      if (!liveUser || !liveUser.active) {
+        if (!silent) notify('error', 'Phiên đăng nhập chưa được cấp quyền truy cập Chế độ thực.');
+        return false;
+      }
+
+      const targetKeys =
+        sourceKeys && sourceKeys.length > 0 ? sourceKeys : [...DATA_SOURCE_ORDER];
+      const hasServerSa = Boolean(serverSyncCapabilities?.serverServiceAccountConfigured);
+      let accessToken = getSheetsAccessToken();
+
+      if (!hasServerSa && !accessToken) {
+        if (silent) {
+          setLocalAuthPaused(true);
+          return false;
+        }
+        try {
+          const authRes = await signInWithGoogleWorkspace();
+          accessToken = authRes.accessToken;
+          setSheetsTokenAvailable(Boolean(accessToken));
+          if (accessToken) setLocalAuthPaused(false);
+        } catch {
+          const msg = 'Cần cấp quyền đọc Google Sheets để kiểm tra metadata các nguồn dữ liệu.';
+          setLastSyncError(msg);
+          notify('info', msg);
+          return false;
+        }
+      }
+
+      setIsInspectingSources(true);
+      try {
+        const firebaseIdToken = await getCurrentFirebaseIdToken().catch(() => null);
+        const currentLiveMember =
+          liveV22Members.find((m) => m.uid === liveUser.uid) ??
+          liveV22Members.find((m) => normalizeEmail(m.email) === normalizeEmail(liveUser.email)) ??
+          null;
+
+        const apiRes = await apiRequest<{ summary?: SourceRegistrySummary }>(
+          '/api/sources/inspect',
+          {
+            method: 'POST',
+            headers: {
+              ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+              ...(firebaseIdToken ? { 'x-firebase-id-token': firebaseIdToken } : {}),
+            },
+            body: {
+              workspace,
+              sourceKeys: targetKeys,
+              previousItems: liveSourceRegistryItems,
+              ...(currentLiveMember ? { memberScope: currentLiveMember } : {}),
+            },
+            timeoutMs: 35_000,
+          },
+        );
+
+        if (!apiRes.ok) {
+          setLastApiTechnicalError(apiRes.technical);
+          if (apiRes.backendUnavailable) {
+            setBackendHealth((prev) => ({
+              ...prev,
+              checked: true,
+              available: false,
+              checkedAt: new Date().toISOString(),
+              technicalError: apiRes.technical,
+            }));
+          }
+          const msg = apiRes.userMessage || BACKEND_UNAVAILABLE_MESSAGE_VI;
+          setLastSyncError(msg);
+          if (!silent) notify('error', msg);
+          return false;
+        }
+        if (!apiRes.data?.summary) {
+          const msg = BACKEND_UNAVAILABLE_MESSAGE_VI;
+          setLastSyncError(msg);
+          if (!silent) notify('error', msg);
+          return false;
+        }
+
+        const returnedSummary = apiRes.data.summary;
+        setLiveSourceRegistryItems((prev) => {
+          const next = { ...prev };
+          for (const key of targetKeys) {
+            if (returnedSummary.items[key]) {
+              next[key] = returnedSummary.items[key];
+            }
+          }
+          return next;
+        });
+        setBackendHealth((prev) => ({
+          ...prev,
+          checked: true,
+          available: true,
+          checkedAt: new Date().toISOString(),
+          technicalError: null,
+        }));
+        setLastSyncError(null);
+
+        if (!silent) {
+          const connected = targetKeys.filter((k) => {
+            const st = returnedSummary.items[k]?.status;
+            return st === 'CONNECTED' || st === 'CONNECTED_EMPTY' || st === 'PARTIAL_SUCCESS';
+          }).length;
+          notify(
+            connected > 0 ? 'success' : 'info',
+            `Đã kiểm tra READ-ONLY ${targetKeys.length} nguồn dữ liệu: ${connected} nguồn kết nối hợp lệ (${returnedSummary.totalDetectedTabs} tab thực tế).`,
+          );
+        }
+        return true;
+      } finally {
+        setIsInspectingSources(false);
+      }
+    },
+    [
+      mode,
+      liveUser,
+      liveV22Members,
+      workspace,
+      liveSourceRegistryItems,
+      serverSyncCapabilities,
+      notify,
+    ],
+  );
+
+  // V4.2 — Đồng bộ độc lập 1 hoặc nhiều nguồn Google Sheets (không đòi hỏi liveSheetUrl 5 bảng lõi)
+  const syncDataSourcesInternal = useCallback(
+    async (sourceKeys: DataSourceKey[], silent = false): Promise<boolean> => {
+      if (mode === 'demo') {
+        if (!silent) {
+          notify(
+            'info',
+            'Đang ở chế độ Dữ liệu mẫu. Chuyển sang Chế độ thực để đồng bộ dữ liệu Google Sheets thật.',
+          );
+        }
+        return true;
+      }
+      if (!liveUser || !liveUser.active) {
+        if (!silent) notify('error', 'Phiên đăng nhập chưa được cấp quyền truy cập Chế độ thực.');
+        return false;
+      }
+
+      const targetKeys = sourceKeys.filter((k) => DATA_SOURCE_ORDER.includes(k));
+      if (targetKeys.length === 0) return false;
+
+      const hasServerSa = Boolean(serverSyncCapabilities?.serverServiceAccountConfigured);
+      let accessToken = getSheetsAccessToken();
+      if (!hasServerSa && !accessToken) {
+        if (silent) {
+          setLocalAuthPaused(true);
+          return false;
+        }
+        try {
+          const authRes = await signInWithGoogleWorkspace();
+          accessToken = authRes.accessToken;
+          setSheetsTokenAvailable(Boolean(accessToken));
+          if (accessToken) setLocalAuthPaused(false);
+        } catch {
+          const msg = 'Cần cấp quyền đọc Google Sheets để đồng bộ các nguồn dữ liệu.';
+          setLastSyncError(msg);
+          setLocalAuthPaused(true);
+          notify('info', msg);
+          return false;
+        }
+        if (!accessToken) {
+          const msg = 'Chưa nhận được quyền đọc Google Sheets từ phiên đăng nhập Google.';
+          setLastSyncError(msg);
+          setLocalAuthPaused(true);
+          notify('info', msg);
+          return false;
+        }
+      }
+
+      setSyncingSourceKeys((prev) => Array.from(new Set([...prev, ...targetKeys])));
+      setIsSyncingNineTab(true);
+      setIsSyncingCfoExtensions(true);
+      setNineTabSyncError(null);
+
+      try {
+        const firebaseIdToken = await getCurrentFirebaseIdToken().catch(() => null);
+        const currentLiveMember =
+          liveV22Members.find((m) => m.uid === liveUser.uid) ??
+          liveV22Members.find((m) => normalizeEmail(m.email) === normalizeEmail(liveUser.email)) ??
+          null;
+
+        const apiRes = await apiRequest<{
+          summary?: SourceRegistrySummary;
+          syncedKeys?: DataSourceKey[];
+          nineTabBundle?: NineTabReadOnlyBundle | null;
+          cfoBundle?: CfoSheetExtensionBundle | null;
+          warnings?: string[];
+          syncedAt?: string;
+        }>('/api/sources/sync', {
+          method: 'POST',
+          headers: {
+            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+            ...(firebaseIdToken ? { 'x-firebase-id-token': firebaseIdToken } : {}),
+          },
+          body: {
+            workspace,
+            sourceKeys: targetKeys,
+            previousItems: liveSourceRegistryItems,
+            ...(currentLiveMember ? { memberScope: currentLiveMember } : {}),
+          },
+          timeoutMs: 55_000,
+        });
+
+        if (!apiRes.ok) {
+          setLastApiTechnicalError(apiRes.technical);
+          if (apiRes.backendUnavailable) {
+            setBackendHealth((prev) => ({
+              ...prev,
+              checked: true,
+              available: false,
+              checkedAt: new Date().toISOString(),
+              technicalError: apiRes.technical,
+            }));
+          }
+          const msg = apiRes.userMessage || BACKEND_UNAVAILABLE_MESSAGE_VI;
+          setLastSyncError(msg);
+          setNineTabSyncError(msg);
+          setLocalConsecutiveFailures((c) => c + 1);
+          if (!silent) notify('error', msg);
+          return false;
+        }
+        if (!apiRes.data?.summary) {
+          const msg = BACKEND_UNAVAILABLE_MESSAGE_VI;
+          setLastSyncError(msg);
+          setNineTabSyncError(msg);
+          setLocalConsecutiveFailures((c) => c + 1);
+          if (!silent) notify('error', msg);
+          return false;
+        }
+
+        const { summary, syncedKeys = [], nineTabBundle, cfoBundle, warnings = [] } = apiRes.data;
+
+        setLiveSourceRegistryItems((prev) => {
+          const next = { ...prev };
+          for (const key of targetKeys) {
+            if (summary.items[key]) {
+              next[key] = summary.items[key];
+            }
+          }
+          return next;
+        });
+
+        // Cô lập lỗi theo nguồn: chỉ cập nhật lát cắt dữ liệu của những nguồn đồng bộ thành công,
+        // TUYỆT ĐỐI không xóa dữ liệu hợp lệ hiện có của các nguồn không thuộc phạm vi hoặc bị lỗi tạm thời.
+        if (syncedKeys.length > 0) {
+          if (nineTabBundle) {
+            setLiveNineTabBundle((prev) =>
+              mergeNineTabBundleForSources(prev, nineTabBundle, syncedKeys),
+            );
+          }
+          if (cfoBundle) {
+            let nextMergedCfo: CfoSheetExtensionBundle | null = null;
+            setLiveCfoExtensions((prev) => {
+              nextMergedCfo = mergeCfoBundleForSources(prev, cfoBundle, syncedKeys);
+              return nextMergedCfo;
+            });
+            if (nextMergedCfo) {
+              void saveLiveCfoExtensions(nextMergedCfo).catch(() => {
+                // ignore Firestore cache write warning for non-admin viewers
+              });
+            }
+          }
+          setLocalConsecutiveFailures(0);
+          setLastSyncError(null);
+        }
+
+        setBackendHealth((prev) => ({
+          ...prev,
+          checked: true,
+          available: true,
+          checkedAt: new Date().toISOString(),
+          technicalError: null,
+        }));
+
+        if (warnings.length > 0) {
+          setLastSyncWarnings(warnings);
+          setNineTabSyncError(warnings[0] ?? null);
+        }
+
+        if (!silent) {
+          const failedLabels = targetKeys
+            .filter((k) => !syncedKeys.includes(k))
+            .map((k) => {
+              const item = summary.items[k];
+              return item ? `${item.displayName} (${item.status})` : k;
+            });
+          if (syncedKeys.length > 0 && failedLabels.length === 0) {
+            notify(
+              'success',
+              `Đã đồng bộ thành công ${syncedKeys.length}/${targetKeys.length} nguồn dữ liệu (${summary.totalDetectedTabs} tab thực tế).`,
+            );
+          } else if (syncedKeys.length > 0) {
+            notify(
+              'info',
+              `Đồng bộ thành công ${syncedKeys.length}/${targetKeys.length} nguồn. Nguồn chưa hoàn tất: ${failedLabels.join(', ')}.`,
+            );
+          } else {
+            notify(
+              'error',
+              warnings[0] ||
+                `Chưa đồng bộ được nguồn nào (${failedLabels.join(', ')}). Kiểm tra quyền truy cập hoặc URL Google Sheets.`,
+            );
+          }
+        }
+
+        return syncedKeys.length > 0;
+      } finally {
+        setSyncingSourceKeys((prev) => prev.filter((k) => !targetKeys.includes(k)));
+        setIsSyncingNineTab(false);
+        setIsSyncingCfoExtensions(false);
+      }
+    },
+    [
+      mode,
+      liveUser,
+      liveV22Members,
+      workspace,
+      liveSourceRegistryItems,
+      serverSyncCapabilities,
+      notify,
+    ],
+  );
+
+  const syncDataSourceNow = useCallback(
+    async (sourceKey: DataSourceKey, silent = false): Promise<boolean> => {
+      return syncDataSourcesInternal([sourceKey], silent);
+    },
+    [syncDataSourcesInternal],
+  );
+
+  const syncAllDataSourcesNow = useCallback(
+    async (silent = false): Promise<boolean> => {
+      return syncDataSourcesInternal([...DATA_SOURCE_ORDER], silent);
+    },
+    [syncDataSourcesInternal],
   );
 
   // Đầu mối đồng bộ tin cậy:
@@ -3339,11 +3956,23 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       }
 
       const sheetUrl = (workspace.liveSheetUrl || '').trim();
+      const legacyUrlCheck = validateGoogleSheetSourceUrl(sheetUrl);
+      const dataSourceMode = workspace.dataSourceMode ?? 'MULTI_SOURCE';
+      const hasMultiSources = sourceRegistry.configuredCount > 0;
+
+      // V4.2 — Ở kiến trúc nhiều file độc lập (MULTI_SOURCE, mặc định), không bao giờ đòi hỏi liveSheetUrl 5 bảng lõi.
+      if (dataSourceMode === 'MULTI_SOURCE' || (legacyUrlCheck.kind !== 'valid' && hasMultiSources)) {
+        await syncAllDataSourcesNow(silent);
+        return;
+      }
+
       const hasServerSa = Boolean(serverSyncCapabilities?.serverServiceAccountConfigured);
       let accessToken = getSheetsAccessToken();
 
-      if (!sheetUrl) {
-        const msg = 'Chưa dán link Google Sheet trong mục Quản trị & Kết nối Sheet.';
+      if (!sheetUrl || legacyUrlCheck.kind !== 'valid') {
+        const msg =
+          legacyUrlCheck.message ||
+          'Chưa cấu hình đường dẫn Google Sheets hợp lệ trong Quản trị hệ thống → Nguồn dữ liệu.';
         setLastSyncError(msg);
         if (!silent) notify('info', msg);
         return;
@@ -3464,15 +4093,34 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         const allBeforeFirestoreComplete = incompleteBefore.length === 0;
 
         // BƯỚC 3: Gọi đầu mối đồng bộ duy nhất phía máy chủ (POST /api/sync/prepare)
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        const firebaseIdToken = await getCurrentFirebaseIdToken().catch(() => null);
+        const headers: Record<string, string> = {};
         if (accessToken) {
           headers.Authorization = `Bearer ${accessToken}`;
         }
+        if (firebaseIdToken) {
+          headers['x-firebase-id-token'] = firebaseIdToken;
+        }
 
-        const prepRes = await fetch('/api/sync/prepare', {
+        const prepApiRes = await apiRequest<{
+          stage?: string;
+          prepared?: {
+            executionMode: 'server_autonomous' | 'server_assisted_user_token';
+            credentialSource: 'server_service_account' | 'user_bearer_token';
+            spreadsheetId: string;
+            spreadsheetTitle: string;
+            resolvedTabGids?: SheetTabGidMap;
+            targetVersion: number;
+            parsed: SerializedLiveSheetPayload;
+            syncPlan: SheetSyncPlan | null;
+            projectedAggregate: ReportAggregateSnapshot | null;
+            snapshotPublishable: boolean;
+            unpublishedReason?: string;
+          };
+        }>('/api/sync/prepare', {
           method: 'POST',
           headers,
-          body: JSON.stringify({
+          body: {
             sheetUrl,
             actorEmail: liveUser.email,
             syncBatchId,
@@ -3487,39 +4135,34 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
             existingBankAccounts: liveBankAccounts,
             allBeforeFirestoreComplete,
             incompleteFirestoreLabels: incompleteBefore.map((c) => c.label),
-          }),
+          },
+          timeoutMs: 55_000,
         });
 
-        const prepJson = (await prepRes.json().catch(() => null)) as {
-          ok?: boolean;
-          code?: string;
-          stage?: string;
-          error?: string;
-          prepared?: {
-            executionMode: 'server_autonomous' | 'server_assisted_user_token';
-            credentialSource: 'server_service_account' | 'user_bearer_token';
-            spreadsheetId: string;
-            spreadsheetTitle: string;
-            resolvedTabGids?: SheetTabGidMap;
-            targetVersion: number;
-            parsed: SerializedLiveSheetPayload;
-            syncPlan: SheetSyncPlan | null;
-            projectedAggregate: ReportAggregateSnapshot | null;
-            snapshotPublishable: boolean;
-            unpublishedReason?: string;
-          };
-        } | null;
-
-        if (!prepRes.ok || !prepJson?.ok || !prepJson.prepared) {
+        if (!prepApiRes.ok) {
+          setLastApiTechnicalError(prepApiRes.technical);
+          const rawStage =
+            prepApiRes.raw && typeof prepApiRes.raw === 'object' && 'stage' in prepApiRes.raw
+              ? String((prepApiRes.raw as { stage?: unknown }).stage || 'fetch_sheet')
+              : 'fetch_sheet';
           throw new SyncHttpError(
-            prepJson?.error || `Đầu mối đồng bộ máy chủ trả về lỗi (HTTP ${prepRes.status}).`,
-            prepRes.status,
-            prepJson?.code,
-            (prepJson?.stage as typeof currentStage) || 'fetch_sheet',
+            prepApiRes.userMessage ||
+              `Đầu mối đồng bộ máy chủ trả về lỗi (HTTP ${prepApiRes.status || 500}).`,
+            prepApiRes.status || 500,
+            prepApiRes.code || 'SYNC_ERROR',
+            rawStage as typeof currentStage,
+          );
+        }
+        if (!prepApiRes.data?.prepared) {
+          throw new SyncHttpError(
+            'Đầu mối đồng bộ máy chủ không trả về dữ liệu chuẩn bị hợp lệ.',
+            500,
+            'SYNC_EMPTY_PAYLOAD',
+            (prepApiRes.data?.stage as typeof currentStage) || 'fetch_sheet',
           );
         }
 
-        const { prepared } = prepJson;
+        const { prepared } = prepApiRes.data;
         const parsed = prepared.parsed;
         lastKnownSourceRows = parsed.totalSourceRows;
         lastKnownValidRows = parsed.totalValidRows;
@@ -3967,9 +4610,11 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       liveReportAggregate,
       liveTodayVN,
       serverSyncCapabilities,
+      sourceRegistry.configuredCount,
       reloadFullLiveLedgers,
       syncCfoExtensionsNow,
       syncNineTabFinancialOverviewNow,
+      syncAllDataSourcesNow,
       notify,
     ],
   );
@@ -3986,12 +4631,15 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         serverSyncCapabilities?.serverServiceAccountConfigured &&
         serverSyncCapabilities?.firestoreServerWriterConfigured,
     );
+    const hasConfiguredSyncTarget =
+      sourceRegistry.configuredCount > 0 ||
+      validateGoogleSheetSourceUrl(workspace.liveSheetUrl || '').kind === 'valid';
 
     if (
       mode !== 'live' ||
       !liveUser ||
       !workspace.autoSyncEnabled ||
-      !workspace.liveSheetUrl ||
+      !hasConfiguredSyncTarget ||
       !canReadSheet ||
       serverAutonomous
     ) {
@@ -4011,7 +4659,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       liveSyncState?.consecutiveFailures ?? 0,
     );
     const baseSec = workspace.autoSyncIntervalSec ?? 30;
-    const syncSessionKey = `${liveUser.uid}::${workspace.liveSheetUrl}`;
+    const syncSessionKey = `${liveUser.uid}::${workspace.dataSourceMode ?? 'MULTI_SOURCE'}::${workspace.liveSheetUrl}::${sourceRegistry.configuredCount}`;
     let timerId: number | null = null;
     let cancelled = false;
 
@@ -6101,41 +6749,33 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       let inviteLink = '';
       let rawToken: string | undefined;
 
-      try {
-        const res = await fetch('/api/iam/invitations/create', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            actor: activeV22Member,
-            allMembers: v22Members,
-            email: cleanEmail,
-            fullName: input.fullName,
-            title: input.title,
-            department: input.department,
-            roles: input.roles,
-            entityScopes: input.allEntitiesAllowed ? [] : input.entityScopes,
-            allEntitiesAllowed: input.allEntitiesAllowed,
-            allowedModules: input.allowedModules ?? [],
-            canExportData: input.canExportData,
-            accessExpiresAt: input.accessExpiresAt ?? null,
-            ttlHours,
-            notes: input.notes,
-            originUrl: baseOrigin,
-          }),
-        });
-        if (res.ok) {
-          const data = (await res.json()) as {
-            ok?: boolean;
-            invitation?: MemberInvitationRecord;
-            inviteLink?: string;
-          };
-          if (data.ok && data.invitation && data.inviteLink) {
-            invitation = data.invitation;
-            inviteLink = data.inviteLink;
-          }
-        }
-      } catch {
-        // Fallback cục bộ vẫn dùng SHA-256 hash, không lưu raw token vào DB
+      const inviteApiRes = await apiRequest<{
+        invitation?: MemberInvitationRecord;
+        inviteLink?: string;
+      }>('/api/iam/invitations/create', {
+        method: 'POST',
+        body: {
+          actor: activeV22Member,
+          allMembers: v22Members,
+          email: cleanEmail,
+          fullName: input.fullName,
+          title: input.title,
+          department: input.department,
+          roles: input.roles,
+          entityScopes: input.allEntitiesAllowed ? [] : input.entityScopes,
+          allEntitiesAllowed: input.allEntitiesAllowed,
+          allowedModules: input.allowedModules ?? [],
+          canExportData: input.canExportData,
+          accessExpiresAt: input.accessExpiresAt ?? null,
+          ttlHours,
+          notes: input.notes,
+          originUrl: baseOrigin,
+        },
+        timeoutMs: 15_000,
+      });
+      if (inviteApiRes.ok && inviteApiRes.data?.invitation && inviteApiRes.data?.inviteLink) {
+        invitation = inviteApiRes.data.invitation;
+        inviteLink = inviteApiRes.data.inviteLink;
       }
 
       if (!invitation) {
@@ -7346,43 +7986,30 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       }
 
       let result: ReturnType<typeof processApprovalDecision>;
-      try {
-        const res = await fetch('/api/iam/approvals/decide', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            request: target,
-            actor: activeV22Member,
-            action: input.action,
-            reason: input.reason,
-            expectedDecisionVersion: target.decisionVersion,
-            policies: v22ApprovalPolicies,
-          }),
-        });
-        const data = (await res.json()) as {
-          ok?: boolean;
-          updatedRequest?: ApprovalRequestRecord;
-          shouldCreateLinkedAction?: boolean;
-          shouldAlertOwnerForConfig?: boolean;
-          error?: string;
-          message?: string;
-          code?: string;
+      const decideApiRes = await apiRequest<{
+        updatedRequest?: ApprovalRequestRecord;
+        shouldCreateLinkedAction?: boolean;
+        shouldAlertOwnerForConfig?: boolean;
+      }>('/api/iam/approvals/decide', {
+        method: 'POST',
+        body: {
+          request: target,
+          actor: activeV22Member,
+          action: input.action,
+          reason: input.reason,
+          expectedDecisionVersion: target.decisionVersion,
+          policies: v22ApprovalPolicies,
+        },
+        timeoutMs: 15_000,
+      });
+      if (decideApiRes.ok && decideApiRes.data?.updatedRequest) {
+        result = {
+          ok: true,
+          updatedRequest: decideApiRes.data.updatedRequest,
+          shouldCreateLinkedAction: Boolean(decideApiRes.data.shouldCreateLinkedAction),
+          shouldAlertOwnerForConfig: Boolean(decideApiRes.data.shouldAlertOwnerForConfig),
         };
-        if (res.ok && data.ok && data.updatedRequest) {
-          result = {
-            ok: true,
-            updatedRequest: data.updatedRequest,
-            shouldCreateLinkedAction: Boolean(data.shouldCreateLinkedAction),
-            shouldAlertOwnerForConfig: Boolean(data.shouldAlertOwnerForConfig),
-          };
-        } else {
-          result = {
-            ok: false,
-            code: (data.code as 'SELF_APPROVAL_FORBIDDEN' | 'CONFLICT_ALREADY_DECIDED') || 'INVALID_STATE',
-            message: data.message || data.error || 'Không thể xử lý quyết định phê duyệt trên máy chủ.',
-          };
-        }
-      } catch {
+      } else if (!decideApiRes.ok && (decideApiRes.backendUnavailable || decideApiRes.status === 0)) {
         result = processApprovalDecision({
           request: target,
           actor: activeV22Member,
@@ -7391,6 +8018,17 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           expectedDecisionVersion: target.decisionVersion,
           policies: v22ApprovalPolicies,
         });
+      } else {
+        result = {
+          ok: false,
+          code:
+            ((!decideApiRes.ok ? decideApiRes.code : undefined) as
+              | 'SELF_APPROVAL_FORBIDDEN'
+              | 'CONFLICT_ALREADY_DECIDED') || 'INVALID_STATE',
+          message:
+            (!decideApiRes.ok ? decideApiRes.userMessage : undefined) ||
+            'Không thể xử lý quyết định phê duyệt trên máy chủ.',
+        };
       }
 
       if (!result.ok) {
@@ -10495,10 +11133,20 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           if (sheetsToken) headers['X-Google-Sheets-Token'] = sheetsToken;
         }
 
-        const resp = await fetch('/api/sheets/write/stock-transaction', {
+        const apiRes = await apiRequest<{
+          ok?: boolean;
+          status?: StockTransactionRecord['sheetWriteStatus'];
+          updatedRange?: string;
+          readbackVerified?: boolean;
+          retryLocked?: boolean;
+          sandboxMode?: boolean;
+          attempts?: number;
+          syncedAt?: string;
+          message?: string;
+        }>('/api/sheets/write/stock-transaction', {
           method: 'POST',
           headers,
-          body: JSON.stringify({
+          body: {
             mode,
             actor: activeV22Member,
             workspace,
@@ -10509,12 +11157,13 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
               sheetUrl,
               tabName: targetTab,
             },
-          }),
+          },
+          timeoutMs: 30_000,
         });
-
-        const data = (await resp.json()) as {
+        if (!apiRes.ok) setLastApiTechnicalError(apiRes.technical);
+        const data: {
           ok?: boolean;
-          status?: StockTransactionRecord['sheetWriteStatus'];
+          status?: NonNullable<StockTransactionRecord['sheetWriteStatus']>;
           updatedRange?: string;
           readbackVerified?: boolean;
           retryLocked?: boolean;
@@ -10522,10 +11171,11 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           attempts?: number;
           syncedAt?: string;
           message?: string;
-        };
+        } = apiRes.ok ? apiRes.data : { message: apiRes.userMessage };
 
-        const finalStatus: StockTransactionRecord['sheetWriteStatus'] =
-          data.status ?? (resp.ok && data.ok && data.readbackVerified ? 'synced' : 'write_error');
+        const finalStatus: NonNullable<StockTransactionRecord['sheetWriteStatus']> =
+          data.status ??
+          (apiRes.ok && data.readbackVerified ? 'synced' : 'write_error');
         await patchStockTransactionSheetState(record.id, {
           sheetWriteStatus: finalStatus,
           sheetUpdatedRange: data.updatedRange,
@@ -10728,10 +11378,20 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           const sheetsToken = getSheetsAccessToken();
           if (sheetsToken) headers['X-Google-Sheets-Token'] = sheetsToken;
         }
-        const resp = await fetch('/api/sheets/write/closing-price', {
+        const apiRes = await apiRequest<{
+          ok?: boolean;
+          status?: StockClosingPriceRecord['sheetWriteStatus'];
+          updatedRange?: string;
+          readbackVerified?: boolean;
+          retryLocked?: boolean;
+          sandboxMode?: boolean;
+          attempts?: number;
+          syncedAt?: string;
+          message?: string;
+        }>('/api/sheets/write/closing-price', {
           method: 'POST',
           headers,
-          body: JSON.stringify({
+          body: {
             mode,
             actor: activeV22Member,
             workspace,
@@ -10746,11 +11406,13 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
               sheetUrl,
               tabName: targetTab,
             },
-          }),
+          },
+          timeoutMs: 30_000,
         });
-        const data = (await resp.json()) as {
+        if (!apiRes.ok) setLastApiTechnicalError(apiRes.technical);
+        const data: {
           ok?: boolean;
-          status?: StockClosingPriceRecord['sheetWriteStatus'];
+          status?: NonNullable<StockClosingPriceRecord['sheetWriteStatus']>;
           updatedRange?: string;
           readbackVerified?: boolean;
           retryLocked?: boolean;
@@ -10758,9 +11420,10 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           attempts?: number;
           syncedAt?: string;
           message?: string;
-        };
-        const finalStatus: StockClosingPriceRecord['sheetWriteStatus'] =
-          data.status ?? (resp.ok && data.ok && data.readbackVerified ? 'synced' : 'write_error');
+        } = apiRes.ok ? apiRes.data : { message: apiRes.userMessage };
+        const finalStatus: NonNullable<StockClosingPriceRecord['sheetWriteStatus']> =
+          data.status ??
+          (apiRes.ok && data.readbackVerified ? 'synced' : 'write_error');
         await patchClosingPriceSheetState(record.ticker, {
           sheetWriteStatus: finalStatus,
           sheetUpdatedRange: data.updatedRange,
@@ -10937,10 +11600,20 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           const sheetsToken = getSheetsAccessToken();
           if (sheetsToken) headers['X-Google-Sheets-Token'] = sheetsToken;
         }
-        const resp = await fetch('/api/sheets/write/investment-account', {
+        const apiRes = await apiRequest<{
+          ok?: boolean;
+          status?: InvestmentAccountRecord['sheetWriteStatus'];
+          updatedRange?: string;
+          readbackVerified?: boolean;
+          retryLocked?: boolean;
+          sandboxMode?: boolean;
+          attempts?: number;
+          syncedAt?: string;
+          message?: string;
+        }>('/api/sheets/write/investment-account', {
           method: 'POST',
           headers,
-          body: JSON.stringify({
+          body: {
             mode,
             actor: activeV22Member,
             workspace,
@@ -10951,11 +11624,13 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
               sheetUrl,
               tabName: targetTab,
             },
-          }),
+          },
+          timeoutMs: 30_000,
         });
-        const data = (await resp.json()) as {
+        if (!apiRes.ok) setLastApiTechnicalError(apiRes.technical);
+        const data: {
           ok?: boolean;
-          status?: InvestmentAccountRecord['sheetWriteStatus'];
+          status?: NonNullable<InvestmentAccountRecord['sheetWriteStatus']>;
           updatedRange?: string;
           readbackVerified?: boolean;
           retryLocked?: boolean;
@@ -10963,9 +11638,10 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           attempts?: number;
           syncedAt?: string;
           message?: string;
-        };
-        const finalStatus: InvestmentAccountRecord['sheetWriteStatus'] =
-          data.status ?? (resp.ok && data.ok && data.readbackVerified ? 'synced' : 'write_error');
+        } = apiRes.ok ? apiRes.data : { message: apiRes.userMessage };
+        const finalStatus: NonNullable<InvestmentAccountRecord['sheetWriteStatus']> =
+          data.status ??
+          (apiRes.ok && data.readbackVerified ? 'synced' : 'write_error');
         await patchInvestmentAccountSheetState(record.id, {
           sheetWriteStatus: finalStatus,
           sheetUpdatedRange: data.updatedRange,
@@ -11280,10 +11956,23 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           if (sheetsToken) headers['X-Google-Sheets-Token'] = sheetsToken;
         }
 
-        const resp = await fetch('/api/sheets/write/common-fund', {
+        const apiRes = await apiRequest<{
+          ok?: boolean;
+          status?: ExpenseRecord['sheetWriteStatus'];
+          sheetFixedRowId?: string;
+          updatedRange?: string;
+          readbackVerified?: boolean;
+          retryLocked?: boolean;
+          checkStatus?: string;
+          controlStatus?: string;
+          sandboxMode?: boolean;
+          attempts?: number;
+          syncedAt?: string;
+          message?: string;
+        }>('/api/sheets/write/common-fund', {
           method: 'POST',
           headers,
-          body: JSON.stringify({
+          body: {
             mode,
             actor: activeV22Member,
             workspace,
@@ -11309,12 +11998,13 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
               sheetUrl: workspace.driveLinks?.shared_fund?.url || '',
               tabName: targetTab,
             },
-          }),
+          },
+          timeoutMs: 30_000,
         });
-
-        const data = (await resp.json()) as {
+        if (!apiRes.ok) setLastApiTechnicalError(apiRes.technical);
+        const data: {
           ok?: boolean;
-          status?: ExpenseRecord['sheetWriteStatus'];
+          status?: NonNullable<ExpenseRecord['sheetWriteStatus']>;
           sheetFixedRowId?: string;
           updatedRange?: string;
           readbackVerified?: boolean;
@@ -11325,10 +12015,11 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           attempts?: number;
           syncedAt?: string;
           message?: string;
-        };
+        } = apiRes.ok ? apiRes.data : { message: apiRes.userMessage };
 
-        const finalStatus: ExpenseRecord['sheetWriteStatus'] =
-          data.status ?? (resp.ok && data.ok && data.readbackVerified ? 'synced' : 'write_error');
+        const finalStatus: NonNullable<ExpenseRecord['sheetWriteStatus']> =
+          data.status ??
+          (apiRes.ok && data.readbackVerified ? 'synced' : 'write_error');
         await patchExpenseSheetState(record.id, {
           sheetWriteStatus: finalStatus,
           sheetFixedRowId: data.sheetFixedRowId || record.sheetFixedRowId,
@@ -12136,10 +12827,20 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           if (sheetsToken) headers['X-Google-Sheets-Token'] = sheetsToken;
         }
 
-        const resp = await fetch('/api/sheets/write/term-deposit', {
+        const apiRes = await apiRequest<{
+          ok?: boolean;
+          status?: InvestmentRecord['sheetWriteStatus'];
+          updatedRange?: string;
+          readbackVerified?: boolean;
+          retryLocked?: boolean;
+          sandboxMode?: boolean;
+          attempts?: number;
+          syncedAt?: string;
+          message?: string;
+        }>('/api/sheets/write/term-deposit', {
           method: 'POST',
           headers,
-          body: JSON.stringify({
+          body: {
             mode,
             actor: activeV22Member,
             workspace,
@@ -12162,12 +12863,13 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
                 '',
               tabName: targetTab,
             },
-          }),
+          },
+          timeoutMs: 30_000,
         });
-
-        const data = (await resp.json()) as {
+        if (!apiRes.ok) setLastApiTechnicalError(apiRes.technical);
+        const data: {
           ok?: boolean;
-          status?: InvestmentRecord['sheetWriteStatus'];
+          status?: NonNullable<InvestmentRecord['sheetWriteStatus']>;
           updatedRange?: string;
           readbackVerified?: boolean;
           retryLocked?: boolean;
@@ -12175,10 +12877,11 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           attempts?: number;
           syncedAt?: string;
           message?: string;
-        };
+        } = apiRes.ok ? apiRes.data : { message: apiRes.userMessage };
 
-        const finalStatus: InvestmentRecord['sheetWriteStatus'] =
-          data.status ?? (resp.ok && data.ok && data.readbackVerified ? 'synced' : 'write_error');
+        const finalStatus: NonNullable<InvestmentRecord['sheetWriteStatus']> =
+          data.status ??
+          (apiRes.ok && data.readbackVerified ? 'synced' : 'write_error');
         await patchInvestmentSheetState(record.id, {
           sheetWriteStatus: finalStatus,
           sheetUpdatedRange: data.updatedRange,
@@ -12426,6 +13129,15 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     reloadFullLiveLedgers,
     refreshServerSyncCapabilities,
     syncLiveGoogleSheetNow,
+    backendHealth,
+    lastApiTechnicalError,
+    sourceRegistry,
+    isInspectingSources,
+    syncingSourceKeys,
+    refreshBackendHealth,
+    inspectDataSourcesNow,
+    syncDataSourceNow,
+    syncAllDataSourcesNow,
     saveWorkspaceSettings,
     updateDashboardWidgets,
     applyDashboardPreset,

@@ -444,21 +444,42 @@ export class AtomicSheetSyncStore implements DurableSheetSyncStore {
 
   resetAll(): void {
     this.snapshot = { version: 1, records: {}, reservations: {} };
-    if (this.persistenceFilePath && fs.existsSync(this.persistenceFilePath)) {
+    if (this.persistenceFilePath) {
       try {
-        fs.unlinkSync(this.persistenceFilePath);
+        if (fs.existsSync(this.persistenceFilePath)) {
+          fs.unlinkSync(this.persistenceFilePath);
+        }
       } catch {
-        // ignore
+        // ignore in read-only or edge runtimes
       }
     }
   }
 }
 
+function isEdgeWorkerRuntime(): boolean {
+  if (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers') {
+    return true;
+  }
+  if (typeof process === 'undefined' || typeof process.cwd !== 'function') {
+    return true;
+  }
+  if (process.env.CLOUDFLARE_WORKER === 'true' || process.env.CF_PAGES === '1') {
+    return true;
+  }
+  return false;
+}
+
 export function createDefaultPersistentSyncStore(): AtomicSheetSyncStore {
-  const isTestEnv = Boolean(process.env.VITEST || process.env.NODE_ENV === 'test');
-  if (isTestEnv) {
+  const isTestEnv = Boolean(
+    typeof process !== 'undefined' && (process.env.VITEST || process.env.NODE_ENV === 'test'),
+  );
+  if (isTestEnv || isEdgeWorkerRuntime()) {
     return new AtomicSheetSyncStore({ persistenceFilePath: null });
   }
-  const ledgerPath = path.resolve(process.cwd(), '.kna-runtime', 'sheet-sync-ledger.json');
-  return new AtomicSheetSyncStore({ persistenceFilePath: ledgerPath });
+  try {
+    const ledgerPath = path.resolve(process.cwd(), '.kna-runtime', 'sheet-sync-ledger.json');
+    return new AtomicSheetSyncStore({ persistenceFilePath: ledgerPath });
+  } catch {
+    return new AtomicSheetSyncStore({ persistenceFilePath: null });
+  }
 }

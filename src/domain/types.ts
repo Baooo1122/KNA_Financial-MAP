@@ -228,6 +228,7 @@ export interface WorkspaceConfig {
   masterTabTitle: string;
   masterSheetUrl: string;
   liveSheetUrl?: string;
+  dataSourceMode?: 'MULTI_SOURCE' | 'LEGACY_SINGLE_FILE';
   autoSyncEnabled?: boolean;
   autoSyncIntervalSec?: number;
   sheetSyncVersion?: number;

@@ -18,6 +18,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { SystemAdminIamPanel } from '../components/SystemAdminIamPanel.tsx';
+import { DataSourcesAdminPanel } from '../components/DataSourcesAdminPanel.tsx';
 import { Button, PageHeader, SegmentedTabs } from '../design-system/index.ts';
 import { useFinance } from '../context/FinanceContext.tsx';
 import { resolveExternalSourceLinkMeta } from '../domain/displayHelpers.ts';
@@ -132,26 +133,6 @@ export default function AdminView() {
     signInGoogle,
   } = useFinance();
 
-  const [liveSheetUrl, setLiveSheetUrl] = useState(workspace.liveSheetUrl || '');
-  const [sharedFundSheetUrl, setSharedFundSheetUrl] = useState(
-    workspace.driveLinks?.shared_fund?.url || '',
-  );
-  const [accountingSheetUrl, setAccountingSheetUrl] = useState(
-    workspace.driveLinks?.accounting?.url || '',
-  );
-  const [contractsSheetUrl, setContractsSheetUrl] = useState(
-    workspace.driveLinks?.department?.url || '',
-  );
-  const [investmentSheetUrl, setInvestmentSheetUrl] = useState(
-    workspace.driveLinks?.investment?.url || workspace.driveLinks?.finance?.url || '',
-  );
-  const [autoSyncEnabled, setAutoSyncEnabled] = useState(workspace.autoSyncEnabled ?? true);
-  const [autoSyncIntervalSec, setAutoSyncIntervalSec] = useState(
-    workspace.autoSyncIntervalSec ?? 30,
-  );
-  const [recurringDateConvention, setRecurringDateConvention] = useState<RecurringDateConvention>(
-    workspace.recurringDateConvention ?? 'last_friday_of_month',
-  );
   const [closedThroughDate, setClosedThroughDate] = useState(workspace.closedThroughDate || '');
   const [closedDateReason, setClosedDateReason] = useState('');
   const [closedDateError, setClosedDateError] = useState<string | null>(null);
@@ -169,27 +150,11 @@ export default function AdminView() {
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [savingUnlock, setSavingUnlock] = useState(false);
 
-  const [tabContracts, setTabContracts] = useState(
-    workspace.sheetTabNames?.contracts || 'Danh mục hợp đồng',
-  );
-  const [tabReceipts, setTabReceipts] = useState(
-    workspace.sheetTabNames?.receipts || 'Tiền thực nhận',
-  );
-  const [tabExpenses, setTabExpenses] = useState(
-    workspace.sheetTabNames?.expenses || 'Chi phí',
-  );
-  const [tabTransactions, setTabTransactions] = useState(
-    workspace.sheetTabNames?.transactions || 'Giao dịch thu chi',
-  );
-  const [tabInvestments, setTabInvestments] = useState(
-    workspace.sheetTabNames?.investments || 'Đầu tư tài chính',
-  );
-  const [tabCommonFundJournal, setTabCommonFundJournal] = useState(
-    workspace.sheetTabNames?.commonFundJournal || 'Nhật ký quỹ',
-  );
-
-  const [configError, setConfigError] = useState<string | null>(null);
-  const [savingConfig, setSavingConfig] = useState(false);
+  const tabContracts = workspace.sheetTabNames?.contracts || 'Danh mục hợp đồng';
+  const tabReceipts = workspace.sheetTabNames?.receipts || 'Tiền thực nhận';
+  const tabExpenses = workspace.sheetTabNames?.expenses || 'Chi phí';
+  const tabTransactions = workspace.sheetTabNames?.transactions || 'Giao dịch thu chi';
+  const tabInvestments = workspace.sheetTabNames?.investments || 'Đầu tư tài chính';
 
   // Biểu mẫu thêm Email Google được phép truy cập
   const [newEmail, setNewEmail] = useState('');
@@ -208,27 +173,11 @@ export default function AdminView() {
   >('iam');
 
   useEffect(() => {
-    setLiveSheetUrl(workspace.liveSheetUrl || '');
-    setSharedFundSheetUrl(workspace.driveLinks?.shared_fund?.url || '');
-    setAccountingSheetUrl(workspace.driveLinks?.accounting?.url || '');
-    setContractsSheetUrl(workspace.driveLinks?.department?.url || '');
-    setInvestmentSheetUrl(
-      workspace.driveLinks?.investment?.url || workspace.driveLinks?.finance?.url || '',
-    );
-    setAutoSyncEnabled(workspace.autoSyncEnabled ?? true);
-    setAutoSyncIntervalSec(workspace.autoSyncIntervalSec ?? 30);
-    setRecurringDateConvention(workspace.recurringDateConvention ?? 'last_friday_of_month');
     setClosedThroughDate(workspace.closedThroughDate || '');
     if (workspace.closedThroughDate) {
       setUnlockFromDate(`${workspace.closedThroughDate.slice(0, 7)}-01`);
       setUnlockThroughDate(workspace.closedThroughDate);
     }
-    setTabContracts(workspace.sheetTabNames?.contracts || 'Danh mục hợp đồng');
-    setTabReceipts(workspace.sheetTabNames?.receipts || 'Tiền thực nhận');
-    setTabExpenses(workspace.sheetTabNames?.expenses || 'Chi phí');
-    setTabTransactions(workspace.sheetTabNames?.transactions || 'Giao dịch thu chi');
-    setTabInvestments(workspace.sheetTabNames?.investments || 'Đầu tư tài chính');
-    setTabCommonFundJournal(workspace.sheetTabNames?.commonFundJournal || 'Nhật ký quỹ');
   }, [workspace]);
 
   if (currentUser.role !== 'admin') {
@@ -243,64 +192,6 @@ export default function AdminView() {
       </div>
     );
   }
-
-  const handleSaveConfig = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setConfigError(null);
-
-    if (liveSheetUrl.trim() && !parseGoogleSheetUrl(liveSheetUrl)) {
-      setConfigError(
-        'Đường dẫn Google Sheet cần có dạng https://docs.google.com/spreadsheets/d/<ID>/...',
-      );
-      return;
-    }
-
-    setSavingConfig(true);
-    try {
-      await saveWorkspaceSettings({
-        ...workspace,
-        liveSheetUrl: liveSheetUrl.trim(),
-        autoSyncEnabled,
-        autoSyncIntervalSec,
-        recurringDateConvention,
-        driveLinks: {
-          ...workspace.driveLinks,
-          shared_fund: {
-            ...workspace.driveLinks.shared_fund,
-            label: 'KNA_Quy_chi_chung — Quỹ chung & Nhật ký quỹ',
-            url: sharedFundSheetUrl.trim() || KNA_DEFAULT_DRIVE_FOLDER,
-          },
-          accounting: {
-            ...workspace.driveLinks.accounting,
-            label: 'KNA_Ke_toan — Sổ Kế toán, Thu chi & Sao kê',
-            url: accountingSheetUrl.trim() || KNA_DEFAULT_DRIVE_FOLDER,
-          },
-          department: {
-            ...workspace.driveLinks.department,
-            label: 'KNA_hop_dong — Danh mục hợp đồng & Dự án',
-            url: contractsSheetUrl.trim() || KNA_DEFAULT_DRIVE_FOLDER,
-          },
-          investment: {
-            ...(workspace.driveLinks.investment ?? workspace.driveLinks.finance),
-            label: 'KNA_Dau_tu — Sổ Đầu tư tài chính',
-            url: investmentSheetUrl.trim() || KNA_DEFAULT_DRIVE_FOLDER,
-          },
-        },
-        sheetTabNames: {
-          contracts: tabContracts.trim() || 'Danh mục hợp đồng',
-          receipts: tabReceipts.trim() || 'Tiền thực nhận',
-          expenses: tabExpenses.trim() || 'Chi phí',
-          transactions: tabTransactions.trim() || 'Giao dịch thu chi',
-          investments: tabInvestments.trim() || 'Đầu tư tài chính',
-          commonFundJournal: tabCommonFundJournal.trim() || 'Nhật ký quỹ',
-        },
-      });
-    } catch (err) {
-      setConfigError(err instanceof Error ? err.message : 'Không thể lưu cấu hình.');
-    } finally {
-      setSavingConfig(false);
-    }
-  };
 
   const handleApplyClosedDateWithAudit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -425,367 +316,9 @@ export default function AdminView() {
 
       {activeAdminTab === 'iam' && <SystemAdminIamPanel />}
 
-      {/* NHÓM 1: KẾT NỐI NGUỒN */}
+      {/* NHÓM 1: KẾT NỐI 4 NGUỒN GOOGLE SHEETS ĐỘC LẬP (V4.2) */}
       {activeAdminTab === 'sources' && (
-      <section
-        id="admin-section-sheet"
-        className="scroll-mt-24 bg-white rounded-xl border border-[#DCE2F2] p-5 sm:p-6"
-      >
-        <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#E6EBF7]">
-          <div>
-            <h2 className="text-sm font-semibold text-[#232B78]">
-              Kết nối Google Sheets &amp; Đồng bộ dữ liệu
-            </h2>
-            <p className="text-xs text-[#475569] mt-0.5">
-              Dán đường dẫn file Google Sheets trong thư mục Drive KNA. Hệ thống tự kiểm tra đủ 5 bảng bắt buộc trước khi cập nhật dữ liệu báo cáo.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setActiveAdminTab('diagnostics')}
-              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[7px] border border-[#DCE2F2] bg-white hover:bg-[#F7F9FC] text-[#232B78] cursor-pointer"
-            >
-              <History className="w-3.5 h-3.5 text-[#1577AA]" />
-              Nhật ký đồng bộ
-            </button>
-            {!sheetsTokenAvailable && (
-              <button
-                type="button"
-                onClick={signInGoogle}
-                className="min-h-[36px] px-3 py-1.5 text-xs font-medium rounded-[7px] border border-[#1577AA] text-[#1577AA] hover:bg-[#EDF7FD] cursor-pointer"
-              >
-                Kết nối quyền Google Sheets
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={isSyncingSheet}
-              onClick={() => syncLiveGoogleSheetNow(false, 'manual')}
-              className="min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-[7px] bg-[#1577AA] hover:bg-[#11628E] text-white disabled:opacity-60 cursor-pointer"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isSyncingSheet ? 'animate-spin' : ''}`} />
-              {isSyncingSheet ? 'Đang đồng bộ...' : 'Đồng bộ ngay'}
-            </button>
-          </div>
-        </div>
-
-        <form onSubmit={handleSaveConfig} className="mt-5 space-y-4 text-xs">
-          {configError && (
-            <div className="p-3 rounded-lg bg-[#FEF2F2] text-[#DC2626] border border-[#DC2626]/30">
-              {configError}
-            </div>
-          )}
-          {(lastSyncWarnings.length > 0 || lastSyncError) && (
-            <div className="p-3 rounded-lg bg-[#FFFBEB] text-[#92400E] border border-[#D97706]/30 space-y-1.5">
-              <p className="font-semibold">
-                {lastSyncWarnings.length > 1
-                  ? `Cảnh báo đồng bộ gần nhất (${lastSyncWarnings.length} mục):`
-                  : 'Ghi chú đồng bộ gần nhất:'}
-              </p>
-              {lastSyncWarnings.length > 0 ? (
-                <ul className="list-disc pl-4 space-y-1 max-h-40 overflow-y-auto">
-                  {lastSyncWarnings.slice(0, 12).map((w, idx) => (
-                    <li key={`${idx}-${w.slice(0, 24)}`}>{w}</li>
-                  ))}
-                  {lastSyncWarnings.length > 12 && (
-                    <li className="italic">
-                      ...và còn {lastSyncWarnings.length - 12} cảnh báo khác.
-                    </li>
-                  )}
-                </ul>
-              ) : (
-                <p>{lastSyncError}</p>
-              )}
-            </div>
-          )}
-
-          <div>
-            <label htmlFor="sheet-url" className="block font-medium text-[#374151] mb-1">
-              Đường dẫn file Google Sheet chính (5 bảng lõi — https://docs.google.com/spreadsheets/d/...)
-            </label>
-            <input
-              id="sheet-url"
-              type="url"
-              value={liveSheetUrl}
-              onChange={(e) => setLiveSheetUrl(e.target.value)}
-              placeholder="https://docs.google.com/spreadsheets/d/1AbCdEf.../edit"
-              className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] font-mono text-xs focus:outline-none focus:border-[#1D95D1]"
-            />
-          </div>
-
-          <div className="p-4 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] space-y-3">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <p className="font-semibold text-[#232B78]">
-                  3 file Google Sheets nguồn đã nâng cấp (11 sheet chức năng CFO/CEO)
-                </p>
-                <p className="text-[11px] text-[#475569] mt-0.5">
-                  Dán trực tiếp link 3 file cũ đã bổ sung sheet mới (hoặc giữ cùng 1 file tổng). Bộ đọc cột linh hoạt tự nhận diện tên tab &amp; cột tiếng Việt mà không ảnh hưởng 5 tab lõi.
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={isSyncingCfoExtensions}
-                onClick={() => syncCfoExtensionsNow(false)}
-                className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-[7px] border border-[#232B78] text-[#232B78] hover:bg-[#EEF1F9] disabled:opacity-60 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isSyncingCfoExtensions ? 'animate-spin' : ''}`} />
-                {isSyncingCfoExtensions ? 'Đang quét 11 sheet...' : 'Đồng bộ 11 sheet CFO'}
-              </button>
-            </div>
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
-              <div>
-                <label htmlFor="sheet-url-shared-fund" className="block text-[11px] font-medium text-[#374151] mb-1">
-                  1. File Quỹ chi chung (Bàn giao GD quỹ · Kế hoạch quỹ · Dashboard CFO)
-                </label>
-                <input
-                  id="sheet-url-shared-fund"
-                  type="url"
-                  value={sharedFundSheetUrl}
-                  onChange={(e) => setSharedFundSheetUrl(e.target.value)}
-                  placeholder="https://docs.google.com/spreadsheets/d/..."
-                  className="w-full px-2.5 py-1.5 border border-[#DCE2F2] bg-white rounded-[7px] font-mono text-xs focus:outline-none focus:border-[#1D95D1]"
-                />
-                <p className="text-[10px] text-[#64748B] mt-1">
-                  File <strong>KNA_Quy_chi_chung</strong> · Ghi chi tiêu Quỹ chung từ Web về tab <strong>{tabCommonFundJournal}</strong>.
-                </p>
-              </div>
-              <div>
-                <label htmlFor="sheet-url-accounting" className="block text-[11px] font-medium text-[#374151] mb-1">
-                  2. KNA_Ke_toan (Thu chi · Sao kê · Phân bổ · BCTC)
-                </label>
-                <input
-                  id="sheet-url-accounting"
-                  type="url"
-                  value={accountingSheetUrl}
-                  onChange={(e) => setAccountingSheetUrl(e.target.value)}
-                  placeholder="https://docs.google.com/spreadsheets/d/..."
-                  className="w-full px-2.5 py-1.5 border border-[#DCE2F2] bg-white rounded-[7px] font-mono text-xs focus:outline-none focus:border-[#1D95D1]"
-                />
-                <p className="text-[10px] text-[#64748B] mt-1">
-                  Luồng đọc 100% READ-ONLY — bảo toàn nguyên vẹn sổ Kế toán gốc.
-                </p>
-              </div>
-              <div>
-                <label htmlFor="sheet-url-contracts" className="block text-[11px] font-medium text-[#374151] mb-1">
-                  3. KNA_hop_dong (Danh mục hợp đồng · Kế hoạch thu)
-                </label>
-                <input
-                  id="sheet-url-contracts"
-                  type="url"
-                  value={contractsSheetUrl}
-                  onChange={(e) => setContractsSheetUrl(e.target.value)}
-                  placeholder="https://docs.google.com/spreadsheets/d/..."
-                  className="w-full px-2.5 py-1.5 border border-[#DCE2F2] bg-white rounded-[7px] font-mono text-xs focus:outline-none focus:border-[#1D95D1]"
-                />
-                <p className="text-[10px] text-[#64748B] mt-1">
-                  Luồng đọc 100% READ-ONLY — nguồn chuẩn cho Hợp đồng &amp; Dự báo thu.
-                </p>
-              </div>
-              <div>
-                <label htmlFor="sheet-url-investment" className="block text-[11px] font-medium text-[#374151] mb-1">
-                  4. KNA_Dau_tu (Sổ Đầu tư tài chính — ghi giao dịch từ Web)
-                </label>
-                <input
-                  id="sheet-url-investment"
-                  type="url"
-                  value={investmentSheetUrl}
-                  onChange={(e) => setInvestmentSheetUrl(e.target.value)}
-                  placeholder="https://docs.google.com/spreadsheets/d/..."
-                  className="w-full px-2.5 py-1.5 border border-[#DCE2F2] bg-white rounded-[7px] font-mono text-xs focus:outline-none focus:border-[#1D95D1]"
-                />
-                <p className="text-[10px] text-[#64748B] mt-1">
-                  Admin dán trực tiếp URL file <strong>KNA_Dau_tu</strong> (không hardcode Spreadsheet ID).
-                </p>
-              </div>
-            </div>
-            <div className="rounded-lg border border-[#BAE6FD] bg-[#EDF7FD]/70 px-3.5 py-2.5 text-[11px] text-[#1E3A5F]">
-              <strong>Phân tách vai trò dữ liệu:</strong> Google Sheets là sổ tài chính gốc (4 file do Admin dán URL); Firestore lưu tài khoản, phân quyền theo tab, công việc dự án, tiến độ, phê duyệt và nhật ký kiểm toán.
-            </div>
-            <div className="pt-2 border-t border-[#E6EBF7]">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#475569] mb-2">
-                <span>
-                  Trạng thái nhận diện 11 sheet chức năng:{' '}
-                  <strong className="text-[#232B78] tabular-nums">
-                    {cfoAnalytics.tabStatusSummary.detectedTabsCount}/{cfoAnalytics.tabStatusSummary.totalExpectedTabs} sheet
-                  </strong>
-                </span>
-                <span>
-                  {cfoAnalytics.tabStatusSummary.mode === 'demo'
-                    ? 'Chế độ dữ liệu mẫu đầy đủ 3 file'
-                    : cfoAnalytics.tabStatusSummary.mode === 'live_detected'
-                      ? 'Đã nhận diện đầy đủ nguồn thực'
-                      : cfoAnalytics.tabStatusSummary.mode === 'live_partial'
-                        ? 'Đã nhận diện một phần tab mới'
-                        : 'Chưa gắn link 3 file nâng cấp (đang dùng chỉ số suy ra từ 5 tab lõi)'}
-                </span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-                {cfoAnalytics.tabStatusSummary.detectedTabs.map((t) => (
-                  <div
-                    key={t.tabKey}
-                    className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-white border border-[#E6EBF7] text-[11px]"
-                  >
-                    <span className="truncate text-[#1F2937] font-medium" title={t.expectedName}>
-                      {t.expectedName}
-                    </span>
-                    <span
-                      className={`shrink-0 font-mono tabular-nums ${
-                        t.detected ? 'text-[#15803D]' : 'text-[#6B7280]'
-                      }`}
-                    >
-                      {t.detected ? `${t.rowCount} dòng` : 'Chưa thấy'}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <label className="flex items-start gap-2.5 p-3 rounded-lg bg-[#F7F9FC] border border-[#DCE2F2] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={autoSyncEnabled}
-                onChange={(e) => setAutoSyncEnabled(e.target.checked)}
-                className="accent-[#1D95D1] w-4 h-4 mt-0.5 shrink-0"
-              />
-              <span>
-                <span className="block font-medium text-[#232B78]">
-                  {serverSyncCapabilities?.serverSchedulerConfigured
-                    ? 'Kích hoạt cập nhật định kỳ qua đầu mối máy chủ'
-                    : 'Cập nhật định kỳ khi ứng dụng đang hoạt động'}
-                </span>
-                <span className="block text-[11px] text-[#6B7280] mt-0.5 leading-snug">
-                  Chỉ chạy khi tab đang hiển thị; có khóa chống chạy trùng giữa các tab, giãn retry tăng dần khi lỗi mạng và tự dừng nếu lỗi quyền đọc Sheet.
-                </span>
-              </span>
-            </label>
-
-            <div>
-              <label htmlFor="sync-interval" className="block font-medium text-[#374151] mb-1">
-                Chu kỳ tự đồng bộ
-              </label>
-              <select
-                id="sync-interval"
-                value={autoSyncIntervalSec}
-                onChange={(e) => setAutoSyncIntervalSec(Number(e.target.value))}
-                className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] bg-white focus:outline-none focus:border-[#1D95D1]"
-              >
-                <option value={15}>Mỗi 15 giây</option>
-                <option value={30}>Mỗi 30 giây (Khuyên dùng)</option>
-                <option value={60}>Mỗi 60 giây</option>
-                <option value={120}>Mỗi 2 phút</option>
-              </select>
-            </div>
-
-            <div>
-              <label htmlFor="recurring-date-conv" className="block font-medium text-[#374151] mb-1">
-                Quy ước cộng tháng ngày định kỳ
-              </label>
-              <select
-                id="recurring-date-conv"
-                value={recurringDateConvention}
-                onChange={(e) =>
-                  setRecurringDateConvention(e.target.value as RecurringDateConvention)
-                }
-                className="w-full px-3 py-2 border border-[#DCE2F2] rounded-[7px] bg-white focus:outline-none focus:border-[#1D95D1]"
-              >
-                <option value="last_friday_of_month">
-                  Thứ Sáu cuối cùng mỗi tháng (Mặc định KNA)
-                </option>
-                <option value="end_of_month_clamp">
-                  Chốt ngày cuối tháng không tràn ngày
-                </option>
-              </select>
-              <p className="text-[11px] text-[#6B7280] mt-1 font-mono">
-                VD 31/01/2027 +1T →{' '}
-                <strong className="text-[#232B78]">
-                  {formatDateVN(addMonthsISO('2027-01-31', 1, recurringDateConvention))}
-                </strong>
-                , +2T →{' '}
-                <strong className="text-[#232B78]">
-                  {formatDateVN(addMonthsISO('2027-01-31', 2, recurringDateConvention))}
-                </strong>
-              </p>
-            </div>
-          </div>
-
-          <div className="pt-2">
-            <p className="font-medium text-[#374151] mb-2">
-              Ánh xạ tên các Tab trong Google Sheet KNA (hệ thống cũng tự nhận diện gần đúng)
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
-              <div>
-                <label className="block text-[11px] text-[#6B7280] mb-1">Tab Hợp đồng</label>
-                <input
-                  type="text"
-                  value={tabContracts}
-                  onChange={(e) => setTabContracts(e.target.value)}
-                  className="w-full px-2.5 py-1.5 border border-[#DCE2F2] rounded-[7px] focus:outline-none focus:border-[#1D95D1]"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-[#6B7280] mb-1">Tab Tiền thực nhận</label>
-                <input
-                  type="text"
-                  value={tabReceipts}
-                  onChange={(e) => setTabReceipts(e.target.value)}
-                  className="w-full px-2.5 py-1.5 border border-[#DCE2F2] rounded-[7px] focus:outline-none focus:border-[#1D95D1]"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-[#6B7280] mb-1">Tab Chi phí</label>
-                <input
-                  type="text"
-                  value={tabExpenses}
-                  onChange={(e) => setTabExpenses(e.target.value)}
-                  className="w-full px-2.5 py-1.5 border border-[#DCE2F2] rounded-[7px] focus:outline-none focus:border-[#1D95D1]"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-[#6B7280] mb-1">Tab Nhật ký quỹ</label>
-                <input
-                  type="text"
-                  value={tabCommonFundJournal}
-                  onChange={(e) => setTabCommonFundJournal(e.target.value)}
-                  className="w-full px-2.5 py-1.5 border border-[#DCE2F2] rounded-[7px] focus:outline-none focus:border-[#1D95D1]"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-[#6B7280] mb-1">Tab Giao dịch</label>
-                <input
-                  type="text"
-                  value={tabTransactions}
-                  onChange={(e) => setTabTransactions(e.target.value)}
-                  className="w-full px-2.5 py-1.5 border border-[#DCE2F2] rounded-[7px] focus:outline-none focus:border-[#1D95D1]"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-[#6B7280] mb-1">Tab Đầu tư (KNA_Dau_tu)</label>
-                <input
-                  type="text"
-                  value={tabInvestments}
-                  onChange={(e) => setTabInvestments(e.target.value)}
-                  className="w-full px-2.5 py-1.5 border border-[#DCE2F2] rounded-[7px] focus:outline-none focus:border-[#1D95D1]"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="pt-2 flex justify-end">
-            <button
-              type="submit"
-              disabled={savingConfig}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[7px] bg-[#232B78] hover:bg-[#2D3791] text-white font-medium disabled:opacity-60 cursor-pointer"
-            >
-              <Save className="w-3.5 h-3.5" />
-              {savingConfig ? 'Đang lưu...' : 'Lưu cấu hình Sheet & Ngày định kỳ'}
-            </button>
-          </div>
-        </form>
-      </section>
+        <DataSourcesAdminPanel onOpenDiagnostics={() => setActiveAdminTab('diagnostics')} />
       )}
 
       {/* Phần 1.2: Quản trị nguồn sửa dữ liệu (Sheet vs Web), Liên kết từng tab & Hàng đợi rà soát sau đồng bộ */}

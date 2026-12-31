@@ -44,6 +44,7 @@ import {
   type PendingReimbursementItem,
 } from '../domain/commonFundChat.ts';
 import { getCurrentFirebaseIdToken } from '../lib/firebase.ts';
+import { apiRequest } from '../lib/apiClient.ts';
 
 function formatVnd(amount: number): string {
   return `${Math.round(amount).toLocaleString('vi-VN')} ₫`;
@@ -395,24 +396,23 @@ export const CommonFundView: React.FC = () => {
     };
 
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const headers: Record<string, string> = {};
       if (mode === 'live') {
         const token = await getCurrentFirebaseIdToken().catch(() => null);
         if (token) headers.Authorization = `Bearer ${token}`;
       }
-      const resp = await fetch('/api/common-fund/parse-chat', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(requestBody),
-      });
-      const data = (await resp.json()) as {
-        ok?: boolean;
-        result?: CommonFundChatParseResult;
-        message?: string;
-      };
-      if (resp.ok && data.ok && data.result) {
-        setParseResult(data.result);
-        syncDraftFields(data.result.draft);
+      const apiRes = await apiRequest<{ result?: CommonFundChatParseResult }>(
+        '/api/common-fund/parse-chat',
+        {
+          method: 'POST',
+          headers,
+          body: requestBody,
+          timeoutMs: 25_000,
+        },
+      );
+      if (apiRes.ok && apiRes.data?.result) {
+        setParseResult(apiRes.data.result);
+        syncDraftFields(apiRes.data.result.draft);
         setShowManualFields(true);
         if (overrideMessage) setChatInput(overrideMessage);
       } else {

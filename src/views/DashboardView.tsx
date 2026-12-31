@@ -115,7 +115,8 @@ export default function DashboardView() {
     syncLiveGoogleSheetNow,
     nineTabBundle,
     isSyncingNineTab,
-    syncNineTabFinancialOverviewNow,
+    backendHealth,
+    sourceRegistry,
     resetCutoffDate,
     cfoAnalytics,
     cfoSafetyBufferAmount,
@@ -613,13 +614,57 @@ export default function DashboardView() {
             disabled={isSyncBusy}
             onClick={() => {
               void syncLiveGoogleSheetNow(false, 'manual');
-              void syncNineTabFinancialOverviewNow(false);
             }}
           >
             {isSyncBusy ? 'Đang đồng bộ...' : 'Đồng bộ dữ liệu'}
           </Button>
         }
       />
+
+      {/* V4.2 — Trạng thái sẵn sàng Backend & Độ đầy đủ 4 nguồn dữ liệu thực (chỉ hiện ở Chế độ thực khi cần lưu ý) */}
+      {mode === 'live' &&
+        (!backendHealth.available ||
+          sourceRegistry.errorCount > 0 ||
+          sourceRegistry.totalMissingRequiredTabs > 0 ||
+          (sourceRegistry.connectedCount === 0 && !hasAnyScopedData)) && (
+          <div
+            role="status"
+            className={`rounded-xl border px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-3 ${
+              !backendHealth.available || sourceRegistry.errorCount > 0
+                ? 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+                : 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E]'
+            }`}
+          >
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-semibold">
+                  {!backendHealth.available
+                    ? 'Không thể kết nối máy chủ đồng bộ. Vui lòng liên hệ Quản trị viên.'
+                    : sourceRegistry.errorCount > 0
+                      ? `Có ${sourceRegistry.errorCount} nguồn Google Sheets đang gặp lỗi kết nối hoặc phân quyền (${sourceRegistry.connectedCount}/${sourceRegistry.configuredCount} nguồn đang hoạt động).`
+                      : sourceRegistry.totalMissingRequiredTabs > 0
+                        ? `Thiếu ${sourceRegistry.totalMissingRequiredTabs} tab bắt buộc trên các file nguồn — số liệu hiển thị đang ở mức một phần.`
+                        : `Đã cấu hình ${sourceRegistry.configuredCount}/4 nguồn Google Sheets. Bấm "Đồng bộ dữ liệu" để tải số liệu thực từ Google Sheets.`}
+                </span>
+                {sourceRegistry.items.investment.status === 'NOT_CONFIGURED' && (
+                  <span className="ml-1.5 opacity-90">
+                    (Sổ Đầu tư KNA_Dau_tu hiện ở trạng thái Chưa cấu hình; 3 nguồn lõi còn lại hoạt động độc lập.)
+                  </span>
+                )}
+              </div>
+            </div>
+            {currentUser.role === 'admin' && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('admin')}
+                className="px-3 py-1.5 rounded-lg border border-current/25 bg-white/80 hover:bg-white font-medium cursor-pointer shrink-0"
+              >
+                Mở Quản trị → Nguồn dữ liệu
+              </button>
+            )}
+          </div>
+        )}
 
       {/* TẦNG 1: Phạm vi đang xem (đọc từ thanh điều khiển chung — không lặp bộ lọc), Đơn vị tiền và Trạng thái xác minh */}
       <section

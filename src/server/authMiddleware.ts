@@ -1,7 +1,5 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import firebaseAppletConfig from '../../firebase-applet-config.json';
 import type { ContractRecord } from '../domain/types.ts';
 import type { NineTabReadOnlyBundle } from '../domain/financialOverview.ts';
 import {
@@ -28,9 +26,6 @@ import {
   type SafeProjectedContract,
 } from '../domain/projectManagement.ts';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
 const FIREBASE_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 
@@ -40,18 +35,13 @@ interface CertCache {
 }
 
 let certCache: CertCache | null = null;
-let cachedProjectId: string | null = null;
 
 export function getFirebaseProjectId(): string {
-  if (cachedProjectId) return cachedProjectId;
-  try {
-    const cfgPath = path.resolve(__dirname, '../../firebase-applet-config.json');
-    const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
-    cachedProjectId = raw.projectId || process.env.FIREBASE_PROJECT_ID || 'norse-gantry-hv85f';
-  } catch {
-    cachedProjectId = process.env.FIREBASE_PROJECT_ID || 'norse-gantry-hv85f';
-  }
-  return cachedProjectId;
+  return (
+    firebaseAppletConfig.projectId ||
+    (typeof process !== 'undefined' ? process.env.FIREBASE_PROJECT_ID : undefined) ||
+    'norse-gantry-hv85f'
+  );
 }
 
 async function fetchFirebasePublicCerts(): Promise<Record<string, string>> {
