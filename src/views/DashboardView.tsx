@@ -733,7 +733,26 @@ export default function DashboardView() {
         />
       )}
 
-      {!hasAnyScopedData ? (
+      {!hasAnyScopedData && executiveOverview.dataSourceMode === 'nine_tab_live' ? (
+        <section aria-label="Tổng hợp Google Sheets" className="space-y-3 rounded-xl border bg-white p-5">
+          <h2 className="font-semibold">Dòng tiền từ Google Sheets · {executiveOverview.selectedMonthKey}</h2>
+          <p className="text-sm">Sổ dự báo chưa có dữ liệu. Các số dưới đây chỉ phản ánh giao dịch đủ điều kiện trong phạm vi đang xem. Đơn vị VNĐ.</p>
+          <dl className="grid gap-4 sm:grid-cols-3">
+            {executiveOverview.kpis
+              .filter(k => ['period_inflow', 'period_outflow', 'net_cashflow'].includes(k.id))
+              .map(k => (
+                <div key={k.id}>
+                  <dt className="text-sm">{k.label}</dt>
+                  <dd className="text-lg font-semibold">
+                    {k.value !== null && Number.isFinite(k.value) && k.value !== 0
+                      ? k.value.toLocaleString('vi-VN') : 'Chưa đủ dữ liệu'}
+                  </dd>
+                </div>
+              ))}
+          </dl>
+          <p className="text-sm">Hệ thống tạm ẩn các giá trị bằng 0 khi sổ còn trống. Cần đối chiếu sổ trước khi sử dụng số liệu.</p>
+        </section>
+      ) : !hasAnyScopedData ? (
         <EmptyStateCard
           title="Không có dữ liệu phù hợp pháp nhân đang chọn"
           description="Pháp nhân bạn chọn hiện chưa có hợp đồng, khoản chi hoặc số dư tài khoản ngân hàng."

@@ -82,6 +82,7 @@ const INVESTMENT_EVENT_LABELS: Record<string, string> = {
 export default function ForecastView() {
   const {
     workspace,
+    mode,
     contracts,
     expenses,
     bankAccounts,
@@ -453,6 +454,19 @@ export default function ForecastView() {
 
   if (isLoadingLedgers) {
     return <DashboardSkeleton />;
+  }
+
+  if (mode === 'live' && !contracts.length && !expenses.length && !bankAccounts.length &&
+      !transactions.length && !investments.length && !investmentCashflows.length && !projectForecastInputs.length) {
+    return (
+      <section role="status" className="space-y-3 rounded-xl border bg-white p-5">
+        <h1 className="font-semibold">Dự báo dòng tiền 13 tuần</h1>
+        <p>{lastSyncError || 'Chưa đủ dữ liệu sổ để tính dự báo. Kiểm tra số dư đầu kỳ và lịch thu chi trước khi sử dụng.'}</p>
+        <button type="button" disabled={isSyncingSheet} onClick={() => void syncLiveGoogleSheetNow(false, 'manual')}>
+          {isSyncingSheet ? 'Đang đồng bộ…' : 'Đồng bộ lại'}
+        </button>
+      </section>
+    );
   }
 
   return (

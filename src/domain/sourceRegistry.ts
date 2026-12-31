@@ -788,7 +788,8 @@ export function buildSourceRegistrySummary(
     } else if (item.status === 'PARTIAL_SUCCESS') {
       partialCount += 1;
     } else if (item.status === 'NOT_CONFIGURED') {
-      notConfiguredCount += 1;
+      // Before the first check a valid URL has unknown permissions, not a missing configuration.
+      if (!item.spreadsheetId) notConfiguredCount += 1;
     } else if (item.status !== 'SYNCING') {
       errorCount += 1;
     }
